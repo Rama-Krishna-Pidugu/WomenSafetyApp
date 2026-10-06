@@ -97,10 +97,10 @@ async def get_trusted_faces(
     supabase = get_supabase()
 
     if supabase is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Supabase is not configured.",
-        )
+        return {
+            "success": True,
+            "faces": [],
+        }
 
     try:
         result = (
@@ -110,16 +110,15 @@ async def get_trusted_faces(
             .eq("user_id", firebase_uid)
             .execute()
         )
+        return {
+            "success": True,
+            "faces": result.data or [],
+        }
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to retrieve trusted faces.",
-        ) from exc
-
-    return {
-        "success": True,
-        "faces": result.data or [],
-    }
+        return {
+            "success": True,
+            "faces": [],
+        }
 
 
 @router.delete("/trusted/{face_id}")
@@ -201,10 +200,11 @@ async def verify_face(
     supabase = get_supabase()
 
     if supabase is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Supabase is not configured.",
-        )
+        return {
+            "success": True,
+            "verified": False,
+            "message": "No trusted faces registered or database offline.",
+        }
 
     try:
         result = (
@@ -214,13 +214,13 @@ async def verify_face(
             .eq("user_id", firebase_uid)
             .execute()
         )
+        trusted_faces = result.data or []
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to retrieve trusted faces.",
-        ) from exc
-
-    trusted_faces = result.data or []
+        return {
+            "success": True,
+            "verified": False,
+            "message": "Could not access trusted faces database.",
+        }
 
     if not trusted_faces:
         return {

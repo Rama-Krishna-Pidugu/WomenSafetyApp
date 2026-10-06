@@ -50,7 +50,7 @@ export function FamilyLiveTrackingScreen({
       if (userConfirmedSafe) return;
 
       try {
-        const response = await fetch(`${API_BASE_URL}/api/v1/gps/session/${sessionId}`);
+        const response = await fetch(`${API_BASE_URL}/gps/session/${sessionId}`);
         if (response.ok) {
           const data = await response.json();
           setUserName(data.user_name || "User");
@@ -86,7 +86,7 @@ export function FamilyLiveTrackingScreen({
     setIsLiveActive(false);
 
     try {
-      await fetch(`${API_BASE_URL}/api/v1/gps/session/${sessionId}/stop`, {
+      await fetch(`${API_BASE_URL}/gps/session/${sessionId}/stop`, {
         method: "POST",
       });
     } catch {

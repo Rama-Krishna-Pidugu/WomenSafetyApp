@@ -441,27 +441,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
           lon: loc.lon,
         });
 
-        // Send silent SMS live location updates every ~30 seconds while SOS is ON
-        const now = Date.now();
-        if (phones.length > 0 && now - lastSmsTimestamp >= 30_000) {
-          lastSmsTimestamp = now;
-          const liveTime = new Date().toLocaleTimeString("en-IN", {
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          const liveMsg =
-            `🚨 SOS LIVE LOCATION UPDATE (${liveTime})\n` +
-            `Current Position: https://maps.google.com/?q=${loc.lat},${loc.lon}\n` +
-            `Live Stream: ${trackingLink}`;
-          
-          await sendSilentSms(phones, liveMsg);
-          await appendLog(incidentId, "LIVE_LOCATION_SMS_SENT", {
-            lat: loc.lat,
-            lon: loc.lon,
-          });
-        }
-
         // Module 18: AI Behavior Analysis — best-effort, never blocks the location watcher
+
         behaviorAnalysisService
           .evaluate({ lat: loc.lat, lon: loc.lon, timestampMs: loc.timestamp })
           .then((alert) => {

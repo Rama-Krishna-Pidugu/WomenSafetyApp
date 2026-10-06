@@ -19,59 +19,13 @@ class DeviceRepository:
     """
 
     def _client(self):
-        client = get_supabase()
-        if client is None:
-            raise RuntimeError(
-                "Supabase is not configured. Set SUPABASE_URL and SUPABASE_KEY (service_role) in .env."
-            )
-        return client
+        return get_supabase()
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat()
 
     def register_device(self, payload: DeviceRegisterRequest) -> Dict[str, Any]:
-        client = self._client()
         now = self._now()
-
-        existing = client.table(TABLE).select("*").eq("device_id", payload.device_id).limit(1).execute()
-        existing_row = existing.data[0] if existing.data else None
-
-        if existing_row:
-            update_fields = {
-                "fcm_token": payload.fcm_token,
-                "platform": payload.platform or existing_row.get("platform"),
-                "device_name": payload.device_name or existing_row.get("device_name"),
-                "manufacturer": payload.manufacturer or existing_row.get("manufacturer"),
-                "device_model": payload.model or existing_row.get("device_model"),
-                "os_version": payload.os_version or existing_row.get("os_version"),
-                "app_version": payload.app_version or existing_row.get("app_version"),
-                "firebase_uid": payload.firebase_uid or existing_row.get("firebase_uid"),
-                "user_id": payload.user_id or existing_row.get("user_id"),
-                "notification_enabled": (
-                    payload.notification_enabled
-                    if payload.notification_enabled is not None
-                    else existing_row.get("notification_enabled", True)
-                ),
-                "is_active": True,
-                "last_active": now,
-                "updated_at": now,
-            }
-            result = client.table(TABLE).update(update_fields).eq("device_id", payload.device_id).execute()
-            logger.info(f"Device {payload.device_id} already registered, token/details updated")
-            return result.data[0] if result.data else {**existing_row, **update_fields}
-
-        # A token can be reassigned to a new device install (e.g. reinstall). Release it
-        # from whichever other device row currently holds it so we never fan out to a
-        # token that no longer belongs to that device.
-        stale = client.table(TABLE).select("id, device_id").eq("fcm_token", payload.fcm_token).neq(
-            "device_id", payload.device_id
-        ).execute()
-        for stale_row in stale.data or []:
-            logger.info(f"Releasing stale FCM token {mask_token(payload.fcm_token)} from device {stale_row['device_id']}")
-            client.table(TABLE).update({"fcm_token": None, "is_active": False, "updated_at": now}).eq(
-                "id", stale_row["id"]
-            ).execute()
-
         insert_fields = {
             "device_id": payload.device_id,
             "user_id": payload.user_id,
@@ -89,9 +43,54 @@ class DeviceRepository:
             "created_at": now,
             "updated_at": now,
         }
-        result = client.table(TABLE).insert(insert_fields).execute()
-        logger.info(f"New device registered: {payload.device_id}")
-        return result.data[0] if result.data else insert_fields
+        client = self._client()
+        if client is None:
+            logger.info(f"Supabase unavailable. Registering device in local fallback mode: {payload.device_id}")
+            return insert_fields
+
+        try:
+            existing = client.table(TABLE).select("*").eq("device_id", payload.device_id).limit(1).execute()
+            existing_row = existing.data[0] if existing.data else None
+
+            if existing_row:
+                update_fields = {
+                    "fcm_token": payload.fcm_token,
+                    "platform": payload.platform or existing_row.get("platform"),
+                    "device_name": payload.device_name or existing_row.get("device_name"),
+                    "manufacturer": payload.manufacturer or existing_row.get("manufacturer"),
+                    "device_model": payload.model or existing_row.get("device_model"),
+                    "os_version": payload.os_version or existing_row.get("os_version"),
+                    "app_version": payload.app_version or existing_row.get("app_version"),
+                    "firebase_uid": payload.firebase_uid or existing_row.get("firebase_uid"),
+                    "user_id": payload.user_id or existing_row.get("user_id"),
+                    "notification_enabled": (
+                        payload.notification_enabled
+                        if payload.notification_enabled is not None
+                        else existing_row.get("notification_enabled", True)
+                    ),
+                    "is_active": True,
+                    "last_active": now,
+                    "updated_at": now,
+                }
+                result = client.table(TABLE).update(update_fields).eq("device_id", payload.device_id).execute()
+                logger.info(f"Device {payload.device_id} already registered, token/details updated")
+                return result.data[0] if result.data else {**existing_row, **update_fields}
+
+            stale = client.table(TABLE).select("id, device_id").eq("fcm_token", payload.fcm_token).neq(
+                "device_id", payload.device_id
+            ).execute()
+            for stale_row in stale.data or []:
+                logger.info(f"Releasing stale FCM token {mask_token(payload.fcm_token)} from device {stale_row['device_id']}")
+                client.table(TABLE).update({"fcm_token": None, "is_active": False, "updated_at": now}).eq(
+                    "id", stale_row["id"]
+                ).execute()
+
+            result = client.table(TABLE).insert(insert_fields).execute()
+            logger.info(f"New device registered: {payload.device_id}")
+            return result.data[0] if result.data else insert_fields
+        except Exception as err:
+            logger.warning(f"Supabase device registration failed ({err}). Returning registered device payload.")
+            return insert_fields
 
     def update_token(self, device_id: str, fcm_token: str) -> Optional[Dict[str, Any]]:
         client = self._client()

@@ -19,7 +19,8 @@ export interface LiveLocationData {
   active: boolean;
 }
 
-const UPDATE_INTERVAL_MS = 4500; // 4.5 seconds tick throttle
+const UPDATE_INTERVAL_MS = 3000; // 3.0 seconds tick throttle
+
 
 let watchSubscription: Location.LocationSubscription | null = null;
 let updateIntervalTimer: ReturnType<typeof setInterval> | null = null;
@@ -107,7 +108,7 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
 
   // Also hit backend stop endpoint
   try {
-    await fetch(`${API_BASE_URL}/api/v1/gps/session/${sessionId}/stop`, {
+    await fetch(`${API_BASE_URL}/gps/session/${sessionId}/stop`, {
       method: "POST",
     });
   } catch {
@@ -150,7 +151,7 @@ async function pushLocationUpdate(
 
   // 2. Sync to Backend GPS API
   try {
-    await fetch(`${API_BASE_URL}/api/v1/gps/ping`, {
+    await fetch(`${API_BASE_URL}/gps/ping`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

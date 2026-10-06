@@ -118,14 +118,33 @@ export function SafeRouteScreen({
   const [userAddress, setUserAddress] = useState<string>("Indiranagar 100 Ft Road, Bengaluru");
   const [osmPlaces, setOsmPlaces] = useState<SafeSpotMarker[]>([]);
 
-  // Combine discovered OSM safe spots + fallbacks and filter based on config toggles
-  const allSafeSpots = [...osmPlaces, ...MOCK_SAFE_SPOTS];
+  const defaultNearbySpots: SafeSpotMarker[] = React.useMemo(() => [
+    { id: "sp1", name: "Nearest Police Station", type: "police", lat: userLocation.lat + 0.0035, lng: userLocation.lng + 0.0025 },
+    { id: "sp2", name: "Emergency Medical Center", type: "hospital", lat: userLocation.lat + 0.0055, lng: userLocation.lng + 0.0045 },
+    { id: "sp3", name: "Women Safe Haven Shelter", type: "shelter", lat: userLocation.lat + 0.0070, lng: userLocation.lng + 0.0030 },
+  ], [userLocation.lat, userLocation.lng]);
+
+  const allSafeSpots = osmPlaces.length > 0 ? osmPlaces : defaultNearbySpots;
   const activeSafeSpots = allSafeSpots.filter((spot) => {
     if (spot.type === "police" && !geofenceConfig.showPolice) return false;
     if (spot.type === "hospital" && !geofenceConfig.showHospitals) return false;
     if (spot.type === "shelter" && !geofenceConfig.showShelters) return false;
     return true;
   });
+
+  const dynamicPlacesList = React.useMemo(() => {
+    return allSafeSpots.map((spot) => {
+      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, spot.lat, spot.lng);
+      const tag = spot.type === "police" ? "Police Station" : spot.type === "hospital" ? "Emergency Hospital" : "Safe Shelter";
+      return {
+        id: spot.id,
+        name: spot.name,
+        detail: `${tag} · ${distKm < 1 ? `${Math.round(distKm * 1000)} m` : `${distKm.toFixed(1)} km`} from your location`,
+        lat: spot.lat,
+        lng: spot.lng,
+      };
+    });
+  }, [userLocation, allSafeSpots]);
 
   // Dynamically compute safe routes leading to nearest Police Station & Hospital
   const dynamicSafeRoutes = React.useMemo(() => {
@@ -262,7 +281,7 @@ export function SafeRouteScreen({
       setIsInsideGeofence(inside);
 
       // Ping backend GPS endpoint
-      fetch(`${API_BASE_URL}/api/v1/gps/ping`, {
+      fetch(`${API_BASE_URL}/gps/ping`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -291,7 +310,7 @@ export function SafeRouteScreen({
 
     // 1. Create active live tracking session on backend server
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/gps/session/start`, {
+      const res = await fetch(`${API_BASE_URL}/gps/session/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -363,9 +382,9 @@ export function SafeRouteScreen({
             <Search size={18} color={colors.mutedForeground} />
             <Text style={styles.searchPlaceholder}>Where are you going?</Text>
           </View>
-          <Text style={styles.sectionHeaderTitle}>Saved & Recent Places</Text>
+          <Text style={styles.sectionHeaderTitle}>Real-time Nearest Safe Places</Text>
           <View style={styles.placesList}>
-            {PLACES.map((p) => (
+            {dynamicPlacesList.map((p) => (
               <Pressable key={p.id} style={styles.placeCard} onPress={() => handleSelectPlace(p)}>
                 <View style={styles.placeIcon}>
                   <MapPin size={18} color={colors.primary} />

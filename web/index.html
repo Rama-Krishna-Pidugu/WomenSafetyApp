@@ -61,7 +61,7 @@
 <body>
   <header>
     <div class="logo">🛡️ Aegis Live Safety Tracking</div>
-    <div class="badge" id="syncStatus">LIVE AUTO-SYNC (4.5s)</div>
+    <div class="badge" id="syncStatus">LIVE AUTO-SYNC (3s)</div>
   </header>
 
   <div class="container">
@@ -96,7 +96,7 @@
     <div class="safe-banner" id="safeBanner">✅ Sharing Ended — User Confirmed Safe</div>
 
     <div class="actions">
-      <button class="btn btn-start" id="startBtn" onclick="startWebGPSBroadcast()">📡 Start Web GPS Broadcast (4.5s)</button>
+      <button class="btn btn-start" id="startBtn" onclick="startWebGPSBroadcast()">📡 Start Web GPS Broadcast (3s)</button>
       <button class="btn btn-safe" id="stopBtn" onclick="stopTracking()">I'm Safe — Stop Live Location</button>
       <a class="btn btn-emergency" href="tel:112">🚨 Emergency SOS (Call 112)</a>
     </div>
@@ -110,8 +110,9 @@
     const sessionId = urlParams.get('session') || urlParams.get('sessionId') || window.location.pathname.split('/').pop() || 'trk_demo';
 
     // Populate share link box
-    const fullShareUrl = 'https://streetpartner.web.app/?session=' + sessionId;
+    const fullShareUrl = window.location.origin + window.location.pathname + '?sessionId=' + sessionId;
     document.getElementById('shareUrlInput').value = fullShareUrl;
+
 
     // 2. Initialize OpenStreetMap Leaflet Map
     var map = L.map('map', { zoomControl: false }).setView([12.9716, 77.5946], 15);
@@ -186,7 +187,7 @@
     }
 
     fetchLiveFeed();
-    setInterval(fetchLiveFeed, 4500);
+    setInterval(fetchLiveFeed, 3000);
 
     // 5. Direct Web Share API (WhatsApp, SMS, Messages)
     function shareLinkDirectly() {
@@ -243,9 +244,9 @@
               })
             }).catch(() => {});
           }
-        }, 4500);
+        }, 3000);
 
-        showToast('📡 Web GPS live broadcast started (4.5s sync)!');
+        showToast('📡 Web GPS live broadcast started (3s sync)!');
       } else {
         alert('Geolocation is not supported by your browser.');
       }

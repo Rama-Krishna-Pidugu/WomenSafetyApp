@@ -62,18 +62,18 @@ export function LiveTrackingMapView({
   <style>
     html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: #0f172a; }
     .user-pulse-marker {
-      width: 22px;
-      height: 22px;
-      background-color: #3B82F6;
-      border: 3px solid #ffffff;
+      width: 24px;
+      height: 24px;
+      background-color: #2563EB;
+      border: 3.5px solid #ffffff;
       border-radius: 50%;
-      box-shadow: 0 0 14px #3B82F6;
+      box-shadow: 0 0 16px #2563EB;
       animation: pulse 1.8s infinite;
     }
     @keyframes pulse {
-      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
-      70% { transform: scale(1.15); box-shadow: 0 0 0 16px rgba(59, 130, 246, 0); }
-      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(59, 130, 246, 0); }
+      0% { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.8); }
+      70% { transform: scale(1.18); box-shadow: 0 0 0 18px rgba(37, 99, 235, 0); }
+      100% { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
     }
     .dest-marker {
       background: #10B981;
@@ -83,9 +83,35 @@ export function LiveTrackingMapView({
       height: 18px;
       box-shadow: 0 2px 6px rgba(0,0,0,0.3);
     }
+    .map-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 1000;
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(4px);
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 5px 10px;
+      color: #38bdf8;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .blue-dot-icon {
+      width: 10px;
+      height: 10px;
+      background: #2563eb;
+      border: 1.5px solid #fff;
+      border-radius: 50%;
+      display: inline-block;
+    }
   </style>
 </head>
 <body>
+  <div class="map-badge"><span class="blue-dot-icon"></span> My Current Location</div>
   <div id="map"></div>
   <script>
     var map = L.map('map', { zoomControl: false }).setView([${userLocation.lat}, ${userLocation.lng}], 15);
@@ -95,15 +121,24 @@ export function LiveTrackingMapView({
       attribution: '© OpenStreetMap contributors'
     }).addTo(map);
 
-    // Custom pulse icon for user live tracking
+    // Blue Accuracy Aura Circle around User Location
+    var userAccuracyCircle = L.circle([${userLocation.lat}, ${userLocation.lng}], {
+      color: '#2563EB',
+      fillColor: '#3B82F6',
+      fillOpacity: 0.15,
+      weight: 1.5,
+      radius: 120
+    }).addTo(map);
+
+    // Custom Blue Dot Pulse Icon for User Location
     var userIcon = L.divIcon({
       className: 'user-pulse-marker',
-      iconSize: [22, 22],
-      iconAnchor: [11, 11]
+      iconSize: [24, 24],
+      iconAnchor: [12, 12]
     });
 
     var userMarker = L.marker([${userLocation.lat}, ${userLocation.lng}], { icon: userIcon }).addTo(map);
-    userMarker.bindPopup("<b>${isFamilyView ? "Family Member" : "Your Location"}</b><br>Auto-updating (4s)");
+    userMarker.bindPopup("<b>${isFamilyView ? "Family Member" : "📍 My Current Location"}</b><br>Live GPS Active (4s sync)");
 
     var destMarker = null;
     var destination = ${destJson};
@@ -158,6 +193,9 @@ export function LiveTrackingMapView({
     window.updateUserLocation = function(lat, lng) {
       var newPos = [lat, lng];
       userMarker.setLatLng(newPos);
+      if (userAccuracyCircle) {
+        userAccuracyCircle.setLatLng(newPos);
+      }
       map.panTo(newPos, { animate: true, duration: 1.0 });
       if (geofenceCircle) {
         geofenceCircle.setLatLng(newPos);

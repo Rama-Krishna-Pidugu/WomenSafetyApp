@@ -89,8 +89,11 @@ class UserRepository:
     def get_by_firebase_uid(self, firebase_uid: str) -> Optional[Dict[str, Any]]:
         client = self._client()
         if client is not None:
-            result = client.table(TABLE).select("*").eq("firebase_uid", firebase_uid).limit(1).execute()
-            return result.data[0] if result.data else None
+            try:
+                result = client.table(TABLE).select("*").eq("firebase_uid", firebase_uid).limit(1).execute()
+                return result.data[0] if result.data else None
+            except Exception as err:
+                logger.warning(f"Supabase get_by_firebase_uid failed ({err}), falling back to SQLite.")
 
         db = self._local_session()
         try:
@@ -121,23 +124,29 @@ class UserRepository:
         if payload.medical_notes is not None:
             fields["medical_notes"] = payload.medical_notes
 
+        if client is not None:
+            try:
+                if payload.phone:
+                    existing_by_phone = self.get_by_identifier(payload.phone)
+                    if existing_by_phone and existing_by_phone.get("firebase_uid") != payload.firebase_uid:
+                        result = client.table(TABLE).update(fields).eq("id", existing_by_phone["id"]).execute()
+                        logger.info(
+                            f"Profile merged for phone={payload.phone[-4:]} into firebase_uid={payload.firebase_uid[:8]}..."
+                        )
+                        return result.data[0] if result.data else fields
+
+                result = client.table(TABLE).upsert(fields, on_conflict="firebase_uid").execute()
+                logger.info(f"Profile upserted for firebase_uid={payload.firebase_uid[:8]}...")
+                return result.data[0] if result.data else fields
+            except Exception as err:
+                logger.warning(f"Supabase upsert_profile failed ({err}), falling back to SQLite.")
+
         if payload.phone:
             existing_by_phone = self.get_by_identifier(payload.phone)
             if existing_by_phone and existing_by_phone.get("firebase_uid") != payload.firebase_uid:
-                if client is None:
-                    return self._update_local_profile(existing_by_phone["id"], fields)
-                result = client.table(TABLE).update(fields).eq("id", existing_by_phone["id"]).execute()
-                logger.info(
-                    f"Profile merged for phone={payload.phone[-4:]} into firebase_uid={payload.firebase_uid[:8]}..."
-                )
-                return result.data[0] if result.data else fields
+                return self._update_local_profile(existing_by_phone["id"], fields)
 
-        if client is None:
-            return self._upsert_local_profile(fields)
-
-        result = client.table(TABLE).upsert(fields, on_conflict="firebase_uid").execute()
-        logger.info(f"Profile upserted for firebase_uid={payload.firebase_uid[:8]}...")
-        return result.data[0] if result.data else fields
+        return self._upsert_local_profile(fields)
 
     def _update_local_profile(self, user_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
         db = self._local_session()
@@ -204,84 +213,89 @@ class UserRepository:
         client = self._client()
         clean_id = identifier.strip()
 
-        if client is None:
-            db = self._local_session()
+        if client is not None:
             try:
-                user = db.query(User).filter(User.phone == clean_id).first()
-                if user:
-                    return _user_to_dict(user)
+                # 1. Search by exact phone
+                res = client.table(TABLE).select("*").eq("phone", clean_id).limit(1).execute()
+                if res.data:
+                    return res.data[0]
 
-                user = db.query(User).filter(User.email == clean_id).first()
-                if user:
-                    return _user_to_dict(user)
+                # 2. Search by email
+                res = client.table(TABLE).select("*").eq("email", clean_id).limit(1).execute()
+                if res.data:
+                    return res.data[0]
 
+                # 3. Clean digits for phone match
                 digits = "".join(filter(str.isdigit, clean_id))
                 if digits and len(digits) >= 7:
-                    for candidate in db.query(User).all():
-                        if candidate.phone:
-                            candidate_digits = "".join(filter(str.isdigit, candidate.phone))
-                            if (
-                                candidate_digits
-                                and (
-                                    candidate_digits == digits
-                                    or candidate_digits.endswith(digits)
-                                    or digits.endswith(candidate_digits)
-                                )
-                            ):
-                                return _user_to_dict(candidate)
+                    all_users = client.table(TABLE).select("*").execute()
+                    if all_users.data:
+                        for u in all_users.data:
+                            u_phone = u.get("phone")
+                            if u_phone:
+                                u_digits = "".join(filter(str.isdigit, u_phone))
+                                if u_digits and (u_digits == digits or u_digits.endswith(digits) or digits.endswith(u_digits)):
+                                    return u
                 return None
-            finally:
-                db.close()
+            except Exception as err:
+                logger.warning(f"Supabase get_by_identifier failed ({err}), falling back to SQLite.")
 
-        # 1. Search by exact phone
-        res = client.table(TABLE).select("*").eq("phone", clean_id).limit(1).execute()
-        if res.data:
-            return res.data[0]
+        db = self._local_session()
+        try:
+            user = db.query(User).filter(User.phone == clean_id).first()
+            if user:
+                return _user_to_dict(user)
 
-        # 2. Search by email
-        res = client.table(TABLE).select("*").eq("email", clean_id).limit(1).execute()
-        if res.data:
-            return res.data[0]
+            user = db.query(User).filter(User.email == clean_id).first()
+            if user:
+                return _user_to_dict(user)
 
-        # 3. Clean digits for phone match
-        digits = "".join(filter(str.isdigit, clean_id))
-        if digits and len(digits) >= 7:
-            all_users = client.table(TABLE).select("*").execute()
-            if all_users.data:
-                for u in all_users.data:
-                    u_phone = u.get("phone")
-                    if u_phone:
-                        u_digits = "".join(filter(str.isdigit, u_phone))
-                        if u_digits and (u_digits == digits or u_digits.endswith(digits) or digits.endswith(u_digits)):
-                            return u
-
-        return None
+            digits = "".join(filter(str.isdigit, clean_id))
+            if digits and len(digits) >= 7:
+                for candidate in db.query(User).all():
+                    if candidate.phone:
+                        candidate_digits = "".join(filter(str.isdigit, candidate.phone))
+                        if (
+                            candidate_digits
+                            and (
+                                candidate_digits == digits
+                                or candidate_digits.endswith(digits)
+                                or digits.endswith(candidate_digits)
+                            )
+                        ):
+                            return _user_to_dict(candidate)
+            return None
+        finally:
+            db.close()
 
     def relink_firebase_uid(self, user_id: str, new_firebase_uid: str) -> Dict[str, Any]:
         """Point an existing row (found by phone) at the Firebase UID the caller just verified with."""
         client = self._client()
-        if client is None:
-            db = self._local_session()
+        if client is not None:
             try:
-                user = db.query(User).filter(User.id == user_id).first()
-                if user:
-                    user.firebase_uid = new_firebase_uid
-                    user.updated_at = datetime.utcnow()
-                    db.commit()
-                    db.refresh(user)
-                    return _user_to_dict(user)
-                return {}
-            finally:
-                db.close()
+                now = datetime.now(timezone.utc).isoformat()
+                result = (
+                    client.table(TABLE)
+                    .update({"firebase_uid": new_firebase_uid, "updated_at": now})
+                    .eq("id", user_id)
+                    .execute()
+                )
+                return result.data[0] if result.data else {}
+            except Exception as err:
+                logger.warning(f"Supabase relink_firebase_uid failed ({err}), falling back to SQLite.")
 
-        now = datetime.now(timezone.utc).isoformat()
-        result = (
-            client.table(TABLE)
-            .update({"firebase_uid": new_firebase_uid, "updated_at": now})
-            .eq("id", user_id)
-            .execute()
-        )
-        return result.data[0] if result.data else {}
+        db = self._local_session()
+        try:
+            user = db.query(User).filter(User.id == user_id).first()
+            if user:
+                user.firebase_uid = new_firebase_uid
+                user.updated_at = datetime.utcnow()
+                db.commit()
+                db.refresh(user)
+                return _user_to_dict(user)
+            return {}
+        finally:
+            db.close()
 
     def set_password(self, firebase_uid: str, password_hash: str) -> Dict[str, Any]:
         """Store password_hash in database for user."""
@@ -291,19 +305,19 @@ class UserRepository:
 
         client = self._client()
         now = datetime.now(timezone.utc).isoformat()
-        if client is None:
-            return self._set_local_password(firebase_uid, password_hash)
+        if client is not None:
+            try:
+                res = client.table(TABLE).update({
+                    "password_hash": password_hash,
+                    "updated_at": now,
+                }).eq("firebase_uid", firebase_uid).execute()
+                if res.data:
+                    logger.info(f"Password set in DB for firebase_uid={firebase_uid[:8]}...")
+                    return res.data[0]
+            except Exception as err:
+                logger.warning(f"Supabase set_password failed ({err}), falling back to SQLite.")
 
-        res = client.table(TABLE).update({
-            "password_hash": password_hash,
-            "updated_at": now,
-        }).eq("firebase_uid", firebase_uid).execute()
-        if not res.data:
-            raise RuntimeError(
-                "Could not save password. Ensure the users table has a password_hash column."
-            )
-        logger.info(f"Password set in DB for firebase_uid={firebase_uid[:8]}...")
-        return res.data[0]
+        return self._set_local_password(firebase_uid, password_hash)
 
     def has_password(self, firebase_uid: str) -> bool:
         user = self.get_by_firebase_uid(firebase_uid)

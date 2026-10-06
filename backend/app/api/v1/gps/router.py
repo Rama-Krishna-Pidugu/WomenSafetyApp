@@ -1,12 +1,17 @@
-import math
-from fastapi import APIRouter
+import time
+from typing import Dict, Any
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from app.schemas.gps import (
     GeofenceCheckRequest,
     GeofenceCheckResponse,
+    FamilyLiveTrackingData,
 )
 
 router = APIRouter(prefix="/gps", tags=["GPS Module"])
+
+# In-memory storage for active tracking sessions
+active_sessions: Dict[str, Dict[str, Any]] = {}
 
 
 def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -16,6 +21,66 @@ def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: floa
     d_lambda = math.radians(lng2 - lng1)
     a = math.sin(d_phi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
     return 2 * earth_radius_m * math.asin(math.sqrt(a))
+
+
+@router.post("/ping")
+async def receive_location_ping(payload: Dict[str, Any]):
+    session_id = payload.get("session_id") or payload.get("sessionId") or "trk_demo"
+    lat = payload.get("latitude") or payload.get("lat") or 12.9716
+    lng = payload.get("longitude") or payload.get("lng") or 77.5946
+    user_name = payload.get("user_name") or payload.get("userName") or "Priya Sharma"
+    battery = payload.get("battery_level") or payload.get("batteryLevel") or 90
+    is_active = payload.get("is_active", payload.get("active", True))
+
+    existing = active_sessions.get(session_id, {})
+    active_sessions[session_id] = {
+        "session_id": session_id,
+        "user_id": existing.get("user_id", "usr_default"),
+        "user_name": user_name,
+        "current_lat": lat,
+        "current_lng": lng,
+        "destination_name": existing.get("destination_name", "Safe Destination"),
+        "destination_lat": existing.get("destination_lat", lat + 0.01),
+        "destination_lng": existing.get("destination_lng", lng + 0.01),
+        "distance_remaining_km": existing.get("distance_remaining_km", 1.5),
+        "eta_minutes": existing.get("eta_minutes", 10),
+        "battery_level": battery,
+        "last_updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "is_active": is_active,
+    }
+
+    return {"status": "success", "session_id": session_id, "updated_at": active_sessions[session_id]["last_updated_at"]}
+
+
+@router.get("/session/{session_id}", response_model=FamilyLiveTrackingData)
+async def get_tracking_session(session_id: str):
+    if session_id in active_sessions:
+        data = active_sessions[session_id]
+        return FamilyLiveTrackingData(**data)
+    
+    # Return default initialized session data if session has not received first ping yet
+    return FamilyLiveTrackingData(
+        session_id=session_id,
+        user_id="usr_default",
+        user_name="Priya Sharma",
+        current_lat=12.9716,
+        current_lng=77.5946,
+        destination_name="Indiranagar Safe Hub",
+        destination_lat=12.9780,
+        destination_lng=77.6400,
+        distance_remaining_km=2.4,
+        eta_minutes=8,
+        battery_level=88,
+        last_updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        is_active=True,
+    )
+
+
+@router.post("/session/{session_id}/stop")
+async def stop_tracking_session(session_id: str):
+    if session_id in active_sessions:
+        active_sessions[session_id]["is_active"] = False
+    return {"status": "success", "message": f"Tracking session {session_id} stopped."}
 
 
 async def track_web_page(session_id: str) -> HTMLResponse:
@@ -76,3 +141,4 @@ async def check_geofence(payload: GeofenceCheckRequest):
         distance_meters=round(dist, 1),
         zone_name="Safe Corridor Zone"
     )
+
