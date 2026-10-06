@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { View, Text, Pressable, ScrollView, StyleSheet, Linking, Alert, Platform } from "react-native";
 import {
   Clock,
@@ -26,7 +26,13 @@ import { NavBar } from "../components/ds/NavBar";
 import { LiveTrackingMapView, LatLng, RoutePolyline, SafeSpotMarker } from "../components/app/LiveTrackingMapView";
 import { GeofenceSettingsModal, GeofenceConfig } from "../components/app/GeofenceSettingsModal";
 import { locationService } from "../modules/location/services/locationService";
-import { nearbyPlacesService } from "../modules/location/services/nearbyPlacesService";
+import {
+  safeRouteService,
+  NearbySafePlace,
+  PlacesSource,
+  SafePlaceKind,
+  SafeRouteOption,
+} from "../modules/location/services/safeRouteService";
 import { contactStorageService } from "../services/contactStorageService";
 import { sendSilentSms } from "../services/sosNativeService";
 import { API_BASE_URL } from "../api/config";
@@ -34,41 +40,11 @@ import { getPublicTrackingUrl } from "../utils/trackingUrl";
 
 export type SafeRouteState = "search" | "results" | "loading" | "navigating";
 
-const PLACES = [
+// Saved destinations the user can jump to without searching.
+const SAVED_PLACES = [
   { id: "p1", name: "Home", detail: "100 Ft Road, Indiranagar", lat: 12.9850, lng: 77.6050 },
   { id: "p2", name: "Office", detail: "Koramangala 5th Block", lat: 12.9352, lng: 77.6245 },
   { id: "p3", name: "Starbucks Indiranagar", detail: "12th Main Road", lat: 12.9784, lng: 77.6408 },
-];
-
-const SAFE_ROUTES = [
-  {
-    id: "sr1",
-    label: "Lit Corridor Main Rd",
-    risk: "low" as const,
-    detail: "98% well lit · High CCTV coverage",
-    time: "18 min",
-    distance: "4.2 km",
-    points: [
-      [12.9716, 77.5946],
-      [12.9750, 77.5980],
-      [12.9800, 77.6020],
-      [12.9850, 77.6050],
-    ] as Array<[number, number]>,
-  },
-  {
-    id: "sr2",
-    label: "Inner Link Road",
-    risk: "medium" as const,
-    detail: "72% well lit · Medium traffic",
-    time: "14 min",
-    distance: "3.6 km",
-    points: [
-      [12.9716, 77.5946],
-      [12.9730, 77.6000],
-      [12.9810, 77.6030],
-      [12.9850, 77.6050],
-    ] as Array<[number, number]>,
-  },
 ];
 
 const RISK_TONE = {
@@ -77,11 +53,38 @@ const RISK_TONE = {
   high: { label: "High risk", tone: "emergency" as const },
 };
 
-const MOCK_SAFE_SPOTS: SafeSpotMarker[] = [
-  { id: "sp1", name: "Indiranagar Police Station", type: "police", lat: 12.9755, lng: 77.5990 },
-  { id: "sp2", name: "Manipal Hospital 24/7", type: "hospital", lat: 12.9790, lng: 77.6015 },
-  { id: "sp3", name: "Women Safe Haven Shelter", type: "shelter", lat: 12.9820, lng: 77.6035 },
-];
+const KIND_LABELS: Record<SafePlaceKind, string> = {
+  police: "Police Station",
+  hospital: "Hospital",
+  shelter: "Safe Shelter",
+  pharmacy: "Pharmacy",
+  fire_station: "Fire Station",
+  atm: "ATM",
+  store: "24/7 Store",
+};
+
+const MARKER_TYPE_BY_KIND: Record<SafePlaceKind, SafeSpotMarker["type"]> = {
+  police: "police",
+  hospital: "hospital",
+  shelter: "shelter",
+  pharmacy: "pharmacy",
+  fire_station: "fire_station",
+  atm: "atm",
+  store: "store",
+};
+
+type SearchPlace = { id: string; name: string; detail: string; lat: number; lng: number };
+
+type RouteView = {
+  id: string;
+  label: string;
+  detail: string;
+  risk: "low" | "medium" | "high";
+  time: string;
+  distance: string;
+  points: Array<[number, number]>;
+  score?: number;
+};
 
 export function SafeRouteScreen({
   state: initialState = "results",
@@ -92,7 +95,7 @@ export function SafeRouteScreen({
   state?: SafeRouteState;
   onBack?: () => void;
   onStartNavigation?: () => void;
-  onOpenFamilyTracking?: () => void;
+  onOpenFamilyTracking?: (sessionId?: string) => void;
 }) {
   const [screenState, setScreenState] = useState<SafeRouteState>(initialState);
   const [pickedRouteId, setPickedRouteId] = useState("sr1");
@@ -116,15 +119,31 @@ export function SafeRouteScreen({
   });
 
   const [userAddress, setUserAddress] = useState<string>("Indiranagar 100 Ft Road, Bengaluru");
-  const [osmPlaces, setOsmPlaces] = useState<SafeSpotMarker[]>([]);
+  // Live OpenStreetMap facilities around the user (police, hospitals, shelters...)
+  const [livePlaces, setLivePlaces] = useState<NearbySafePlace[]>([]);
+  const [placesSource, setPlacesSource] = useState<PlacesSource | "loading">("loading");
+  // Real OSRM road routes ranked by safety score; null while offline
+  const [realRoutes, setRealRoutes] = useState<SafeRouteOption[] | null>(null);
+  const [routesStatus, setRoutesStatus] = useState<"idle" | "loading" | "live" | "offline">("idle");
 
-  const defaultNearbySpots: SafeSpotMarker[] = React.useMemo(() => [
-    { id: "sp1", name: "Nearest Police Station", type: "police", lat: userLocation.lat + 0.0035, lng: userLocation.lng + 0.0025 },
-    { id: "sp2", name: "Emergency Medical Center", type: "hospital", lat: userLocation.lat + 0.0055, lng: userLocation.lng + 0.0045 },
-    { id: "sp3", name: "Women Safe Haven Shelter", type: "shelter", lat: userLocation.lat + 0.0070, lng: userLocation.lng + 0.0030 },
-  ], [userLocation.lat, userLocation.lng]);
+  const userLocationRef = useRef(userLocation);
+  userLocationRef.current = userLocation;
+  const isMountedRef = useRef(true);
+  const placesFetchRef = useRef({ lat: Number.NaN, lng: Number.NaN, at: 0 });
+  const routesFetchRef = useRef({ lat: Number.NaN, lng: Number.NaN, destLat: Number.NaN, destLng: Number.NaN });
 
-  const allSafeSpots = osmPlaces.length > 0 ? osmPlaces : defaultNearbySpots;
+  const allSafeSpots: SafeSpotMarker[] = React.useMemo(
+    () =>
+      livePlaces.map((place) => ({
+        id: place.id,
+        name: place.name,
+        type: MARKER_TYPE_BY_KIND[place.kind] ?? "shelter",
+        lat: place.lat,
+        lng: place.lng,
+      })),
+    [livePlaces]
+  );
+
   const activeSafeSpots = allSafeSpots.filter((spot) => {
     if (spot.type === "police" && !geofenceConfig.showPolice) return false;
     if (spot.type === "hospital" && !geofenceConfig.showHospitals) return false;
@@ -132,76 +151,92 @@ export function SafeRouteScreen({
     return true;
   });
 
-  const dynamicPlacesList = React.useMemo(() => {
-    return allSafeSpots.map((spot) => {
-      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, spot.lat, spot.lng);
-      const tag = spot.type === "police" ? "Police Station" : spot.type === "hospital" ? "Emergency Hospital" : "Safe Shelter";
-      return {
-        id: spot.id,
-        name: spot.name,
-        detail: `${tag} · ${distKm < 1 ? `${Math.round(distKm * 1000)} m` : `${distKm.toFixed(1)} km`} from your location`,
-        lat: spot.lat,
-        lng: spot.lng,
-      };
-    });
-  }, [userLocation, allSafeSpots]);
+  const dynamicPlacesList = React.useMemo(
+    () =>
+      livePlaces.map((place) => ({
+        id: place.id,
+        name: place.name,
+        detail: `${KIND_LABELS[place.kind]} · ${place.formattedDistance} from your location`,
+        lat: place.lat,
+        lng: place.lng,
+      })),
+    [livePlaces]
+  );
 
-  // Dynamically compute safe routes leading to nearest Police Station & Hospital
-  const dynamicSafeRoutes = React.useMemo(() => {
-    const policeSpot = allSafeSpots.find((s) => s.type === "police") || {
-      id: "sp1", name: "Mandadam Police Station", lat: userLocation.lat + 0.004, lng: userLocation.lng + 0.003
-    };
-    const hospitalSpot = allSafeSpots.find((s) => s.type === "hospital") || {
-      id: "sp2", name: "Emergency General Hospital", lat: userLocation.lat + 0.006, lng: userLocation.lng + 0.005
-    };
+  // Offline estimate geometry, only shown while live routing is unavailable.
+  const fallbackRoutes = React.useMemo<RouteView[]>(() => {
+    const policeSpot = allSafeSpots.find((s) => s.type === "police");
+    const hospitalSpot = allSafeSpots.find((s) => s.type === "hospital");
+    const routes: RouteView[] = [];
 
-    const policeDistKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, policeSpot.lat, policeSpot.lng);
-    const hospitalDistKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, hospitalSpot.lat, hospitalSpot.lng);
-
-    return [
-      {
+    if (policeSpot) {
+      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, policeSpot.lat, policeSpot.lng);
+      routes.push({
         id: "sr1",
         label: `Safe Route to ${policeSpot.name}`,
-        risk: "low" as const,
-        detail: "Direct safe corridor to Police Station · 24/7 Patrol",
-        time: `${Math.max(3, Math.ceil(policeDistKm * 4))} min`,
-        distance: `${policeDistKm.toFixed(1)} km`,
+        risk: "low",
+        detail: "Offline estimate · direct path to verified police station",
+        time: `${Math.max(3, Math.ceil(distKm * 4))} min`,
+        distance: `${distKm.toFixed(1)} km`,
         points: [
           [userLocation.lat, userLocation.lng],
           [userLocation.lat + (policeSpot.lat - userLocation.lat) * 0.5, userLocation.lng + (policeSpot.lng - userLocation.lng) * 0.3],
           [policeSpot.lat, policeSpot.lng],
         ] as Array<[number, number]>,
-      },
-      {
+      });
+    }
+
+    if (hospitalSpot) {
+      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, hospitalSpot.lat, hospitalSpot.lng);
+      routes.push({
         id: "sr2",
         label: `Emergency Route to ${hospitalSpot.name}`,
-        risk: "low" as const,
-        detail: "Fastest medical emergency corridor · 98% Well Lit",
-        time: `${Math.max(4, Math.ceil(hospitalDistKm * 3.5))} min`,
-        distance: `${hospitalDistKm.toFixed(1)} km`,
+        risk: "low",
+        detail: "Offline estimate · direct path to nearest hospital",
+        time: `${Math.max(4, Math.ceil(distKm * 3.5))} min`,
+        distance: `${distKm.toFixed(1)} km`,
         points: [
           [userLocation.lat, userLocation.lng],
           [userLocation.lat + (hospitalSpot.lat - userLocation.lat) * 0.4, userLocation.lng + (hospitalSpot.lng - userLocation.lng) * 0.6],
           [hospitalSpot.lat, hospitalSpot.lng],
         ] as Array<[number, number]>,
-      },
-      {
-        id: "sr3",
-        label: "Lit Corridor Main Rd",
-        risk: "low" as const,
-        detail: "98% well lit · High CCTV coverage",
-        time: "18 min",
-        distance: "4.2 km",
-        points: [
-          [userLocation.lat, userLocation.lng],
-          [userLocation.lat + 0.003, userLocation.lng + 0.003],
-          [destination.lat, destination.lng],
-        ] as Array<[number, number]>,
-      },
-    ];
+      });
+    }
+
+    routes.push({
+      id: "sr3",
+      label: "Lit Corridor Main Rd",
+      risk: "low",
+      detail: "Offline estimate · live road safety data unavailable",
+      time: `${Math.max(5, Math.ceil(locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, destination.lat, destination.lng) * 4))} min`,
+      distance: `${locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, destination.lat, destination.lng).toFixed(1)} km`,
+      points: [
+        [userLocation.lat, userLocation.lng],
+        [userLocation.lat + 0.003, userLocation.lng + 0.003],
+        [destination.lat, destination.lng],
+      ] as Array<[number, number]>,
+    });
+
+    return routes;
   }, [userLocation, allSafeSpots, destination]);
 
-  const selectedRoute = dynamicSafeRoutes.find((r) => r.id === pickedRouteId) || dynamicSafeRoutes[0];
+  const displayRoutes = React.useMemo<RouteView[]>(() => {
+    if (!realRoutes || realRoutes.length === 0) {
+      return fallbackRoutes;
+    }
+    return realRoutes.map((route) => ({
+      id: route.id,
+      label: route.label,
+      detail: route.detail,
+      risk: route.risk,
+      time: `${Math.max(1, Math.round(route.durationS / 60))} min`,
+      distance: `${(route.distanceM / 1000).toFixed(1)} km`,
+      points: route.points,
+      score: route.score,
+    }));
+  }, [realRoutes, fallbackRoutes]);
+
+  const selectedRoute = displayRoutes.find((r) => r.id === pickedRouteId) || displayRoutes[0];
 
   // Subscribe to live GPS tracking updates (4-5s interval)
   useEffect(() => {
@@ -215,37 +250,7 @@ export function SafeRouteScreen({
           setUserAddress(loc.address.formattedAddress);
         }
 
-        // Query real OpenStreetMap Overpass API for nearby emergency police & hospitals
-        try {
-          const police = await nearbyPlacesService.findNearbyPoliceStations({
-            latitude: coords.lat,
-            longitude: coords.lng,
-          });
-          const hospitals = await nearbyPlacesService.findNearbyHospitals({
-            latitude: coords.lat,
-            longitude: coords.lng,
-          });
-
-          if (isMounted) {
-            const mappedPolice: SafeSpotMarker[] = police.map((p) => ({
-              id: p.id,
-              name: p.name,
-              type: "police",
-              lat: p.latitude,
-              lng: p.longitude,
-            }));
-            const mappedHospitals: SafeSpotMarker[] = hospitals.map((h) => ({
-              id: h.id,
-              name: h.name,
-              type: "hospital",
-              lat: h.latitude,
-              lng: h.longitude,
-            }));
-            setOsmPlaces([...mappedPolice, ...mappedHospitals]);
-          }
-        } catch {
-          /* use fallbacks */
-        }
+        // Nearby safe places are fetched separately by the dedicated effect below
       }
     });
 
@@ -300,13 +305,85 @@ export function SafeRouteScreen({
     };
   }, [destination, trackingSessionId]);
 
+  const loadPlaces = useCallback(async () => {
+    const coords = userLocationRef.current;
+    placesFetchRef.current = { lat: coords.lat, lng: coords.lng, at: Date.now() };
+    const result = await safeRouteService.fetchNearbySafePlaces({ latitude: coords.lat, longitude: coords.lng });
+    if (!isMountedRef.current) return;
+    setLivePlaces(result.places);
+    setPlacesSource(result.places.length > 0 ? result.source : "unavailable");
+  }, []);
+
+  // Load nearby safe places on mount, refresh every 45s
+  useEffect(() => {
+    isMountedRef.current = true;
+    loadPlaces();
+    const timer = setInterval(() => {
+      loadPlaces();
+    }, 45000);
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(timer);
+    };
+  }, [loadPlaces]);
+
+  // Refresh places early when the user has moved to a new neighbourhood
+  useEffect(() => {
+    const last = placesFetchRef.current;
+    if (!Number.isFinite(last.lat)) return;
+    const movedKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, last.lat, last.lng);
+    if (movedKm >= 0.3 && Date.now() - last.at > 20000) {
+      loadPlaces();
+    }
+  }, [userLocation.lat, userLocation.lng, loadPlaces]);
+
+  // Fetch real road-safety routes for the current origin/destination
+  useEffect(() => {
+    const last = routesFetchRef.current;
+    const destChanged = last.destLat !== destination.lat || last.destLng !== destination.lng;
+    const movedKm = Number.isFinite(last.lat)
+      ? locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, last.lat, last.lng)
+      : 1;
+    if (!destChanged && movedKm < 0.15) return;
+
+    routesFetchRef.current = { lat: userLocation.lat, lng: userLocation.lng, destLat: destination.lat, destLng: destination.lng };
+    let cancelled = false;
+    setRoutesStatus("loading");
+    const timer = setTimeout(async () => {
+      const result = await safeRouteService.fetchSafeRoutes({
+        origin: { latitude: userLocation.lat, longitude: userLocation.lng },
+        destination: { latitude: destination.lat, longitude: destination.lng },
+        destinationName,
+      });
+      if (cancelled || !isMountedRef.current) return;
+      const routes = result?.routes ?? [];
+      setRealRoutes(routes.length > 0 ? routes : null);
+      setRoutesStatus(routes.length > 0 ? "live" : "offline");
+      if (routes.length > 0) {
+        setPickedRouteId((prev) => (routes.some((route) => route.id === prev) ? prev : routes[0].id));
+      }
+    }, 700);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [userLocation.lat, userLocation.lng, destination.lat, destination.lng, destinationName]);
+
+  // Keep the selected route valid when live routes replace (or drop) the current one
+  useEffect(() => {
+    if (displayRoutes.length === 0) return;
+    if (!displayRoutes.some((route) => route.id === pickedRouteId)) {
+      setPickedRouteId(displayRoutes[0].id);
+    }
+  }, [displayRoutes, pickedRouteId]);
+
   const [smsSentStatus, setSmsSentStatus] = useState<string | null>(null);
 
   const handleStartNavigation = async () => {
     setScreenState("navigating");
     if (externalStartNav) externalStartNav();
 
-    let createdSessionId = "trk_demo";
+    let createdSessionId = `trk_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
     // 1. Create active live tracking session on backend server
     try {
@@ -360,13 +437,13 @@ export function SafeRouteScreen({
     }
   };
 
-  const handleSelectPlace = (place: (typeof PLACES)[0]) => {
+  const handleSelectPlace = (place: SearchPlace) => {
     setDestination({ lat: place.lat, lng: place.lng });
     setDestinationName(place.name);
     setScreenState("results");
   };
 
-  const routePolylines: RoutePolyline[] = dynamicSafeRoutes.map((r) => ({
+  const routePolylines: RoutePolyline[] = displayRoutes.map((r) => ({
     id: r.id,
     points: r.points,
     isPrimary: r.id === pickedRouteId,
@@ -382,7 +459,28 @@ export function SafeRouteScreen({
             <Search size={18} color={colors.mutedForeground} />
             <Text style={styles.searchPlaceholder}>Where are you going?</Text>
           </View>
+          <Text style={styles.sectionHeaderTitle}>Saved places</Text>
+          <View style={styles.placesList}>
+            {SAVED_PLACES.map((p) => (
+              <Pressable key={p.id} style={styles.placeCard} onPress={() => handleSelectPlace(p)}>
+                <View style={styles.placeIcon}>
+                  <MapPin size={18} color={colors.primary} />
+                </View>
+                <View style={styles.placeTextWrap}>
+                  <Text style={styles.placeName}>{p.name}</Text>
+                  <Text style={styles.placeDetail}>{p.detail}</Text>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+
           <Text style={styles.sectionHeaderTitle}>Real-time Nearest Safe Places</Text>
+          {placesSource === "loading" && (
+            <Text style={styles.placeDetail}>Finding live safe places around you…</Text>
+          )}
+          {placesSource === "unavailable" && dynamicPlacesList.length === 0 && (
+            <Text style={styles.placeDetail}>Live places unavailable right now · showing saved places only</Text>
+          )}
           <View style={styles.placesList}>
             {dynamicPlacesList.map((p) => (
               <Pressable key={p.id} style={styles.placeCard} onPress={() => handleSelectPlace(p)}>
@@ -423,6 +521,21 @@ export function SafeRouteScreen({
           </Text>
           <Text style={styles.myLocCoords}>
             GPS Coordinates: {userLocation.lat.toFixed(5)}, {userLocation.lng.toFixed(5)}
+          </Text>
+          <Text style={styles.myLocCoords}>
+            {placesSource === "loading"
+              ? "Live safe places: loading…"
+              : placesSource === "unavailable"
+                ? "Live safe places: unavailable (saved places still work)"
+                : `Live safe places: ${livePlaces.length} found via ${
+                    placesSource === "overpass"
+                      ? "OpenStreetMap"
+                      : placesSource === "photon"
+                        ? "Photon"
+                        : placesSource === "cache"
+                          ? "cache"
+                          : "device"
+                  }`}
           </Text>
         </View>
 
@@ -520,9 +633,17 @@ export function SafeRouteScreen({
         {/* Suggested Routes Options */}
         {screenState !== "navigating" && (
           <>
-            <Text style={styles.routesTitle}>Suggested Safe Routes</Text>
+            <View style={styles.routesHeaderRow}>
+              <Text style={styles.routesTitle}>Suggested Safe Routes</Text>
+              {routesStatus === "loading" && <Text style={styles.routesStatusText}>Recalculating…</Text>}
+            </View>
+            {routesStatus !== "loading" && !realRoutes && (
+              <Text style={styles.routesStatusText}>
+                Live road data unavailable · showing offline estimates
+              </Text>
+            )}
             <View style={styles.routesList}>
-              {dynamicSafeRoutes.map((r) => {
+              {displayRoutes.map((r) => {
                 const risk = RISK_TONE[r.risk];
                 const active = pickedRouteId === r.id;
                 return (
@@ -542,6 +663,9 @@ export function SafeRouteScreen({
                         <Text style={styles.metaText}>{r.time}</Text>
                       </View>
                       <Text style={styles.metaText}>{r.distance}</Text>
+                      {typeof r.score === "number" && (
+                        <Text style={styles.metaText}>Safety {Math.round(r.score)}/100</Text>
+                      )}
                       <View style={styles.metaItem}>
                         {r.risk === "low" ? (
                           <Lightbulb size={14} color={colors.success} />
@@ -549,7 +673,7 @@ export function SafeRouteScreen({
                           <TriangleAlert size={14} color={colors.warning} />
                         )}
                         <Text style={styles.metaText}>
-                          {r.risk === "low" ? "Well lit corridor" : "Check lighting"}
+                          {r.risk === "low" ? "Safety checked" : "Elevated risk"}
                         </Text>
                       </View>
                     </View>
@@ -573,7 +697,10 @@ export function SafeRouteScreen({
         {screenState === "navigating" ? (
           <View style={styles.buttonRow}>
             {onOpenFamilyTracking && (
-              <Pressable style={styles.secondaryActionBtn} onPress={onOpenFamilyTracking}>
+              <Pressable
+                style={styles.secondaryActionBtn}
+                onPress={() => onOpenFamilyTracking(trackingSessionId ?? undefined)}
+              >
                 <Users size={18} color={colors.foreground} />
                 <Text style={styles.secondaryBtnText}>Family Share</Text>
               </Pressable>
@@ -643,7 +770,7 @@ const styles = StyleSheet.create({
   },
   searchPlaceholder: { fontSize: 15, color: colors.mutedForeground },
   sectionHeaderTitle: { fontSize: 13, fontWeight: "700", color: colors.mutedForeground, letterSpacing: 0.5, marginBottom: 12 },
-  placesList: { gap: 10 },
+  placesList: { gap: 10, marginBottom: 8 },
   placeCard: {
     flexDirection: "row",
     alignItems: "center",
@@ -740,6 +867,8 @@ const styles = StyleSheet.create({
   },
   smsStatusText: { fontSize: 12, color: "#10B981", flex: 1, fontWeight: "700" },
   routesTitle: { fontSize: 17, fontWeight: "700", color: colors.foreground, marginBottom: 12 },
+  routesHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  routesStatusText: { fontSize: 12, color: colors.mutedForeground, marginBottom: 10 },
   routesList: { gap: 12 },
   routeCard: {
     backgroundColor: colors.surface,

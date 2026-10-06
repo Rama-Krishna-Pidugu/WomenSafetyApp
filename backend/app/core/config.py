@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     SUPABASE_KEY: Optional[str] = None
     APP_SESSION_SECRET: Optional[str] = None
 
+    # Public origin used for live tracking share links (e.g. https://xyz.trycloudflare.com
+    # or https://tracking.example.com). When empty the origin of the incoming
+    # request (or X-Forwarded-* headers set by a tunnel/reverse proxy) is used.
+    TRACKING_PUBLIC_URL: Optional[str] = None
+
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",

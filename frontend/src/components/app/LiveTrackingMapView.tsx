@@ -18,7 +18,7 @@ export interface RoutePolyline {
 export interface SafeSpotMarker {
   id: string;
   name: string;
-  type: "police" | "hospital" | "shelter";
+  type: "police" | "hospital" | "shelter" | "pharmacy" | "atm" | "fire_station" | "store";
   lat: number;
   lng: number;
 }
@@ -178,14 +178,33 @@ export function LiveTrackingMapView({
       });
     }
 
-    // Draw safe spots markers (Police, Hospital, Shelter)
+    // Draw safe spots markers (Police, Hospital, Shelter, Pharmacy, ...)
     var safeSpotsData = ${safeSpotsJson};
     if (safeSpotsData && safeSpotsData.length > 0) {
+      var spotColors = {
+        police: '#3B82F6',
+        hospital: '#EF4444',
+        shelter: '#8B5CF6',
+        pharmacy: '#10B981',
+        atm: '#F59E0B',
+        fire_station: '#F97316',
+        store: '#06B6D4'
+      };
+      var spotLabels = {
+        police: 'Police Station',
+        hospital: 'Hospital',
+        shelter: 'Safe Shelter',
+        pharmacy: 'Pharmacy',
+        atm: 'ATM',
+        fire_station: 'Fire Station',
+        store: '24/7 Store'
+      };
       safeSpotsData.forEach(function(spot) {
-        var bgColor = spot.type === 'police' ? '#3B82F6' : spot.type === 'hospital' ? '#EF4444' : '#8B5CF6';
+        var bgColor = spotColors[spot.type] || '#8B5CF6';
         var iconHtml = '<div style="background:' + bgColor + ';width:16px;height:16px;border-radius:50%;border:2px solid white;box-shadow:0 2px 4px rgba(0,0,0,0.3)"></div>';
         var spotIcon = L.divIcon({ className: '', html: iconHtml, iconSize: [16, 16], iconAnchor: [8, 8] });
-        L.marker([spot.lat, spot.lng], { icon: spotIcon }).addTo(map).bindPopup("<b>" + spot.name + "</b><br>" + spot.type.toUpperCase());
+        var label = spotLabels[spot.type] || spot.type;
+        L.marker([spot.lat, spot.lng], { icon: spotIcon }).addTo(map).bindPopup("<b>" + spot.name + "</b><br>" + label);
       });
     }
 

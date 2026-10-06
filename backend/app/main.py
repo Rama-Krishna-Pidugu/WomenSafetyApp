@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
@@ -9,6 +9,7 @@ from app.db.base import Base
 from app.db.session import engine
 from app.api import api_v1_router
 from app.middleware import RequestLoggingMiddleware
+import app.models  # noqa: F401  (registers every ORM model for create_all)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -48,22 +49,24 @@ app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 from app.api.v1.gps.router import track_web_page
 
 @app.get("/track/{session_id}")
-async def external_track_page(session_id: str):
-    return await track_web_page(session_id)
+async def external_track_page(session_id: str, request: Request):
+    return await track_web_page(session_id, request)
 
 @app.get("/track.html")
 @app.get("/index.html")
 @app.get("/web")
-async def track_html_page(sessionId: str = "trk_demo"):
-    return await track_web_page(sessionId)
+async def track_html_page(request: Request, sessionId: str | None = None):
+    return await track_web_page(sessionId, request)
+
 @app.get("/")
-async def root():
+async def root(request: Request):
     return {
         "title": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "status": "online",
         "docs": "/docs",
-        "health": f"{settings.API_V1_STR}/health"
+        "health": f"{settings.API_V1_STR}/health",
+        "live_tracking": "/track/{session_id}",
     }
 
 if __name__ == "__main__":

@@ -592,7 +592,7 @@ function MobileApp() {
           {({ navigation }: P<"SafeRoute">) => (
             <SafeRouteScreen
               onBack={() => navigation.goBack()}
-              onOpenFamilyTracking={() => navigation.navigate("FamilyLiveTracking")}
+              onOpenFamilyTracking={(sessionId) => navigation.navigate("FamilyLiveTracking", { sessionId })}
             />
           )}
         </Stack.Screen>

@@ -1,0 +1,236 @@
+2026-10-06 23:02:55,288 - aegis_backend - WARNING - Supabase connection/resolution failed: [Errno 11001] getaddrinfo failed. Falling back to local database/ORM engine.
+[FaceService] YuNet loaded
+[FaceService] SFace loaded
+2026-10-06 23:02:55,625 - aegis_backend - INFO - Initializing Aegis Modular Monolith Backend...
+2026-10-06 23:02:55,626 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:02:55,626 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:02:55,626 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("notification_logs")
+2026-10-06 23:02:55,626 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("notification_logs")
+2026-10-06 23:02:55,627 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,627 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,628 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("users")
+2026-10-06 23:02:55,628 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("users")
+2026-10-06 23:02:55,628 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,628 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,628 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("emergency_contacts")
+2026-10-06 23:02:55,628 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("emergency_contacts")
+2026-10-06 23:02:55,629 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,629 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,629 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("sos_incidents")
+2026-10-06 23:02:55,629 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("sos_incidents")
+2026-10-06 23:02:55,629 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,629 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,630 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("tracking_sessions")
+2026-10-06 23:02:55,630 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("tracking_sessions")
+2026-10-06 23:02:55,630 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,630 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,630 INFO sqlalchemy.engine.Engine PRAGMA main.table_info("tracking_points")
+2026-10-06 23:02:55,630 - sqlalchemy.engine.Engine - INFO - PRAGMA main.table_info("tracking_points")
+2026-10-06 23:02:55,631 INFO sqlalchemy.engine.Engine [raw sql] ()
+2026-10-06 23:02:55,631 - sqlalchemy.engine.Engine - INFO - [raw sql] ()
+2026-10-06 23:02:55,631 INFO sqlalchemy.engine.Engine COMMIT
+2026-10-06 23:02:55,631 - sqlalchemy.engine.Engine - INFO - COMMIT
+2026-10-06 23:02:55,631 - aegis_backend - INFO - Database ORM tables created/verified successfully.
+2026-10-06 23:02:55,663 - aegis_backend - INFO - Firebase Admin SDK initialized successfully with certificate from D:\newSOS\WomenSafetyApp\backend\credentials\firebase-service-account.json
+2026-10-06 23:05:12,992 - httpx - INFO - HTTP Request: GET https://maps.mail.ru/osm/tools/overpass/api/interpreter?data=%5Bout%3Ajson%5D%5Btimeout%3A10%5D%3B%28node%5B%22amenity%22%3D%22police%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22police%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22hospital%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22hospital%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22clinic%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22clinic%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22doctors%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22doctors%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22emergency%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22emergency%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22social_facility%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22social_facility%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22pharmacy%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22pharmacy%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22fire_station%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22fire_station%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22atm%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22atm%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3B%29%3Bout+center+150%3B "HTTP/1.1 504 Gateway Time-out"
+2026-10-06 23:05:12,995 - aegis_backend - WARNING - [PlacesService] Overpass https://maps.mail.ru/osm/tools/overpass/api/interpreter -> HTTP 504
+2026-10-06 23:05:13,652 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=hospital&lon=77.5946&lat=12.9716&limit=4 "HTTP/1.1 200 OK"
+2026-10-06 23:05:13,657 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=shelter&lon=77.5946&lat=12.9716&limit=4 "HTTP/1.1 200 OK"
+2026-10-06 23:05:14,032 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=police+station&lon=77.5946&lat=12.9716&limit=4 "HTTP/1.1 200 OK"
+2026-10-06 23:05:15,643 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=fire+station&lon=77.5946&lat=12.9716&limit=4 "HTTP/1.1 200 OK"
+2026-10-06 23:05:15,846 - httpx - INFO - HTTP Request: GET https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Btimeout%3A10%5D%3B%28node%5B%22amenity%22%3D%22police%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22police%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22hospital%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22hospital%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22clinic%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22clinic%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22doctors%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22doctors%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22emergency%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22emergency%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22social_facility%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22social_facility%22%3D%22shelter%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22pharmacy%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22pharmacy%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22fire_station%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22fire_station%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bnode%5B%22amenity%22%3D%22atm%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3Bway%5B%22amenity%22%3D%22atm%22%5D%28around%3A8000%2C12.9716%2C77.5946%29%3B%29%3Bout+center+150%3B "HTTP/1.1 200 OK"
+2026-10-06 23:05:15,861 - aegis_backend - INFO - HTTP GET /api/v1/places/nearby -> Status 200 (5242.47ms)
+INFO:     127.0.0.1:61925 - "GET /api/v1/places/nearby?lat=12.9716&lng=77.5946&limit=12 HTTP/1.1" 200 OK
+2026-10-06 23:05:16,266 - aegis_backend - INFO - HTTP GET /api/v1/places/nearby -> Status 200 (0.66ms)
+INFO:     127.0.0.1:61934 - "GET /api/v1/places/nearby?lat=12.9716&lng=77.5946&limit=12 HTTP/1.1" 200 OK
+2026-10-06 23:07:55,441 - aegis_backend - INFO - HTTP GET /track/trk_7404ae7643fd -> Status 200 (6.00ms)
+INFO:     103.196.7.184:0 - "GET /track/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:07:56,242 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:07:56,242 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:07:56,251 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:07:56,251 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:07:56,257 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:56,257 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:56,259 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:56,259 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:56,260 INFO sqlalchemy.engine.Engine [generated in 0.00297s] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,260 - sqlalchemy.engine.Engine - INFO - [generated in 0.00297s] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,261 INFO sqlalchemy.engine.Engine [cached since 0.004135s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,261 - sqlalchemy.engine.Engine - INFO - [cached since 0.004135s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,267 INFO sqlalchemy.engine.Engine SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:07:56,267 - sqlalchemy.engine.Engine - INFO - SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:07:56,269 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:07:56,269 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:07:56,269 INFO sqlalchemy.engine.Engine [generated in 0.00206s] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,269 - sqlalchemy.engine.Engine - INFO - [generated in 0.00206s] ('trk_7404ae7643fd',)
+2026-10-06 23:07:56,271 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (28.31ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:07:56,271 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:07:56,271 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:07:56,273 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd/points -> Status 200 (36.34ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd/points HTTP/1.1" 200 OK
+2026-10-06 23:07:56,574 - aegis_backend - INFO - HTTP GET /favicon.ico -> Status 404 (1.64ms)
+INFO:     103.196.7.184:0 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+2026-10-06 23:07:59,182 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:07:59,182 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:07:59,186 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:59,186 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:07:59,187 INFO sqlalchemy.engine.Engine [cached since 2.93s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:07:59,187 - sqlalchemy.engine.Engine - INFO - [cached since 2.93s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:07:59,189 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:07:59,189 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:07:59,191 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (10.61ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:01,168 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:01,168 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:01,172 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:01,172 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:01,174 INFO sqlalchemy.engine.Engine [cached since 4.917s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:01,174 - sqlalchemy.engine.Engine - INFO - [cached since 4.917s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:01,177 INFO sqlalchemy.engine.Engine SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:01,177 - sqlalchemy.engine.Engine - INFO - SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:01,178 INFO sqlalchemy.engine.Engine [cached since 4.911s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:01,178 - sqlalchemy.engine.Engine - INFO - [cached since 4.911s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:01,179 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:01,179 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:01,181 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd/points -> Status 200 (14.95ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd/points HTTP/1.1" 200 OK
+2026-10-06 23:08:02,173 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:02,173 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:02,177 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:02,177 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:02,179 INFO sqlalchemy.engine.Engine [cached since 5.921s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:02,179 - sqlalchemy.engine.Engine - INFO - [cached since 5.921s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:02,181 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:02,181 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:02,184 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (12.15ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:03,039 - aegis_backend - INFO - HTTP GET /track/trk_7404ae7643fd -> Status 200 (0.86ms)
+INFO:     103.196.7.184:0 - "GET /track/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:03,233 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:03,233 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:03,236 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:03,236 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:03,238 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:03,238 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:03,240 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:03,240 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:03,241 INFO sqlalchemy.engine.Engine [cached since 6.984s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,241 - sqlalchemy.engine.Engine - INFO - [cached since 6.984s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,242 INFO sqlalchemy.engine.Engine [cached since 6.985s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,242 - sqlalchemy.engine.Engine - INFO - [cached since 6.985s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,244 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:03,244 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:03,246 INFO sqlalchemy.engine.Engine SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:03,246 - sqlalchemy.engine.Engine - INFO - SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:03,247 INFO sqlalchemy.engine.Engine [cached since 6.98s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,247 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (15.35ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:03,247 - sqlalchemy.engine.Engine - INFO - [cached since 6.98s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:03,249 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:03,249 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:03,250 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd/points -> Status 200 (14.97ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd/points HTTP/1.1" 200 OK
+2026-10-06 23:08:06,247 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:06,247 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:06,250 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:06,250 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:06,252 INFO sqlalchemy.engine.Engine [cached since 9.995s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:06,252 - sqlalchemy.engine.Engine - INFO - [cached since 9.995s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:06,253 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:06,253 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:06,255 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (9.60ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:08,230 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:08,230 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:08,234 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:08,234 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:08,235 INFO sqlalchemy.engine.Engine [cached since 11.98s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:08,235 - sqlalchemy.engine.Engine - INFO - [cached since 11.98s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:08,237 INFO sqlalchemy.engine.Engine SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:08,237 - sqlalchemy.engine.Engine - INFO - SELECT tracking_points.id AS tracking_points_id, tracking_points.session_id AS tracking_points_session_id, tracking_points.lat AS tracking_points_lat, tracking_points.lng AS tracking_points_lng, tracking_points.accuracy AS tracking_points_accuracy, tracking_points.recorded_at AS tracking_points_recorded_at 
+FROM tracking_points 
+WHERE tracking_points.session_id = ? ORDER BY tracking_points.id ASC
+2026-10-06 23:08:08,238 INFO sqlalchemy.engine.Engine [cached since 11.97s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:08,238 - sqlalchemy.engine.Engine - INFO - [cached since 11.97s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:08,240 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:08,240 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:08,242 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd/points -> Status 200 (12.78ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd/points HTTP/1.1" 200 OK
+2026-10-06 23:08:09,242 INFO sqlalchemy.engine.Engine BEGIN (implicit)
+2026-10-06 23:08:09,242 - sqlalchemy.engine.Engine - INFO - BEGIN (implicit)
+2026-10-06 23:08:09,246 INFO sqlalchemy.engine.Engine SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:09,246 - sqlalchemy.engine.Engine - INFO - SELECT tracking_sessions.session_id AS tracking_sessions_session_id, tracking_sessions.user_id AS tracking_sessions_user_id, tracking_sessions.user_name AS tracking_sessions_user_name, tracking_sessions.current_lat AS tracking_sessions_current_lat, tracking_sessions.current_lng AS tracking_sessions_current_lng, tracking_sessions.destination_name AS tracking_sessions_destination_name, tracking_sessions.destination_lat AS tracking_sessions_destination_lat, tracking_sessions.destination_lng AS tracking_sessions_destination_lng, tracking_sessions.distance_remaining_km AS tracking_sessions_distance_remaining_km, tracking_sessions.eta_minutes AS tracking_sessions_eta_minutes, tracking_sessions.battery_level AS tracking_sessions_battery_level, tracking_sessions.point_count AS tracking_sessions_point_count, tracking_sessions.started_at AS tracking_sessions_started_at, tracking_sessions.last_updated_at AS tracking_sessions_last_updated_at, tracking_sessions.is_active AS tracking_sessions_is_active 
+FROM tracking_sessions 
+WHERE tracking_sessions.session_id = ?
+2026-10-06 23:08:09,246 INFO sqlalchemy.engine.Engine [cached since 12.99s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:09,246 - sqlalchemy.engine.Engine - INFO - [cached since 12.99s ago] ('trk_7404ae7643fd',)
+2026-10-06 23:08:09,248 INFO sqlalchemy.engine.Engine ROLLBACK
+2026-10-06 23:08:09,248 - sqlalchemy.engine.Engine - INFO - ROLLBACK
+2026-10-06 23:08:09,251 - aegis_backend - INFO - HTTP GET /api/v1/gps/session/trk_7404ae7643fd -> Status 200 (10.48ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/gps/session/trk_7404ae7643fd HTTP/1.1" 200 OK
+2026-10-06 23:08:32,541 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=shelter&lon=77.5946&lat=12.9716&limit=3 "HTTP/1.1 200 OK"
+2026-10-06 23:08:32,545 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=police+station&lon=77.5946&lat=12.9716&limit=3 "HTTP/1.1 200 OK"
+2026-10-06 23:08:33,827 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=hospital&lon=77.5946&lat=12.9716&limit=3 "HTTP/1.1 200 OK"
+2026-10-06 23:08:36,331 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=pharmacy&lon=77.5946&lat=12.9716&limit=3 "HTTP/1.1 200 OK"
+2026-10-06 23:08:36,446 - httpx - INFO - HTTP Request: GET https://photon.komoot.io/api/?q=fire+station&lon=77.5946&lat=12.9716&limit=3 "HTTP/1.1 200 OK"
+2026-10-06 23:08:39,893 - aegis_backend - INFO - HTTP GET /api/v1/places/nearby -> Status 200 (12010.57ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/places/nearby?lat=12.9716&lng=77.5946&limit=6 HTTP/1.1" 200 OK
+2026-10-06 23:08:42,482 - httpx - INFO - HTTP Request: GET https://routing.openstreetmap.de/routed-foot/route/v1/foot/77.5946,12.9716;77.605,12.985?alternatives=true&overview=full&geometries=geojson&steps=false "HTTP/1.1 200 OK"
+2026-10-06 23:08:44,110 - httpx - INFO - HTTP Request: GET https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Btimeout%3A10%5D%3B%28node%5B%22amenity%22%3D%22police%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22hospital%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22clinic%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22doctors%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22shelter%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22emergency%22%3D%22shelter%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22social_facility%22%3D%22shelter%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22pharmacy%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22fire_station%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3Bnode%5B%22amenity%22%3D%22atm%22%5D%28around%3A2482%2C12.9783%2C77.5998%29%3B%29%3Bout+center+210%3B "HTTP/1.1 200 OK"
+2026-10-06 23:08:44,134 - aegis_backend - INFO - HTTP GET /api/v1/places/safe-routes -> Status 200 (2914.85ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/places/safe-routes?origin_lat=12.9716&origin_lng=77.5946&dest_lat=12.985&dest_lng=77.605&destination_name=Home HTTP/1.1" 200 OK
+2026-10-06 23:08:44,899 - aegis_backend - INFO - HTTP GET /api/v1/health -> Status 200 (0.86ms)
+INFO:     103.196.7.184:0 - "GET /api/v1/health HTTP/1.1" 200 OK

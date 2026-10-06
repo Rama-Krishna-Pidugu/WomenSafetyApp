@@ -1,17 +1,46 @@
+import json
+import math
+import threading
 import time
-from typing import Dict, Any
-from fastapi import APIRouter, HTTPException
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
+
+from app.core.config import BASE_DIR, settings
+from app.db.session import SessionLocal
+from app.models.tracking_session import TrackingPoint, TrackingSession
 from app.schemas.gps import (
+    FamilyLiveTrackingData,
     GeofenceCheckRequest,
     GeofenceCheckResponse,
-    FamilyLiveTrackingData,
+    TrackingPointsResponse,
+    TrackingSessionCreateRequest,
+    TrackingSessionResponse,
 )
 
 router = APIRouter(prefix="/gps", tags=["GPS Module"])
 
-# In-memory storage for active tracking sessions
-active_sessions: Dict[str, Dict[str, Any]] = {}
+# Serialises writes so concurrent phone/web pings cannot corrupt a session row.
+_write_lock = threading.Lock()
+
+MAX_TRAIL_POINTS = 300
+TRAIL_SAMPLE_EVERY = 1  # store every point up to MAX_TRAIL_POINTS
+AVG_SPEED_KMPH = 15.0
+DEFAULT_WEB_TEMPLATE = Path(BASE_DIR).parent / "web" / "track.html"
+
+FIREBASE_CONFIG = {
+    "projectId": settings.FIREBASE_PROJECT_ID or "women-safety-3d446",
+    "databaseURL": "https://women-safety-3d446-default-rtdb.firebaseio.com",
+    "authDomain": "women-safety-3d446.firebaseapp.com",
+    "storageBucket": "women-safety-3d446.appspot.com",
+}
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -23,114 +52,280 @@ def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: floa
     return 2 * earth_radius_m * math.asin(math.sqrt(a))
 
 
-@router.post("/ping")
-async def receive_location_ping(payload: Dict[str, Any]):
-    session_id = payload.get("session_id") or payload.get("sessionId") or "trk_demo"
-    lat = payload.get("latitude") or payload.get("lat") or 12.9716
-    lng = payload.get("longitude") or payload.get("lng") or 77.5946
-    user_name = payload.get("user_name") or payload.get("userName") or "Priya Sharma"
-    battery = payload.get("battery_level") or payload.get("batteryLevel") or 90
-    is_active = payload.get("is_active", payload.get("active", True))
+def public_base_url(request: Optional[Request] = None) -> str:
+    """Absolute origin that a browser anywhere on the internet can reach."""
+    if settings.TRACKING_PUBLIC_URL:
+        return settings.TRACKING_PUBLIC_URL.rstrip("/")
 
-    existing = active_sessions.get(session_id, {})
-    active_sessions[session_id] = {
-        "session_id": session_id,
-        "user_id": existing.get("user_id", "usr_default"),
-        "user_name": user_name,
-        "current_lat": lat,
-        "current_lng": lng,
-        "destination_name": existing.get("destination_name", "Safe Destination"),
-        "destination_lat": existing.get("destination_lat", lat + 0.01),
-        "destination_lng": existing.get("destination_lng", lng + 0.01),
-        "distance_remaining_km": existing.get("distance_remaining_km", 1.5),
-        "eta_minutes": existing.get("eta_minutes", 10),
-        "battery_level": battery,
-        "last_updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "is_active": is_active,
+    if request is not None:
+        forwarded_proto = request.headers.get("x-forwarded-proto")
+        forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+        if forwarded_proto and forwarded_host:
+            return f"{forwarded_proto}://{forwarded_host}".rstrip("/")
+        return str(request.base_url).rstrip("/")
+
+    return "http://localhost:8000"
+
+
+def _load_track_template() -> str:
+    try:
+        return DEFAULT_WEB_TEMPLATE.read_text(encoding="utf-8")
+    except OSError:
+        return "<!DOCTYPE html><html><body><h1>Tracking page not found</h1></body></html>"
+
+
+def _render_track_page(session_id: Optional[str], request: Optional[Request] = None) -> HTMLResponse:
+    base = public_base_url(request)
+    config = {
+        "sessionId": session_id,
+        "apiBase": f"{base}{settings.API_V1_STR}",
+        "publicBase": base,
+        "firebase": FIREBASE_CONFIG,
+        "pollIntervalMs": 3000,
     }
+    html = _load_track_template()
+    injection = (
+        "<script>window.__TRACKING_CONFIG__ = "
+        + json.dumps(config)
+        + ";</script>\n</head>"
+    )
+    if "</head>" in html:
+        html = html.replace("</head>", injection, 1)
+    return HTMLResponse(content=html)
 
-    return {"status": "success", "session_id": session_id, "updated_at": active_sessions[session_id]["last_updated_at"]}
+
+async def track_web_page(session_id: Optional[str] = None, request: Optional[Request] = None) -> HTMLResponse:
+    """Renders the real live-tracking web page (web/track.html) with runtime config."""
+    return _render_track_page(session_id, request)
 
 
-@router.get("/session/{session_id}", response_model=FamilyLiveTrackingData)
-async def get_tracking_session(session_id: str):
-    if session_id in active_sessions:
-        data = active_sessions[session_id]
-        return FamilyLiveTrackingData(**data)
-    
-    # Return default initialized session data if session has not received first ping yet
+def _recompute_derived(session: TrackingSession) -> None:
+    if (
+        session.current_lat is None
+        or session.current_lng is None
+        or session.destination_lat is None
+        or session.destination_lng is None
+    ):
+        return
+
+    distance_m = calculate_haversine_meters(
+        session.current_lat, session.current_lng, session.destination_lat, session.destination_lng
+    )
+    session.distance_remaining_km = round(distance_m / 1000.0, 2)
+    session.eta_minutes = int(round((distance_m / 1000.0) / AVG_SPEED_KMPH * 60))
+
+
+def _to_response(session: TrackingSession) -> FamilyLiveTrackingData:
     return FamilyLiveTrackingData(
-        session_id=session_id,
-        user_id="usr_default",
-        user_name="Priya Sharma",
-        current_lat=12.9716,
-        current_lng=77.5946,
-        destination_name="Indiranagar Safe Hub",
-        destination_lat=12.9780,
-        destination_lng=77.6400,
-        distance_remaining_km=2.4,
-        eta_minutes=8,
-        battery_level=88,
-        last_updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        is_active=True,
+        session_id=session.session_id,
+        user_id=session.user_id,
+        user_name=session.user_name,
+        current_lat=session.current_lat,
+        current_lng=session.current_lng,
+        destination_name=session.destination_name,
+        destination_lat=session.destination_lat,
+        destination_lng=session.destination_lng,
+        distance_remaining_km=session.distance_remaining_km or 0.0,
+        eta_minutes=session.eta_minutes or 0,
+        battery_level=session.battery_level or 0,
+        last_updated_at=session.last_updated_at,
+        is_active=bool(session.is_active),
     )
 
 
+def _new_session_id() -> str:
+    return f"trk_{uuid.uuid4().hex[:12]}"
+
+
+@router.post("/session/start", response_model=TrackingSessionResponse)
+def start_tracking_session(payload: TrackingSessionCreateRequest, request: Request):
+    session_id = _new_session_id()
+    now = _utc_now()
+
+    with _write_lock, SessionLocal() as db:
+        session = TrackingSession(
+            session_id=session_id,
+            user_id=payload.user_id or "usr_default",
+            user_name=payload.user_name or "Aegis User",
+            destination_name=payload.destination_name or "Safe Destination",
+            destination_lat=payload.destination_lat,
+            destination_lng=payload.destination_lng,
+            battery_level=100,
+            started_at=now,
+            last_updated_at=now,
+            is_active=True,
+        )
+        db.add(session)
+        db.commit()
+
+    return TrackingSessionResponse(
+        session_id=session_id,
+        share_url=f"{public_base_url(request)}/track/{session_id}",
+        started_at=now,
+        status="active",
+    )
+
+
+@router.post("/ping")
+def receive_location_ping(payload: Dict[str, Any]):
+    session_id = payload.get("session_id") or payload.get("sessionId") or _new_session_id()
+    lat = payload.get("latitude", payload.get("lat"))
+    lng = payload.get("longitude", payload.get("lng"))
+    if lat is None or lng is None:
+        raise HTTPException(status_code=422, detail="latitude/longitude are required")
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="latitude/longitude must be numbers")
+
+    user_name = payload.get("user_name") or payload.get("userName")
+    battery = payload.get("battery_level", payload.get("batteryLevel"))
+    accuracy = payload.get("accuracy")
+    is_active = payload.get("is_active", payload.get("active", True))
+    if isinstance(is_active, str):
+        is_active = is_active.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        is_active = bool(is_active)
+
+    def _as_float(value: Any) -> Optional[float]:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    try:
+        battery = int(battery) if battery is not None else None
+    except (TypeError, ValueError):
+        battery = None
+
+    with _write_lock, SessionLocal() as db:
+        session = db.get(TrackingSession, session_id)
+        created = session is None
+        if created:
+            session = TrackingSession(
+                session_id=session_id,
+                user_id=payload.get("user_id") or payload.get("userId") or "usr_default",
+                user_name=user_name or "Aegis User",
+                destination_lat=_as_float(payload.get("destination_lat")),
+                destination_lng=_as_float(payload.get("destination_lng")),
+                destination_name=payload.get("destination_name") or "Safe Destination",
+                started_at=_utc_now(),
+                last_updated_at=_utc_now(),
+                is_active=True,
+            )
+            db.add(session)
+
+        session.current_lat = lat
+        session.current_lng = lng
+        if user_name:
+            session.user_name = user_name
+        if battery is not None:
+            session.battery_level = max(0, min(100, battery))
+        session.is_active = bool(is_active)
+        session.last_updated_at = _utc_now()
+
+        if (
+            session.destination_lat is None
+            and session.destination_lng is None
+            and not created
+        ):
+            session.destination_lat = lat
+            session.destination_lng = lng
+
+        _recompute_derived(session)
+
+        current_point_count = session.point_count or 0
+        should_store_point = current_point_count % TRAIL_SAMPLE_EVERY == 0
+        if is_active and should_store_point:
+            db.add(
+                TrackingPoint(
+                    session_id=session_id,
+                    lat=lat,
+                    lng=lng,
+                    accuracy=_as_float(accuracy),
+                    recorded_at=session.last_updated_at,
+                )
+            )
+            session.point_count = (session.point_count or 0) + 1
+
+            overflow = (
+                db.query(TrackingPoint)
+                .filter(TrackingPoint.session_id == session_id)
+                .count()
+                - MAX_TRAIL_POINTS
+            )
+            if overflow > 0:
+                stale = (
+                    db.query(TrackingPoint)
+                    .filter(TrackingPoint.session_id == session_id)
+                    .order_by(TrackingPoint.id.asc())
+                    .limit(overflow)
+                    .all()
+                )
+                for row in stale:
+                    db.delete(row)
+
+        db.commit()
+        updated_at = session.last_updated_at
+
+    return {"status": "success", "session_id": session_id, "updated_at": updated_at}
+
+
+@router.get("/session/{session_id}", response_model=FamilyLiveTrackingData)
+def get_tracking_session(session_id: str):
+    with SessionLocal() as db:
+        session = db.get(TrackingSession, session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Tracking session '{session_id}' has not started yet.",
+            )
+        return _to_response(session)
+
+
+@router.get("/session/{session_id}/points", response_model=TrackingPointsResponse)
+def get_tracking_points(session_id: str):
+    with SessionLocal() as db:
+        session = db.get(TrackingSession, session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Tracking session '{session_id}' has not started yet.",
+            )
+        rows = (
+            db.query(TrackingPoint)
+            .filter(TrackingPoint.session_id == session_id)
+            .order_by(TrackingPoint.id.asc())
+            .all()
+        )
+        return TrackingPointsResponse(
+            session_id=session_id,
+            total=len(rows),
+            points=[
+                {"lat": row.lat, "lng": row.lng, "recorded_at": row.recorded_at}
+                for row in rows
+            ],
+        )
+
+
 @router.post("/session/{session_id}/stop")
-async def stop_tracking_session(session_id: str):
-    if session_id in active_sessions:
-        active_sessions[session_id]["is_active"] = False
+def stop_tracking_session(session_id: str):
+    with _write_lock, SessionLocal() as db:
+        session = db.get(TrackingSession, session_id)
+        if session is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Tracking session '{session_id}' has not started yet.",
+            )
+        session.is_active = False
+        session.last_updated_at = _utc_now()
+        db.commit()
+
     return {"status": "success", "message": f"Tracking session {session_id} stopped."}
 
 
-async def track_web_page(session_id: str) -> HTMLResponse:
-    html_content = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Live Location Tracking - Aegis SOS</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <style>
-        body {{ margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; }}
-        #header {{ background: #1e293b; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #334155; }}
-        .badge {{ background: #ef4444; color: white; padding: 4px 12px; border-radius: 9999px; font-size: 0.875rem; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }}
-        .pulse {{ width: 8px; height: 8px; background: white; border-radius: 50%; animation: pulse 1.5s infinite; }}
-        @keyframes pulse {{ 0% {{ opacity: 1; transform: scale(1); }} 50% {{ opacity: 0.4; transform: scale(1.3); }} 100% {{ opacity: 1; transform: scale(1); }} }}
-        #map {{ width: 100%; height: calc(100vh - 73px); }}
-        .info-card {{ position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 1000; background: rgba(30, 41, 59, 0.95); backdrop-filter: blur(8px); border: 1px solid #334155; border-radius: 16px; padding: 16px 24px; width: 90%; max-width: 480px; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5); }}
-    </style>
-</head>
-<body>
-    <div id="header">
-        <div style="font-weight: 700; font-size: 1.125rem;">Aegis Live Safety Tracking</div>
-        <div class="badge"><div class="pulse"></div> LIVE</div>
-    </div>
-    <div id="map"></div>
-    <div class="info-card">
-        <div style="font-size: 0.875rem; color: #94a3b8; margin-bottom: 4px;">Tracking Session</div>
-        <div style="font-size: 1.125rem; font-weight: 600; font-family: monospace; color: #38bdf8;">{session_id}</div>
-        <div style="margin-top: 12px; font-size: 0.875rem; color: #cbd5e1; display: flex; justify-content: space-between;">
-            <span>Status: Active</span>
-            <span>Last Updated: Just now</span>
-        </div>
-    </div>
-    <script>
-        const map = L.map('map').setView([28.6139, 77.2090], 15);
-        L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-            maxZoom: 19,
-            attribution: '© OpenStreetMap'
-        }}).addTo(map);
-        L.marker([28.6139, 77.2090]).addTo(map).bindPopup("Live Location for Session: {session_id}").openPopup();
-    </script>
-</body>
-</html>"""
-    return HTMLResponse(content=html_content)
-
-
 @router.post("/geofence/check", response_model=GeofenceCheckResponse)
-async def check_geofence(payload: GeofenceCheckRequest):
+def check_geofence(payload: GeofenceCheckRequest):
     dist = calculate_haversine_meters(
         payload.current_lat, payload.current_lng,
         payload.center_lat, payload.center_lng
@@ -141,4 +336,3 @@ async def check_geofence(payload: GeofenceCheckRequest):
         distance_meters=round(dist, 1),
         zone_name="Safe Corridor Zone"
     )
-

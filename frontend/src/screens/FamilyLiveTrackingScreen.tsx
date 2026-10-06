@@ -41,6 +41,7 @@ export function FamilyLiveTrackingScreen({
   const [lastUpdated, setLastUpdated] = useState("Just now");
   const [isLiveActive, setIsLiveActive] = useState(true);
   const [userConfirmedSafe, setUserConfirmedSafe] = useState(false);
+  const [awaitingFirstFix, setAwaitingFirstFix] = useState(false);
 
   // Fetch live tracking feed from backend every 4 seconds
   useEffect(() => {
@@ -54,17 +55,26 @@ export function FamilyLiveTrackingScreen({
         if (response.ok) {
           const data = await response.json();
           setUserName(data.user_name || "User");
-          setUserLocation({ lat: data.current_lat, lng: data.current_lng });
+          if (typeof data.current_lat === "number" && typeof data.current_lng === "number") {
+            setUserLocation({ lat: data.current_lat, lng: data.current_lng });
+          }
           setDestinationName(data.destination_name || "Destination");
-          setDestinationLocation({ lat: data.destination_lat, lng: data.destination_lng });
+          if (typeof data.destination_lat === "number" && typeof data.destination_lng === "number") {
+            setDestinationLocation({ lat: data.destination_lat, lng: data.destination_lng });
+          }
           setDistanceKm(data.distance_remaining_km ?? 3.4);
           setEtaMinutes(data.eta_minutes ?? 14);
           setBatteryLevel(data.battery_level ?? 85);
           setIsLiveActive(data.is_active ?? true);
           setLastUpdated(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+          setAwaitingFirstFix(false);
+        } else {
+          // Session exists on the share link but no GPS ping has arrived yet
+          setAwaitingFirstFix(true);
         }
       } catch (err) {
         // Fallback simulated movements for offline mode / demo testing
+        setAwaitingFirstFix(true);
         setUserLocation((prev) => ({
           lat: prev.lat + (Math.random() - 0.4) * 0.0003,
           lng: prev.lng + (Math.random() - 0.4) * 0.0003,
@@ -122,6 +132,13 @@ export function FamilyLiveTrackingScreen({
           <Text style={styles.userInfoTitle}>Tracking {userName}</Text>
           <Text style={styles.lastSyncText}>Last updated: {lastUpdated}</Text>
         </View>
+
+        {awaitingFirstFix && !userConfirmedSafe ? (
+          <View style={styles.waitingBanner}>
+            <Radio size={16} color="#3B82F6" />
+            <Text style={styles.waitingText}>Waiting for the first GPS update from the sharer…</Text>
+          </View>
+        ) : null}
 
         {/* OpenStreetMap Component */}
         <View style={styles.mapContainer}>
@@ -235,6 +252,19 @@ const styles = StyleSheet.create({
   userInfoTitle: { fontSize: 18, fontWeight: "800", color: colors.foreground, marginTop: 4 },
   lastSyncText: { fontSize: 12, color: colors.mutedForeground },
   mapContainer: { marginBottom: 16 },
+  waitingBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#3B82F615",
+    borderWidth: 1,
+    borderColor: "#3B82F640",
+    borderRadius: radii.xl,
+    padding: 12,
+    marginBottom: 12,
+  },
+  waitingText: { color: "#3B82F6", fontSize: 13, fontWeight: "700" },
   metricsGrid: { flexDirection: "row", gap: 10, marginBottom: 16 },
   metricCard: {
     flex: 1,

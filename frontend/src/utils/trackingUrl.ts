@@ -1,20 +1,32 @@
 /**
  * trackingUrl.ts
  *
- * Helper to generate universal live tracking URLs for SMS and link sharing.
- * Dynamically resolves host from API_BASE_URL or EXPO_PUBLIC_TRACKING_DOMAIN.
+ * Builds the public live-tracking URL that anyone on the internet can open.
+ *
+ * Resolution order:
+ *   1. EXPO_PUBLIC_TRACKING_DOMAIN  (the public origin, e.g. https://abc.trycloudflare.com)
+ *   2. host derived from API_BASE_URL
+ *
+ * Result shape: <origin>/track/<sessionId>
  */
 
 import { API_BASE_URL } from "../api/config";
 
-export function getPublicTrackingUrl(sessionId: string): string {
-  const customDomain = process.env.EXPO_PUBLIC_TRACKING_DOMAIN;
+function stripTrailingSlashes(value: string): string {
+  return value.trim().replace(/\/+$/, "");
+}
 
-  if (customDomain && !customDomain.includes("loca.lt")) {
-    return `${customDomain.replace(/\/$/, "")}/track.html?sessionId=${sessionId}`;
+export function getPublicTrackingBaseUrl(): string {
+  const customDomain = process.env.EXPO_PUBLIC_TRACKING_DOMAIN;
+  if (customDomain && customDomain.trim().length > 0) {
+    return stripTrailingSlashes(stripTrailingSlashes(customDomain.trim()).replace(/\/api\/v1$/, ""));
   }
 
-  // Derive root host URL from API_BASE_URL (e.g. http://192.168.0.109:8000/api/v1 -> http://192.168.0.109:8000)
-  const baseHost = API_BASE_URL.replace(/\/api\/v1\/?$/, "").replace(/\/$/, "");
-  return `${baseHost}/track.html?sessionId=${sessionId}`;
+  // Derive the origin from API_BASE_URL (e.g. https://host:8000/api/v1 -> https://host:8000)
+  const fromApi = stripTrailingSlashes(API_BASE_URL).replace(/\/api\/v1$/, "");
+  return fromApi || "http://localhost:8000";
+}
+
+export function getPublicTrackingUrl(sessionId: string): string {
+  return `${getPublicTrackingBaseUrl()}/track/${encodeURIComponent(sessionId)}`;
 }

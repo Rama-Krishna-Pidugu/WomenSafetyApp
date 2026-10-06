@@ -30,11 +30,13 @@ class GeofenceCheckResponse(BaseModel):
     zone_name: Optional[str] = "Safe Zone"
 
 class TrackingSessionCreateRequest(BaseModel):
-    user_id: str
-    destination_name: str
-    destination_lat: float
-    destination_lng: float
+    user_id: str = "usr_default"
+    user_name: Optional[str] = "Aegis User"
+    destination_name: str = "Safe Destination"
+    destination_lat: Optional[float] = None
+    destination_lng: Optional[float] = None
     route_name: Optional[str] = "Safe Lit Corridor"
+
 
 class TrackingSessionResponse(BaseModel):
     session_id: str
@@ -42,15 +44,27 @@ class TrackingSessionResponse(BaseModel):
     started_at: str
     status: str = "active"
 
+
+class TrackingPointData(BaseModel):
+    lat: float
+    lng: float
+    recorded_at: str
+
+
+class TrackingPointsResponse(BaseModel):
+    session_id: str
+    points: List[TrackingPointData]
+    total: int
+
 class FamilyLiveTrackingData(BaseModel):
     session_id: str
     user_id: str
     user_name: str
-    current_lat: float
-    current_lng: float
+    current_lat: Optional[float] = None
+    current_lng: Optional[float] = None
     destination_name: str
-    destination_lat: float
-    destination_lng: float
+    destination_lat: Optional[float] = None
+    destination_lng: Optional[float] = None
     distance_remaining_km: float
     eta_minutes: int
     battery_level: int

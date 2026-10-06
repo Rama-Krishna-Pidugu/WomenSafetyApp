@@ -13,6 +13,7 @@ from app.api.v1.devices import router as devices_router
 from app.api.v1.health import router as health_router
 from app.api.v1.reports import router as reports_router
 from app.api.v1.face.router import router as face_router
+from app.api.v1.places import router as places_router
 
 api_v1_router = APIRouter()
 
@@ -29,5 +30,6 @@ api_v1_router.include_router(devices_router)
 api_v1_router.include_router(health_router)
 api_v1_router.include_router(reports_router)
 api_v1_router.include_router(face_router)
+api_v1_router.include_router(places_router)
 
 __all__ = ["api_v1_router"]

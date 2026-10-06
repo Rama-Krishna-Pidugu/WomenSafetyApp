@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Aegis Live Safety Tracking Web App — OpenStreetMap</title>
-  
+
   <!-- OpenStreetMap Leaflet CSS & JS -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -16,74 +16,73 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     body { background-color: #0f172a; color: #f8fafc; display: flex; flex-direction: column; min-height: 100vh; }
-    header { background: #1e293b; border-bottom: 1px solid #334155; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; }
+    header { background: #1e293b; border-bottom: 1px solid #334155; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .logo { font-size: 18px; font-weight: 800; color: #ef4444; display: flex; align-items: center; gap: 8px; }
-    .badge { background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 12px; }
+    .badge { background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 12px; white-space: nowrap; }
+    .badge.stale { background: rgba(245, 158, 11, 0.2); color: #f59e0b; border-color: #f59e0b; }
+    .badge.waiting { background: rgba(59, 130, 246, 0.2); color: #3b82f6; border-color: #3b82f6; }
+    .badge.ended { background: rgba(148, 163, 184, 0.2); color: #94a3b8; border-color: #94a3b8; }
     .container { flex: 1; display: flex; flex-direction: column; max-width: 800px; width: 100%; margin: 0 auto; padding: 16px; gap: 16px; }
-    
-    /* User Header Info Card */
+
     .user-info-bar { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
     .user-name { font-size: 17px; font-weight: 800; color: #ffffff; }
     .updated-at { font-size: 12px; color: #94a3b8; margin-top: 2px; }
 
-    /* OpenStreetMap Container */
     #map { height: 340px; width: 100%; border-radius: 16px; border: 1px solid #334155; overflow: hidden; box-shadow: 0 6px 24px rgba(0,0,0,0.3); }
-    
-    /* Live Metrics Grid */
+
     .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
     .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 14px; text-align: center; }
     .val { font-size: 20px; font-weight: 800; color: #ffffff; }
     .lbl { font-size: 12px; color: #94a3b8; margin-top: 4px; }
 
-    /* Share Link Box Widget */
     .share-widget { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
     .share-title { font-size: 14px; font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 6px; }
     .share-input-row { display: flex; gap: 8px; }
-    .share-input { flex: 1; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px; color: #94a3b8; font-size: 13px; outline: none; }
+    .share-input { flex: 1; min-width: 0; background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 14px; color: #94a3b8; font-size: 13px; outline: none; }
     .btn-share-icon { background: #3b82f6; color: white; border: none; padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
     .btn-copy-icon { background: #475569; color: white; border: none; padding: 10px 14px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; }
 
-    /* Actions */
     .actions { display: flex; flex-direction: column; gap: 10px; margin-top: auto; padding-top: 4px; }
     .btn { width: 100%; padding: 14px; border-radius: 14px; font-weight: 700; font-size: 15px; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
     .btn-safe { background: #10b981; color: white; }
     .btn-emergency { background: #ef4444; color: white; }
     .btn-start { background: #8b5cf6; color: white; }
 
-    /* Pulsing Pin */
     .user-pulse-marker { width: 22px; height: 22px; background-color: #10b981; border: 3px solid #ffffff; border-radius: 50%; box-shadow: 0 0 12px #10b981; animation: pulse 1.8s infinite; }
     @keyframes pulse { 0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16,185,129,0.7); } 70% { transform: scale(1.15); box-shadow: 0 0 0 14px rgba(16,185,129,0); } 100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16,185,129,0); } }
 
     .safe-banner { background: rgba(16,185,129,0.2); border: 1px solid #10b981; color: #10b981; padding: 16px; border-radius: 14px; text-align: center; font-weight: 700; display: none; }
+    .waiting-banner { background: rgba(59,130,246,0.15); border: 1px solid #3b82f6; color: #93c5fd; padding: 14px; border-radius: 14px; text-align: center; font-weight: 600; font-size: 14px; display: none; }
     .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #10b981; color: white; padding: 10px 20px; border-radius: 20px; font-size: 13px; font-weight: 700; display: none; z-index: 9999; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
   </style>
 </head>
 <body>
   <header>
     <div class="logo">🛡️ Aegis Live Safety Tracking</div>
-    <div class="badge" id="syncStatus">LIVE AUTO-SYNC (3s)</div>
+    <div class="badge waiting" id="syncStatus">CONNECTING…</div>
   </header>
 
   <div class="container">
     <div class="user-info-bar">
       <div>
-        <div class="user-name" id="userName">Tracking Live Location</div>
-        <div class="updated-at" id="updatedAt">Last updated: Just now</div>
+        <div class="user-name" id="userName">Waiting for live location…</div>
+        <div class="updated-at" id="updatedAt">Last updated: —</div>
       </div>
       <div class="badge" style="background: rgba(59, 130, 246, 0.2); color: #3b82f6; border-color: #3b82f6;">OpenStreetMap</div>
     </div>
 
-    <!-- Leaflet OpenStreetMap Container -->
     <div id="map"></div>
 
-    <!-- Live Metrics Grid -->
+    <div class="waiting-banner" id="waitingBanner">
+      Waiting for the first GPS update from the sharer. This page refreshes automatically every 3 seconds.
+    </div>
+
     <div class="grid">
       <div class="card"><div class="val" id="etaVal">-- min</div><div class="lbl">ETA</div></div>
       <div class="card"><div class="val" id="distVal">-- km</div><div class="lbl">Distance Left</div></div>
       <div class="card"><div class="val" id="batteryVal">--%</div><div class="lbl">Battery</div></div>
     </div>
 
-    <!-- Shareable Tracking Link Widget -->
     <div class="share-widget">
       <div class="share-title">🔗 Shareable Live Tracking Link</div>
       <div class="share-input-row">
@@ -91,12 +90,13 @@
         <button class="btn-share-icon" onclick="shareLinkDirectly()">📲 Share</button>
         <button class="btn-copy-icon" onclick="copyTrackingUrl()">📋 Copy</button>
       </div>
+      <div class="updated-at" id="sessionIdLabel"></div>
     </div>
 
     <div class="safe-banner" id="safeBanner">✅ Sharing Ended — User Confirmed Safe</div>
 
     <div class="actions">
-      <button class="btn btn-start" id="startBtn" onclick="startWebGPSBroadcast()">📡 Start Web GPS Broadcast (3s)</button>
+      <button class="btn btn-start" id="startBtn" onclick="startWebGPSBroadcast()">📡 Share MY location from this browser</button>
       <button class="btn btn-safe" id="stopBtn" onclick="stopTracking()">I'm Safe — Stop Live Location</button>
       <a class="btn btn-emergency" href="tel:112">🚨 Emergency SOS (Call 112)</a>
     </div>
@@ -105,163 +105,285 @@
   <div class="toast" id="toast">Tracking link copied to clipboard!</div>
 
   <script>
-    // 1. Extract session ID from query params: ?session=xyz or ?sessionId=xyz
+    // ---------- Runtime configuration (injected by the FastAPI backend, overridable via query) ----------
+    const SERVER_CONFIG = window.__TRACKING_CONFIG__ || {};
     const urlParams = new URLSearchParams(window.location.search);
-    const sessionId = urlParams.get('session') || urlParams.get('sessionId') || window.location.pathname.split('/').pop() || 'trk_demo';
 
-    // Populate share link box
-    const fullShareUrl = window.location.origin + window.location.pathname + '?sessionId=' + sessionId;
+    const pathSegments = window.location.pathname.split('/').filter(Boolean);
+    const lastSegment = pathSegments.length ? pathSegments[pathSegments.length - 1] : '';
+    const pathSessionId = (!lastSegment || lastSegment.indexOf('.') !== -1) ? null : lastSegment;
+
+    const sessionId =
+      urlParams.get('session') ||
+      urlParams.get('sessionId') ||
+      SERVER_CONFIG.sessionId ||
+      pathSessionId ||
+      'trk_demo';
+
+    const API_BASE = (
+      urlParams.get('api') ||
+      SERVER_CONFIG.apiBase ||
+      window.TRACKING_API_BASE ||
+      ''
+    ).replace(/\/$/, '');
+
+    const PUBLIC_BASE = (
+      urlParams.get('base') ||
+      SERVER_CONFIG.publicBase ||
+      window.TRACKING_PUBLIC_BASE ||
+      window.location.origin
+    ).replace(/\/$/, '');
+
+    const POLL_MS = SERVER_CONFIG.pollIntervalMs || 3000;
+    const STALE_AFTER_MS = 20000;
+
+    const fullShareUrl = PUBLIC_BASE + '/track/' + sessionId;
     document.getElementById('shareUrlInput').value = fullShareUrl;
+    document.getElementById('sessionIdLabel').innerText = 'Session: ' + sessionId;
 
-
-    // 2. Initialize OpenStreetMap Leaflet Map
-    var map = L.map('map', { zoomControl: false }).setView([12.9716, 77.5946], 15);
+    // ---------- Map ----------
+    const map = L.map('map', { zoomControl: false }).setView([12.9716, 77.5946], 13);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '© OpenStreetMap'
     }).addTo(map);
 
-    var userIcon = L.divIcon({ className: 'user-pulse-marker', iconSize: [22, 22], iconAnchor: [11, 11] });
-    var userMarker = L.marker([12.9716, 77.5946], { icon: userIcon }).addTo(map);
+    const userIcon = L.divIcon({ className: 'user-pulse-marker', iconSize: [22, 22], iconAnchor: [11, 11] });
+    const userMarker = L.marker([12.9716, 77.5946], { icon: userIcon }).addTo(map);
+    const destinationIcon = L.divIcon({
+      className: '',
+      html: '<div style="width:18px;height:18px;background:#ef4444;border:3px solid #fff;border-radius:50%;box-shadow:0 0 8px #ef4444;"></div>',
+      iconSize: [18, 18],
+      iconAnchor: [9, 9]
+    });
+    let destinationMarker = null;
+    let trailPolyline = L.polyline([], { color: '#3b82f6', weight: 4, opacity: 0.75 }).addTo(map);
+    let hasFix = false;
+    let lastUpdateAt = 0;
+    let dataEnded = false;
+    let receivedAnyData = false;
 
-    // 3. Firebase Realtime Database integration (women-safety-3d446 project)
-    const firebaseConfig = {
-      projectId: "women-safety-3d446",
-      databaseURL: "https://women-safety-3d446-default-rtdb.firebaseio.com",
-      authDomain: "women-safety-3d446.firebaseapp.com",
-      storageBucket: "women-safety-3d446.appspot.com"
-    };
+    // ---------- Normalized UI update (works with both Firebase and REST payloads) ----------
+    function updateUI(raw) {
+      if (!raw) return;
+      receivedAnyData = true;
 
+      const lat = raw.lat !== undefined ? raw.lat : raw.current_lat;
+      const lng = raw.lng !== undefined ? raw.lng : raw.current_lng;
+      const active = raw.active !== undefined ? raw.active : raw.is_active;
+
+      if (typeof lat === 'number' && typeof lng === 'number' && !isNaN(lat) && !isNaN(lng)) {
+        userMarker.setLatLng([lat, lng]);
+        if (!hasFix) {
+          map.setView([lat, lng], 16);
+          hasFix = true;
+        } else {
+          map.panTo([lat, lng]);
+        }
+      }
+
+      const destLat = raw.destination_lat;
+      const destLng = raw.destination_lng;
+      if (typeof destLat === 'number' && typeof destLng === 'number' && !isNaN(destLat)) {
+        if (!destinationMarker) {
+          destinationMarker = L.marker([destLat, destLng], { icon: destinationIcon }).addTo(map);
+          destinationMarker.bindPopup('Destination');
+        } else {
+          destinationMarker.setLatLng([destLat, destLng]);
+        }
+      }
+
+      const name = raw.userName || raw.user_name;
+      if (name) document.getElementById('userName').innerText = 'Tracking ' + name;
+
+      const eta = raw.eta_minutes;
+      const dist = raw.distance_remaining_km;
+      const battery = raw.battery_level !== undefined ? raw.battery_level : raw.batteryLevel;
+      document.getElementById('etaVal').innerText = (eta !== undefined && eta !== null ? eta : '--') + ' min';
+      document.getElementById('distVal').innerText = (dist !== undefined && dist !== null ? dist : '--') + ' km';
+      document.getElementById('batteryVal').innerText = (battery !== undefined && battery !== null ? battery : '--') + '%';
+
+      const updatedAt = raw.updatedAt || (raw.last_updated_at ? Date.parse(raw.last_updated_at) : 0);
+      if (updatedAt) {
+        lastUpdateAt = Math.max(lastUpdateAt, updatedAt);
+        document.getElementById('updatedAt').innerText =
+          'Last updated: ' + new Date(lastUpdateAt).toLocaleTimeString();
+      }
+
+      if (active === false) dataEnded = true;
+      renderStatus();
+    }
+
+    function renderStatus() {
+      const badge = document.getElementById('syncStatus');
+      const waiting = document.getElementById('waitingBanner');
+      const safeBanner = document.getElementById('safeBanner');
+      const stopBtn = document.getElementById('stopBtn');
+
+      badge.classList.remove('stale', 'waiting', 'ended');
+
+      if (dataEnded) {
+        badge.innerText = 'SHARING ENDED';
+        badge.classList.add('ended');
+        safeBanner.style.display = 'block';
+        stopBtn.style.display = 'none';
+        waiting.style.display = 'none';
+        return;
+      }
+
+      if (!receivedAnyData || !lastUpdateAt) {
+        badge.innerText = 'WAITING FOR GPS…';
+        badge.classList.add('waiting');
+        waiting.style.display = 'block';
+        return;
+      }
+
+      const ageMs = Date.now() - lastUpdateAt;
+      if (ageMs > STALE_AFTER_MS) {
+        badge.innerText = 'LAST SEEN ' + Math.round(ageMs / 1000) + 's AGO';
+        badge.classList.add('stale');
+        waiting.style.display = 'none';
+      } else {
+        badge.innerText = 'LIVE · ' + Math.round(POLL_MS / 1000) + 's SYNC';
+        waiting.style.display = 'none';
+      }
+    }
+
+    // ---------- REST polling (works when this page is served by the backend) ----------
+    function fetchLiveFeed() {
+      fetch(API_BASE + '/gps/session/' + encodeURIComponent(sessionId), { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('session not ready: ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (data) updateUI(data);
+        })
+        .catch(function () { /* Firebase channel keeps working when REST is unreachable */ });
+    }
+
+    function fetchTrail() {
+      fetch(API_BASE + '/gps/session/' + encodeURIComponent(sessionId) + '/points', { cache: 'no-store' })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          if (!data || !data.points || data.points.length < 2) return;
+          const latlngs = data.points.map(function (p) { return [p.lat, p.lng]; });
+          trailPolyline.setLatLngs(latlngs);
+        })
+        .catch(function () { /* ignore */ });
+    }
+
+    // ---------- Firebase Realtime Database (public internet realtime channel) ----------
     try {
+      const firebaseConfig = SERVER_CONFIG.firebase || {
+        projectId: 'women-safety-3d446',
+        databaseURL: 'https://women-safety-3d446-default-rtdb.firebaseio.com',
+        authDomain: 'women-safety-3d446.firebaseapp.com',
+        storageBucket: 'women-safety-3d446.appspot.com'
+      };
       if (typeof firebase !== 'undefined' && firebase.initializeApp) {
-        firebase.initializeApp(firebaseConfig);
-        var dbRef = firebase.database().ref('tracking_sessions/' + sessionId);
-        dbRef.on('value', (snapshot) => {
+        if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+        firebase.database().ref('tracking_sessions/' + sessionId).on('value', function (snapshot) {
           const val = snapshot.val();
           if (val) updateUI(val);
         });
       }
     } catch (e) {
-      console.log("Firebase listener note:", e);
-    }
-
-    // 4. Polling API Fallback (every 4.5s)
-    function fetchLiveFeed() {
-      fetch('/api/v1/gps/session/' + sessionId)
-        .then(res => res.json())
-        .then(data => {
-          if (data) {
-            updateUI({
-              lat: data.current_lat,
-              lng: data.current_lng,
-              userName: data.user_name,
-              eta_minutes: data.eta_minutes,
-              distance_remaining_km: data.distance_remaining_km,
-              battery_level: data.battery_level,
-              active: data.is_active,
-              updatedAt: new Date(data.last_updated_at).getTime()
-            });
-          }
-        }).catch(err => console.log(err));
-    }
-
-    function updateUI(data) {
-      if (!data) return;
-      if (data.lat && data.lng) {
-        userMarker.setLatLng([data.lat, data.lng]);
-        map.panTo([data.lat, data.lng]);
-      }
-      if (data.userName) document.getElementById('userName').innerText = 'Tracking ' + data.userName;
-      document.getElementById('etaVal').innerText = (data.eta_minutes || '--') + ' min';
-      document.getElementById('distVal').innerText = (data.distance_remaining_km || '--') + ' km';
-      document.getElementById('batteryVal').innerText = (data.battery_level || '--') + '%';
-      if (data.updatedAt) {
-        document.getElementById('updatedAt').innerText = 'Last updated: ' + new Date(data.updatedAt).toLocaleTimeString();
-      }
-
-      if (data.active === false || data.is_active === false) {
-        document.getElementById('safeBanner').style.display = 'block';
-        document.getElementById('stopBtn').style.display = 'none';
-        document.getElementById('syncStatus').innerText = 'SHARING ENDED';
-      }
+      console.log('Firebase listener note:', e);
     }
 
     fetchLiveFeed();
-    setInterval(fetchLiveFeed, 3000);
+    fetchTrail();
+    setInterval(fetchLiveFeed, POLL_MS);
+    setInterval(fetchTrail, 5000);
+    setInterval(renderStatus, 2000);
 
-    // 5. Direct Web Share API (WhatsApp, SMS, Messages)
+    // ---------- Share ----------
     function shareLinkDirectly() {
       if (navigator.share) {
         navigator.share({
           title: '🛡️ Aegis Live Safety Tracking',
           text: 'Track my real-time location live on OpenStreetMap:',
           url: fullShareUrl,
-        }).catch(() => {});
+        }).catch(function () {});
       } else {
         copyTrackingUrl();
       }
     }
 
     function copyTrackingUrl() {
-      navigator.clipboard.writeText(fullShareUrl).then(() => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fullShareUrl).then(function () {
+          showToast('Tracking link copied to clipboard!');
+        });
+      } else {
+        const input = document.getElementById('shareUrlInput');
+        input.focus();
+        input.select();
+        document.execCommand('copy');
         showToast('Tracking link copied to clipboard!');
-      });
+      }
     }
 
     function showToast(msg) {
       const t = document.getElementById('toast');
       t.innerText = msg;
       t.style.display = 'block';
-      setTimeout(() => { t.style.display = 'none'; }, 3000);
+      setTimeout(function () { t.style.display = 'none'; }, 3000);
     }
 
-    // 6. Web Browser GPS Live Broadcaster (4.5s throttle)
+    // ---------- Broadcast this browser's own GPS (turns any viewer into a sharer) ----------
     let webGpsWatchId = null;
     let webGpsTimer = null;
     let lastWebCoords = null;
 
     function startWebGPSBroadcast() {
-      if ('geolocation' in navigator) {
-        webGpsWatchId = navigator.geolocation.watchPosition(
-          (pos) => {
-            lastWebCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          },
-          (err) => console.log('Geolocation error:', err),
-          { enableHighAccuracy: true }
-        );
-
-        webGpsTimer = setInterval(() => {
-          if (lastWebCoords) {
-            fetch('/api/v1/gps/ping', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                session_id: sessionId,
-                latitude: lastWebCoords.lat,
-                longitude: lastWebCoords.lng,
-                battery_level: 92,
-                is_active: true
-              })
-            }).catch(() => {});
-          }
-        }, 3000);
-
-        showToast('📡 Web GPS live broadcast started (3s sync)!');
-      } else {
+      if (!('geolocation' in navigator)) {
         alert('Geolocation is not supported by your browser.');
+        return;
       }
+      webGpsWatchId = navigator.geolocation.watchPosition(
+        function (pos) {
+          lastWebCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy };
+        },
+        function (err) { console.log('Geolocation error:', err); },
+        { enableHighAccuracy: true }
+      );
+
+      const push = function () {
+        if (!lastWebCoords) return;
+        fetch(API_BASE + '/gps/ping', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId,
+            latitude: lastWebCoords.lat,
+            longitude: lastWebCoords.lng,
+            accuracy: lastWebCoords.accuracy,
+            user_name: 'Web Broadcast',
+            is_active: true
+          })
+        }).then(fetchLiveFeed).catch(function () {});
+      };
+
+      push();
+      webGpsTimer = setInterval(push, POLL_MS);
+      document.getElementById('startBtn').innerText = '📡 Broadcasting from this browser…';
+      showToast('📡 Web GPS live broadcast started!');
     }
 
     function stopTracking() {
-      if (webGpsWatchId) navigator.geolocation.clearWatch(webGpsWatchId);
+      if (webGpsWatchId !== null && 'geolocation' in navigator) navigator.geolocation.clearWatch(webGpsWatchId);
       if (webGpsTimer) clearInterval(webGpsTimer);
 
-      fetch('/api/v1/gps/session/' + sessionId + '/stop', { method: 'POST' })
-        .then(() => {
-          document.getElementById('safeBanner').style.display = 'block';
-          document.getElementById('stopBtn').style.display = 'none';
-          document.getElementById('syncStatus').innerText = 'SHARING ENDED';
-        });
+      const finish = function () {
+        dataEnded = true;
+        renderStatus();
+      };
+
+      fetch(API_BASE + '/gps/session/' + encodeURIComponent(sessionId) + '/stop', { method: 'POST' })
+        .then(finish)
+        .catch(finish);
     }
   </script>
 </body>
