@@ -20,6 +20,21 @@ async def lifespan(app: FastAPI):
     except Exception as err:
         logger.warning(f"Database table creation warning: {err}")
 
+    # Lightweight migration for databases created before the column existed
+    # (create_all never alters existing tables).
+    try:
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "ALTER TABLE tracking_sessions "
+                    "ADD COLUMN is_sos BOOLEAN NOT NULL DEFAULT 0"
+                )
+            )
+        logger.info("Migrated tracking_sessions: added is_sos column.")
+    except Exception as err:  # column already present or table missing
+        logger.info(f"is_sos migration skipped: {err}")
+
     initialize_firebase()
     yield
     logger.info("Shutting down Aegis Modular Monolith Backend...")

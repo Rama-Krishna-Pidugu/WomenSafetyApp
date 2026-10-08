@@ -25,6 +25,13 @@ const UPDATE_INTERVAL_MS = 3000; // 3.0 seconds tick throttle
 let watchSubscription: Location.LocationSubscription | null = null;
 let updateIntervalTimer: ReturnType<typeof setInterval> | null = null;
 let currentCoords: { lat: number; lng: number } | null = null;
+let currentUserName = "Aegis User";
+let currentIsSos = false;
+
+export interface StartSharingOptions {
+  /** Marks the session as an SOS emergency so viewers see an alert. */
+  isSos?: boolean;
+}
 
 /**
  * Starts watching GPS position and pushes location updates every 4.5 seconds.
@@ -32,8 +39,12 @@ let currentCoords: { lat: number; lng: number } | null = null;
  */
 export async function startLiveLocationSharing(
   sessionId: string,
-  userName: string = "Priya Sharma"
+  userName: string = "Aegis User",
+  options: StartSharingOptions = {}
 ): Promise<string> {
+  currentUserName = userName || "Aegis User";
+  currentIsSos = Boolean(options.isSos);
+
   // Clear any existing session timers
   if (updateIntervalTimer) {
     clearInterval(updateIntervalTimer);
@@ -99,11 +110,9 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
     watchSubscription = null;
   }
 
-  // Push final inactive status
+  // Push final inactive status — only with real coordinates we actually have
   if (currentCoords) {
-    await pushLocationUpdate(sessionId, "User", currentCoords, false);
-  } else {
-    await pushLocationUpdate(sessionId, "User", { lat: 12.9716, lng: 77.5946 }, false);
+    await pushLocationUpdate(sessionId, currentUserName, currentCoords, false);
   }
 
   // Also hit backend stop endpoint
@@ -137,8 +146,8 @@ async function pushLocationUpdate(
     lng: coords.lng,
     updatedAt: Date.now(),
     userName: userName,
-    batteryLevel: 88,
     active: active,
+    isSos: currentIsSos,
   };
 
   // 1. Direct sync to Firebase Realtime Database
@@ -159,8 +168,8 @@ async function pushLocationUpdate(
         user_name: userName,
         latitude: coords.lat,
         longitude: coords.lng,
-        battery_level: 88,
         is_active: active,
+        is_sos: currentIsSos,
         updated_at: Date.now(),
       }),
     });

@@ -36,6 +36,7 @@ class TrackingSessionCreateRequest(BaseModel):
     destination_lat: Optional[float] = None
     destination_lng: Optional[float] = None
     route_name: Optional[str] = "Safe Lit Corridor"
+    is_sos: bool = False
 
 
 class TrackingSessionResponse(BaseModel):
@@ -70,3 +71,4 @@ class FamilyLiveTrackingData(BaseModel):
     battery_level: int
     last_updated_at: str
     is_active: bool
+    is_sos: bool = False

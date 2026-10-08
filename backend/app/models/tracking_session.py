@@ -27,6 +27,9 @@ class TrackingSession(Base):
     started_at = Column(String(32), nullable=False)
     last_updated_at = Column(String(32), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
+    # True when this session was opened by an SOS trigger: viewers of the
+    # public tracking page must see that an emergency is in progress.
+    is_sos = Column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class TrackingPoint(Base):

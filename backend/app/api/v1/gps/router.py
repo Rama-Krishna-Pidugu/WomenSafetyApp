@@ -130,6 +130,7 @@ def _to_response(session: TrackingSession) -> FamilyLiveTrackingData:
         battery_level=session.battery_level or 0,
         last_updated_at=session.last_updated_at,
         is_active=bool(session.is_active),
+        is_sos=bool(getattr(session, "is_sos", False)),
     )
 
 
@@ -154,6 +155,7 @@ def start_tracking_session(payload: TrackingSessionCreateRequest, request: Reque
             started_at=now,
             last_updated_at=now,
             is_active=True,
+            is_sos=bool(payload.is_sos),
         )
         db.add(session)
         db.commit()
@@ -187,6 +189,12 @@ def receive_location_ping(payload: Dict[str, Any]):
     else:
         is_active = bool(is_active)
 
+    raw_is_sos = payload.get("is_sos", payload.get("isSos"))
+    if isinstance(raw_is_sos, str):
+        is_sos = raw_is_sos.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        is_sos = bool(raw_is_sos) if raw_is_sos is not None else False
+
     def _as_float(value: Any) -> Optional[float]:
         try:
             return float(value) if value is not None else None
@@ -212,6 +220,7 @@ def receive_location_ping(payload: Dict[str, Any]):
                 started_at=_utc_now(),
                 last_updated_at=_utc_now(),
                 is_active=True,
+                is_sos=is_sos,
             )
             db.add(session)
 
@@ -222,6 +231,10 @@ def receive_location_ping(payload: Dict[str, Any]):
         if battery is not None:
             session.battery_level = max(0, min(100, battery))
         session.is_active = bool(is_active)
+        if is_sos:
+            # A session that ever reported SOS stays flagged: later pings that
+            # omit the flag must not silently downgrade the alert.
+            session.is_sos = True
         session.last_updated_at = _utc_now()
 
         if (

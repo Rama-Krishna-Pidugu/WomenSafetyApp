@@ -32,6 +32,7 @@ import { syncIncidentEvent } from "./incidentSyncService";
 import { API_BASE_URL } from "../api/config";
 import { getPublicTrackingUrl } from "../utils/trackingUrl";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "./liveLocationSharing";
+import { getMyProfile } from "./profileService";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
 
 // ──────────────────────────────────────────────────────────────
@@ -92,6 +93,21 @@ let locationWatcher: Location.LocationSubscription | null = null;
 
 function generateIncidentId(): string {
   return `sos-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Display name of the person in distress — shown on the public tracking page
+ * and in the emergency SMS so contacts know who needs help.
+ */
+async function resolveUserDisplayName(): Promise<string> {
+  try {
+    const profile = await getMyProfile();
+    const name = profile?.full_name?.trim();
+    if (name) return name;
+  } catch {
+    /* offline / not signed in — fall through */
+  }
+  return "SOS User";
 }
 
 async function getCachedLocation(): Promise<SOSLocation | null> {
@@ -367,6 +383,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     .filter(Boolean);
 
   // ── Step 4: Build SOS message with live location links ─────
+  const senderName = await resolveUserDisplayName();
   const mapsLink = location
     ? `https://maps.google.com/?q=${location.lat},${location.lon}`
     : "Location acquiring...";
@@ -379,7 +396,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   
   const message =
     `🚨 SOS EMERGENCY ALERT from Aegis Safety App\n` +
-    `I need immediate help! (${timeStr})\n` +
+    `${senderName} needs immediate help! (${timeStr})\n` +
     `Live Map: ${mapsLink}\n` +
     `Live Stream: ${trackingLink}\n` +
     `Coords: ${location ? `${location.lat.toFixed(5)}, ${location.lon.toFixed(5)}` : "Acquiring..."}\n` +
@@ -418,7 +435,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
   let lastSmsTimestamp = Date.now();
-  void startLiveLocationSharing(incidentId);
+  void startLiveLocationSharing(incidentId, senderName, { isSos: true });
 
   try {
     locationWatcher = await Location.watchPositionAsync(
