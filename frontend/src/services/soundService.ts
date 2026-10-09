@@ -1,8 +1,8 @@
-import { Audio } from "expo-av";
+import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from "expo-audio";
 
 export class SoundService {
-  private sound: Audio.Sound | null = null;
-  private voice: Audio.Sound | null = null;
+  private sound: AudioPlayer | null = null;
+  private voice: AudioPlayer | null = null;
   private isPlaying: boolean = false;
   private isVoicePlaying: boolean = false;
 
@@ -18,12 +18,10 @@ export class SoundService {
       }
 
       // Configure Audio Mode for call playback
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        staysActiveInBackground: true,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-        playThroughEarpieceAndroid: false,
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
+        interruptionMode: "duckOthers",
       });
 
       // Map ringtone names to actual audio URLs
@@ -33,12 +31,12 @@ export class SoundService {
       }
 
       // Synthetic audio tone stream or ringtone sound resource
-      const { sound } = await Audio.Sound.createAsync(
-        { uri: audioUri },
-        { shouldPlay: true, isLooping: true, volume: 0.9 }
-      );
+      const player = createAudioPlayer({ uri: audioUri });
+      player.loop = true;
+      player.volume = 0.9;
+      player.play();
 
-      this.sound = sound;
+      this.sound = player;
       this.isPlaying = true;
     } catch {
       // Audio playback fallback if offline or network unavailable
@@ -54,8 +52,8 @@ export class SoundService {
 
     try {
       if (this.sound) {
-        await this.sound.stopAsync();
-        await this.sound.unloadAsync();
+        this.sound.pause();
+        this.sound.remove();
       }
     } catch {
       // Silently ignore unload errors
@@ -78,12 +76,12 @@ export class SoundService {
 
       const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(text)}&tl=en&client=tw-ob`;
 
-      const { sound } = await Audio.Sound.createAsync(
-        { uri: url },
-        { shouldPlay: true, isLooping: false, volume: 1.0 }
-      );
+      const player = createAudioPlayer({ uri: url });
+      player.loop = false;
+      player.volume = 1.0;
+      player.play();
 
-      this.voice = sound;
+      this.voice = player;
       this.isVoicePlaying = true;
     } catch (e) {
       console.log("Failed to play voice", e);
@@ -95,8 +93,8 @@ export class SoundService {
 
     try {
       if (this.voice) {
-        await this.voice.stopAsync();
-        await this.voice.unloadAsync();
+        this.voice.pause();
+        this.voice.remove();
       }
     } catch {
     } finally {
@@ -107,3 +105,4 @@ export class SoundService {
 }
 
 export const soundService = new SoundService();
+

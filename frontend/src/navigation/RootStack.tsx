@@ -334,9 +334,6 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
       onQuickActionLongPress={(action: string) => {
         if (action === "Fake Call") navigation.navigate("FakeCall");
       }}
-      onQuickActionLongPress={(action: string) => {
-        if (action === "Fake Call") navigation.navigate("FakeCall");
-      }}
       onTab={(t: TabKey) => {
         if (t === "safety") navigation.navigate("Safety");
         else if (t === "history") navigation.navigate("History");

@@ -88,6 +88,27 @@ jest.mock(
 );
 
 jest.mock(
+  "expo-audio",
+  () => ({
+    createAudioPlayer: jest.fn(() => ({
+      play: jest.fn(),
+      pause: jest.fn(),
+      remove: jest.fn(),
+      loop: false,
+      volume: 1.0,
+    })),
+    setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+    setIsAudioActiveAsync: jest.fn().mockResolvedValue(undefined),
+    useAudioPlayer: jest.fn(() => ({
+      play: jest.fn(),
+      pause: jest.fn(),
+      remove: jest.fn(),
+    })),
+  }),
+  { virtual: true }
+);
+
+jest.mock(
   "expo-speech-recognition",
   () => ({
     ExpoSpeechRecognitionModule: {

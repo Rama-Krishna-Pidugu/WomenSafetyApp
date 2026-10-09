@@ -1,11 +1,11 @@
-import { Audio } from 'expo-av';
+import { createAudioPlayer, AudioPlayer } from 'expo-audio';
 
 /**
  * Service handling voice playback after a fake call is answered.
  * Supports male/female preset recordings and optional custom URIs.
  */
 export class VoiceService {
-  private sound: Audio.Sound | null = null;
+  private sound: AudioPlayer | null = null;
   private isPlaying: boolean = false;
 
   /**
@@ -27,12 +27,11 @@ export class VoiceService {
       : { uri: 'https://actions.google.com/sounds/v1/alarms/digital_watch_alarm.ogg' }; // placeholder female (reuse for demo)
 
     try {
-      const { sound } = await Audio.Sound.createAsync(source, {
-        shouldPlay: true,
-        isLooping: false,
-        volume: 1.0,
-      });
-      this.sound = sound;
+      const player = createAudioPlayer(source);
+      player.loop = false;
+      player.volume = 1.0;
+      player.play();
+      this.sound = player;
       this.isPlaying = true;
     } catch (e) {
       // Silently ignore playback errors in the preparation phase
@@ -46,8 +45,8 @@ export class VoiceService {
   public async stopVoice(): Promise<void> {
     if (!this.isPlaying || !this.sound) return;
     try {
-      await this.sound.stopAsync();
-      await this.sound.unloadAsync();
+      this.sound.pause();
+      this.sound.remove();
     } catch {
       // ignore errors
     } finally {
@@ -58,3 +57,4 @@ export class VoiceService {
 }
 
 export const voiceService = new VoiceService();
+
