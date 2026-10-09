@@ -82,6 +82,14 @@ export const JourneyProvider: React.FC<{ children: ReactNode }> = ({ children })
     };
   }, []);
 
+  // ── Restore an interrupted journey after an app restart ──────────────────
+  useEffect(() => {
+    journeyService.resumeIfPersisted(currentLanguage).catch((err) => {
+      logger.warn('[JourneyContext] Could not resume persisted journey:', err);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ── Forward voice transcripts to journeyService during an active journey ─
   useEffect(() => {
     const activeText = (recognizedText || partialText || '').trim();
@@ -91,7 +99,8 @@ export const JourneyProvider: React.FC<{ children: ReactNode }> = ({ children })
     lastForwardedText.current = activeText;
 
     (async () => {
-      const userId = (await firebaseAuthService.getCurrentUserId()) || 'anonymous';
+      // Real signed-in uid only; journeyService logs loudly when there is none.
+      const userId = (await firebaseAuthService.getCurrentUserId()) || '';
       await journeyService.evaluateTranscript(
         activeText,
         currentLanguage,
@@ -116,12 +125,13 @@ export const JourneyProvider: React.FC<{ children: ReactNode }> = ({ children })
   // ── Journey control functions ─────────────────────────────────────────────
   const startJourney = async (config: JourneyConfig): Promise<void> => {
     try {
-      const userId = (await firebaseAuthService.getCurrentUserId()) || 'anonymous';
+      const userId = (await firebaseAuthService.getCurrentUserId()) || '';
       lastForwardedText.current = '';
       await journeyService.startJourney(config, userId, currentLanguage);
       logger.info('[JourneyContext] Journey started via context.');
     } catch (err) {
       logger.error('[JourneyContext] Failed to start journey:', err);
+      throw err;
     }
   };
 

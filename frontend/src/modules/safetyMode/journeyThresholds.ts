@@ -50,13 +50,13 @@ export const DEFAULT_JOURNEY_THRESHOLDS: JourneyThresholds = {
 
 /** Merge layers left-to-right, ignoring non-finite / non-positive values. */
 export function mergeThresholds(
-  ...layers: Array<Partial<Record<string, unknown>> | null | undefined>
+  ...layers: Array<object | null | undefined>
 ): JourneyThresholds {
   const out: JourneyThresholds = { ...DEFAULT_JOURNEY_THRESHOLDS };
   for (const layer of layers) {
     if (!layer) continue;
     for (const key of Object.keys(DEFAULT_JOURNEY_THRESHOLDS) as Array<keyof JourneyThresholds>) {
-      const v = layer[key];
+      const v = (layer as Record<string, unknown>)[key];
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
         out[key] = v;
       }

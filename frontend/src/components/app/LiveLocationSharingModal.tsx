@@ -45,10 +45,9 @@ export interface LiveLocationSharingModalProps {
 }
 
 const DURATION_OPTIONS = [
-  { id: "15m", label: "15 min", minutes: 15 },
-  { id: "30m", label: "30 min", minutes: 30 },
   { id: "1h", label: "1 hour", minutes: 60 },
-  { id: "end", label: "Until journey ends", minutes: -1 },
+  { id: "end", label: "Until arrival", minutes: -1 },
+  { id: "8h", label: "8 hours", minutes: 480 },
 ];
 
 export function LiveLocationSharingModal({
@@ -64,8 +63,8 @@ export function LiveLocationSharingModal({
 }: LiveLocationSharingModalProps) {
   const { contacts } = useEmergencyContacts();
   const [isSharingActive, setIsSharingActive] = useState(isAlreadySharing);
-  const [selectedDuration, setSelectedDuration] = useState("30m");
-  const selectedDurationOption = DURATION_OPTIONS.find((d) => d.id === selectedDuration) ?? DURATION_OPTIONS[1];
+  const [selectedDuration, setSelectedDuration] = useState("1h");
+  const selectedDurationOption = DURATION_OPTIONS.find((d) => d.id === selectedDuration) ?? DURATION_OPTIONS[0];
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>(() =>
     contacts.slice(0, 3).map((c) => c.id)
   );
@@ -79,6 +78,9 @@ export function LiveLocationSharingModal({
   // The real, verifiable number is how many contacts the link was actually shared with —
   // there is no live-viewer telemetry to report an actual "watching now" count.
   const sharedWithCount = selectedContactIds.length;
+  // Optional destination: only attached to the shared message when the sender opts in.
+  const [shareDestination, setShareDestination] = useState(!!destination);
+  const destinationClause = shareDestination && destinationName ? ` to ${destinationName}` : "";
 
   const toggleContact = (id: string) => {
     setSelectedContactIds((prev) =>
@@ -94,7 +96,6 @@ export function LiveLocationSharingModal({
       onSharingStateChange?.(true);
 
       // Prompt native share immediately for convenience
-      const destinationClause = destinationName ? ` to ${destinationName}` : "";
       await Share.share({
         message: `🛡️ Live Safety Tracking: Follow my journey live${destinationClause}: ${trackingUrl}`,
         title: "Live Location Tracking",
@@ -136,7 +137,6 @@ export function LiveLocationSharingModal({
 
   const handleNativeShare = async () => {
     const trackingUrl = await getShareUrl(sessionId);
-    const destinationClause = destinationName ? ` to ${destinationName}` : "";
     try {
       await Share.share({
         message: `🛡️ Live Safety Tracking: Follow my journey live${destinationClause}: ${trackingUrl}`,
@@ -153,9 +153,9 @@ export function LiveLocationSharingModal({
         {/* Floating Header */}
         <View style={styles.header}>
           <View style={styles.headerTitleWrap}>
-            <Text style={styles.headerTitle}>Share Live Location</Text>
+            <Text style={styles.headerTitle}>Share trip status</Text>
             <Text style={styles.headerSubtitle}>
-              Let someone you trust follow your journey in real time.
+              Let people you trust follow your trip live.
             </Text>
           </View>
           <Pressable onPress={onClose} style={styles.closeBtn} accessibilityLabel="Close live location sharing">
@@ -174,7 +174,7 @@ export function LiveLocationSharingModal({
           <View style={styles.mapStatusPill}>
             <View style={[styles.liveDot, isSharingActive && styles.liveDotActive]} />
             <Text style={styles.mapStatusText}>
-              {isSharingActive ? "● Broadcasting live GPS feed" : "Real-time updates ready"}
+              {isSharingActive ? "● Broadcasting live GPS feed" : "Ready to share"}
             </Text>
           </View>
         </View>
@@ -231,7 +231,7 @@ export function LiveLocationSharingModal({
                 onPress={handleStopSharing}
                 style={{ marginTop: 12 }}
               >
-                Stop Live Sharing
+                Stop sharing
               </AppButton>
             </Card>
           ) : (
@@ -291,7 +291,7 @@ export function LiveLocationSharingModal({
 
               {/* Duration Options */}
               <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Sharing duration</Text>
+                <Text style={styles.sectionTitle}>How long</Text>
                 <View style={styles.durationGrid}>
                   {DURATION_OPTIONS.map((dur) => {
                     const isSelected = selectedDuration === dur.id;
@@ -310,6 +310,30 @@ export function LiveLocationSharingModal({
                 </View>
               </View>
 
+              {/* Optional destination */}
+              {destination ? (
+                <Pressable
+                  onPress={() => setShareDestination((v) => !v)}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: shareDestination }}
+                  accessibilityLabel="Share destination"
+                  style={[styles.destRow, shareDestination && styles.destRowOn]}
+                >
+                  <View style={styles.destRail}>
+                    <View style={styles.destDot} />
+                    <View style={styles.destBar} />
+                    <View style={styles.destSquare} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.destTitle}>Share destination</Text>
+                    <Text style={styles.destSub}>{destinationName || "Destination"}</Text>
+                  </View>
+                  <View style={[styles.destCheck, shareDestination && styles.destCheckOn]}>
+                    {shareDestination ? <Check size={12} color="#fff" strokeWidth={3} /> : null}
+                  </View>
+                </Pressable>
+              ) : null}
+
               {/* Privacy / Trust Note */}
               <View style={styles.privacyNoteCard}>
                 <ShieldCheck size={18} color={colors.primary} />
@@ -318,7 +342,7 @@ export function LiveLocationSharingModal({
                   <Text style={styles.privacyNoteBody}>
                     {selectedDurationOption.minutes > 0
                       ? `Sharing stops automatically after ${selectedDurationOption.label}. You can also stop it any time.`
-                      : "Sharing continues until you stop it — tap \"Stop Live Sharing\" when you're safe."}
+                      : "Sharing continues until you arrive or stop it — tap \"Stop sharing\" when you're safe."}
                   </Text>
                 </View>
               </View>
@@ -331,7 +355,7 @@ export function LiveLocationSharingModal({
                   leading={<Share2 size={18} color={colors.primaryForeground} />}
                   onPress={handleStartSharing}
                 >
-                  Start Live Sharing
+                  Start sharing
                 </AppButton>
               </View>
             </>
@@ -542,6 +566,25 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontWeight: "700",
   },
+  destRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: radii.xl,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  destRowOn: { borderColor: colors.foreground },
+  destRail: { alignItems: "center", height: 44, justifyContent: "space-between", paddingVertical: 2 },
+  destDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 3, borderColor: colors.foreground, backgroundColor: colors.background },
+  destBar: { width: 2, flex: 1, backgroundColor: colors.border, marginVertical: 2 },
+  destSquare: { width: 10, height: 10, backgroundColor: colors.foreground },
+  destTitle: { fontSize: 14, fontWeight: "700", color: colors.foreground },
+  destSub: { fontSize: 12, color: colors.mutedForeground, marginTop: 2 },
+  destCheck: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
+  destCheckOn: { backgroundColor: colors.foreground, borderColor: colors.foreground },
   privacyNoteCard: {
     flexDirection: "row",
     alignItems: "center",

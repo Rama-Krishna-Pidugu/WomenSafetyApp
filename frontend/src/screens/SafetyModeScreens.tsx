@@ -1,7 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import * as Location from "expo-location";
 import {
   AlertCircle,
   MapPin,
@@ -67,6 +66,7 @@ import {
 import { NativeEmergencyModule } from "../modules/EmergencyModule";
 import { useVoiceState } from "../context/VoiceContext";
 import { useJourney } from "../context/JourneyContext";
+import { journeyService } from "../modules/safetyMode/services/journeyService";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
 import {
   JourneyConfig,
@@ -78,10 +78,10 @@ import {
 const STEP_COUNT = 4;
 
 const PLACES = [
-  { id: "p1", name: "Home", detail: "100 Ft Road, Indiranagar", tag: "Recent" },
-  { id: "p2", name: "Office", detail: "Prestige Tech Park, Marathahalli", tag: "Saved" },
-  { id: "p3", name: "Gym", detail: "Cult Fit, 12th Main Road", tag: "Saved" },
-  { id: "p4", name: "Priya's Place", detail: "4th Block, Koramangala", tag: "Recent" },
+  { id: "p1", name: "Home", detail: "100 Ft Road, Indiranagar", tag: "Recent", lat: 12.985, lng: 77.605 },
+  { id: "p2", name: "Office", detail: "Prestige Tech Park, Marathahalli", tag: "Saved", lat: 12.9279, lng: 77.6975 },
+  { id: "p3", name: "Gym", detail: "Cult Fit, 12th Main Road", tag: "Saved", lat: 12.9784, lng: 77.6408 },
+  { id: "p4", name: "Priya's Place", detail: "4th Block, Koramangala", tag: "Recent", lat: 12.9352, lng: 77.6245 },
 ];
 
 const TRANSPORT = [
@@ -124,12 +124,19 @@ export function JourneyDestinationScreen({
   state = "empty",
   onBack,
   onNext,
+  onPicked,
 }: {
   state?: "empty" | "selected";
   onBack?: () => void;
   onNext?: () => void;
+  onPicked?: (destination: JourneyDestination) => void;
 }) {
   const [picked, setPicked] = useState<string | null>(state === "selected" ? "p1" : null);
+  const pick = (id: string) => {
+    setPicked(id);
+    const place = PLACES.find((x) => x.id === id);
+    if (place) onPicked?.({ id: place.id, name: place.name, address: place.detail, lat: place.lat, lng: place.lng });
+  };
 
   return (
     <View style={styles.screen}>
@@ -157,7 +164,7 @@ export function JourneyDestinationScreen({
             return (
               <Pressable
                 key={p.id}
-                onPress={() => setPicked(p.id)}
+                onPress={() => pick(p.id)}
                 style={[styles.placeItem, isPicked && styles.placeItemPicked]}
               >
                 <View style={styles.placeIcon}>
@@ -193,9 +200,11 @@ export function JourneyDestinationScreen({
 export function JourneyTransportScreen({
   onBack,
   onNext,
+  onSelect,
 }: {
   onBack?: () => void;
   onNext?: () => void;
+  onSelect?: (mode: TransportMode) => void;
 }) {
   const [mode, setMode] = useState("cab");
 
@@ -216,7 +225,10 @@ export function JourneyTransportScreen({
             return (
               <Pressable
                 key={t.id}
-                onPress={() => setMode(t.id)}
+                onPress={() => {
+                  setMode(t.id);
+                  onSelect?.(t.id as TransportMode);
+                }}
                 style={[styles.transportItem, selected && styles.transportItemSelected]}
               >
                 {selected ? (
@@ -515,13 +527,22 @@ export function JourneyActiveScreen({
   onSos?: () => void;
   onBack?: () => void;
 }) {
-  const { emergencyActive, latestEmergencyEvent, endJourney } = useJourney();
+  const { emergencyActive, latestEmergencyEvent, endJourney, currentJourney } = useJourney();
   const mapRef = useRef<LiveTrackingMapViewRef>(null);
+  const mon = currentJourney?.monitoring;
+  const initialDistRef = useRef<number | null>(null);
+  const [promptSecsLeft, setPromptSecsLeft] = useState(0);
 
-  // Core coordinates
+  // Core coordinates (real journey data when monitoring, demo coordinates otherwise)
   const [userLocation, setUserLocation] = useState<LatLng>({ lat: 12.9716, lng: 77.5946 });
-  const [destination] = useState<LatLng>({ lat: 12.9850, lng: 77.6050 });
-  const [origin] = useState<LatLng>({ lat: 12.9352, lng: 77.6245 });
+  const destination: LatLng = mon
+    ? { lat: mon.destination.lat, lng: mon.destination.lng }
+    : { lat: 12.985, lng: 77.605 };
+  const origin: LatLng = mon?.route?.length
+    ? { lat: mon.route[0][0], lng: mon.route[0][1] }
+    : { lat: 12.9352, lng: 77.6245 };
+  const destName = mon?.destination.name ?? "Home";
+  const destAddress = currentJourney?.config.destination.address ?? "100 Ft Road, Indiranagar";
 
   // Location tracking state (10 explicit states)
   const initialLocState: LocationTrackingState =
@@ -549,18 +570,9 @@ export function JourneyActiveScreen({
   const [showDebugModal, setShowDebugModal] = useState(false);
   const [behaviorReport, setBehaviorReport] = useState<BehaviorReport | null>(null);
 
-  // GPS Device Watcher & Behavior Analysis Engine
+  // journeyService owns GPS + the behavior engine (so monitoring survives leaving this screen);
+  // this screen only observes. Behavior reports drive the safety banner.
   useEffect(() => {
-    let sub: Location.LocationSubscription | null = null;
-    let isActive = true;
-
-    // Start Module 18 Behavior Analysis Engine
-    void BehaviorAnalysisService.startMonitoring({
-      onHighRiskEscalate: () => {
-        setAiSafetyStatus("HIGH_RISK");
-      },
-    });
-
     const unsubBehavior = BehaviorAnalysisService.subscribe((report) => {
       setBehaviorReport(report);
       if (report.riskLevel === "HIGH") {
@@ -574,43 +586,11 @@ export function JourneyActiveScreen({
 
     (async () => {
       try {
-        if (typeof Location?.requestForegroundPermissionsAsync === "function") {
-          const { status } = await Location.requestForegroundPermissionsAsync();
-          if (status === "granted") {
-            sub = await Location.watchPositionAsync(
-              {
-                accuracy: Location.Accuracy.High,
-                timeInterval: 4000, // 4-second throttle
-                distanceInterval: 10,
-              },
-              (pos) => {
-                if (isActive) {
-                  setUserLocation({
-                    lat: pos.coords.latitude,
-                    lng: pos.coords.longitude,
-                  });
-                  setGpsAccuracy(Math.round(pos.coords.accuracy || 8));
-                  setPollingSecAgo(0);
-
-                  // Feed telemetry to Behavior Analysis Engine
-                  BehaviorAnalysisService.ingestLocation({
-                    latitude: pos.coords.latitude,
-                    longitude: pos.coords.longitude,
-                    speedMps: pos.coords.speed || 0,
-                    headingDegrees: pos.coords.heading || 0,
-                    accuracyMeters: pos.coords.accuracy || 8,
-                    timestampMs: pos.timestamp,
-                  });
-                }
-              }
-            );
-          }
-        }
-        if (isActive && NativeEmergencyModule?.startForegroundNotification) {
+        if (NativeEmergencyModule?.startForegroundNotification) {
           await NativeEmergencyModule.startForegroundNotification();
         }
       } catch (err) {
-        console.warn("Safety mode location init error:", err);
+        console.warn("Safety mode foreground notification error:", err);
       }
     })();
 
@@ -620,16 +600,50 @@ export function JourneyActiveScreen({
     }, 1000);
 
     return () => {
-      isActive = false;
-      sub?.remove();
       clearInterval(timer);
-      BehaviorAnalysisService.stopMonitoring();
       unsubBehavior();
       if (NativeEmergencyModule?.stopForegroundNotification) {
         NativeEmergencyModule.stopForegroundNotification().catch(() => {});
       }
     };
   }, []);
+
+  // Live journey status from journeyService (route state, ETA, distance, prompt).
+  useEffect(() => {
+    if (!mon) return;
+    if (mon.lastFix) {
+      setUserLocation({ lat: mon.lastFix.lat, lng: mon.lastFix.lng });
+      setGpsAccuracy(Math.round(mon.lastFix.accuracy ?? 8));
+      setPollingSecAgo(0);
+    }
+    if (initialDistRef.current === null && mon.distanceToDestinationM) {
+      initialDistRef.current = mon.distanceToDestinationM;
+    }
+    const initial = initialDistRef.current;
+    if (initial && mon.distanceToDestinationM !== null) {
+      setProgressPercent(Math.max(0, Math.min(1, 1 - mon.distanceToDestinationM / initial)));
+    }
+    if (mon.distanceToDestinationM !== null) setDistanceKm(Number((mon.distanceToDestinationM / 1000).toFixed(1)));
+    setEtaMinutes(Math.max(0, Math.round((mon.plannedEtaMs - Date.now()) / 60000)));
+    if (mon.gpsLost) setTrackingState("WEAK_SIGNAL");
+    else if (mon.routeState === "off_route") setTrackingState("ROUTE_DEVIATION");
+    else setTrackingState((t) => (t === "ROUTE_DEVIATION" || t === "WEAK_SIGNAL" ? "ACTIVE" : t));
+    if (mon.stage >= 2) setAiSafetyStatus("HIGH_RISK");
+    else if (mon.routeState === "off_route" || mon.stage === 1) setAiSafetyStatus("ATTENTION");
+  }, [mon]);
+
+  // Countdown for the "Are you OK?" prompt.
+  useEffect(() => {
+    if (!mon?.prompt) {
+      setPromptSecsLeft(0);
+      return;
+    }
+    const deadline = mon.prompt.deadlineMs;
+    const tick = () => setPromptSecsLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    tick();
+    const t = setInterval(tick, 500);
+    return () => clearInterval(t);
+  }, [mon?.prompt?.deadlineMs, mon?.prompt?.stage]);
 
   const handleEnd = () => {
     setTrackingState("JOURNEY_COMPLETED");
@@ -662,7 +676,7 @@ export function JourneyActiveScreen({
   const routes: RoutePolyline[] = [
     {
       id: "r1",
-      points: DEFAULT_ROUTE_POINTS,
+      points: mon?.route?.length ? mon.route : DEFAULT_ROUTE_POINTS,
       isPrimary: true,
       color: aiSafetyStatus === "ATTENTION" ? colors.warning : colors.primary,
     },
@@ -827,8 +841,8 @@ export function JourneyActiveScreen({
                 <MapPin size={16} color={colors.primary} />
               </View>
               <View>
-                <Text style={styles.destTitle}>Home</Text>
-                <Text style={styles.destSubtitle}>100 Ft Road, Indiranagar</Text>
+                <Text style={styles.destTitle}>{destName}</Text>
+                <Text style={styles.destSubtitle}>{destAddress}</Text>
               </View>
             </View>
 
@@ -841,7 +855,7 @@ export function JourneyActiveScreen({
           {/* Subtle Progress Bar */}
           <View style={styles.progressWrap}>
             <View style={styles.progressHeaderRow}>
-              <Text style={styles.journeyMetaTitle}>Office — Home</Text>
+              <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Office — Home"}</Text>
               <Text style={styles.progressPercentText}>{Math.round(progressPercent * 100)}% completed</Text>
             </View>
             <ProgressBar value={progressPercent} />
@@ -904,11 +918,37 @@ export function JourneyActiveScreen({
             </Badge>
           </View>
 
+          {/* Journey status + thresholds-aware summary (only with a live journey) */}
+          {mon ? (
+            <View style={styles.journeyStatusBox} testID="journey-status">
+              <Text style={styles.journeyStatusLine}>
+                {mon.gpsLost
+                  ? "GPS signal lost. Reconnecting."
+                  : mon.routeState === "on_route"
+                  ? "On route"
+                  : mon.routeState === "off_route"
+                  ? `Off route${mon.distanceToRouteM !== null ? ` (${Math.round(mon.distanceToRouteM)} m away)` : ""}`
+                  : "Locating you…"}
+                {" · "}
+                ETA {new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+                {mon.snoozedUntil ? " · Alerts paused" : ""}
+              </Text>
+              <Text style={styles.journeyStatusSub}>
+                {`We check in if you stray over ${Math.round(mon.thresholds.corridor_m)} m from your route for ${Math.round(mon.thresholds.off_route_hold_s)} s, stop ${Math.round(mon.thresholds.stationary_min)} min away from your destination, or run ${Math.round(mon.thresholds.eta_grace_min)} min late.`}
+              </Text>
+              {mon.queuedCalls > 0 ? (
+                <Text style={styles.journeyStatusSub}>{`${mon.queuedCalls} update(s) waiting for a connection`}</Text>
+              ) : null}
+            </View>
+          ) : null}
+
           {/* Metrics Pill Grid (Required by tests: 9:36 PM, 62%) */}
           <View style={styles.miniMetricsRow}>
             <View style={styles.miniMetric}>
               <Navigation size={13} color={colors.primary} />
-              <Text style={styles.miniMetricValue}>9:36 PM</Text>
+              <Text style={styles.miniMetricValue}>
+                {mon ? new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "9:36 PM"}
+              </Text>
               <Text style={styles.miniMetricLabel}>Arriving</Text>
             </View>
             <View style={styles.miniMetric}>
@@ -958,7 +998,7 @@ export function JourneyActiveScreen({
         onClose={() => setShowShareModal(false)}
         userLocation={userLocation}
         destination={destination}
-        destinationName="Home"
+        destinationName={destName}
         routes={routes}
         isAlreadySharing={isSharingLive}
         onSharingStateChange={handleSharingStateChange}
@@ -1033,6 +1073,35 @@ export function JourneyActiveScreen({
                 ))}
               </View>
             </ScrollView>
+          </Card>
+        </View>
+      </Modal>
+
+      {/* ── Check-in prompt ("Are you OK?") ─────────────────────────────────── */}
+      <Modal
+        visible={!!mon?.prompt}
+        transparent
+        animationType="fade"
+        onRequestClose={() => journeyService.respondToPrompt("FINE")}
+      >
+        <View style={styles.promptOverlay}>
+          <Card style={styles.promptCard}>
+            <Text style={styles.promptTitle}>Are you OK?</Text>
+            <Text style={styles.promptBody}>
+              {mon?.prompt?.stage === 2
+                ? "We have alerted your contacts. Please confirm you are safe."
+                : "We noticed something unusual on your journey."}
+            </Text>
+            <Text style={styles.promptTimer}>{promptSecsLeft}s</Text>
+            <AppButton onPress={() => journeyService.respondToPrompt("FINE")} style={styles.promptBtn}>
+              I'm fine
+            </AppButton>
+            <AppButton variant="secondary" onPress={() => journeyService.respondToPrompt("SNOOZE")} style={styles.promptBtn}>
+              {`I'm stopping here (${Math.round(mon?.thresholds.snooze_min ?? 10)} min)`}
+            </AppButton>
+            <AppButton variant="destructive" onPress={() => journeyService.respondToPrompt("HELP")} style={styles.promptBtn}>
+              Help
+            </AppButton>
           </Card>
         </View>
       </Modal>
@@ -1128,8 +1197,14 @@ export function SafetyModeScreen({
     isJourneyActive ? "active" : "destination"
   );
 
-  const [selectedDestination] = useState<JourneyDestination>({ name: "Home", address: "100 Ft Road, Indiranagar" });
-  const [selectedTransport] = useState<TransportMode>("cab");
+  const [selectedDestination, setSelectedDestination] = useState<JourneyDestination>({
+    id: "p1",
+    name: "Home",
+    address: "100 Ft Road, Indiranagar",
+    lat: PLACES[0].lat,
+    lng: PLACES[0].lng,
+  });
+  const [selectedTransport, setSelectedTransport] = useState<TransportMode>("cab");
   const [selectedContacts, setSelectedContacts] = useState<JourneyContact[]>([]);
 
   useEffect(() => {
@@ -1144,8 +1219,12 @@ export function SafetyModeScreen({
       transport: selectedTransport,
       contacts: selectedContacts,
     };
-    await startJourney(config);
-    setStep("active");
+    try {
+      await startJourney(config);
+      setStep("active");
+    } catch (err) {
+      Alert.alert("Could not start journey", err instanceof Error ? err.message : "Please check location access and try again.");
+    }
   };
 
   const handleEnd = () => {
@@ -1154,10 +1233,10 @@ export function SafetyModeScreen({
   };
 
   if (step === "destination") {
-    return <JourneyDestinationScreen onBack={onDone} onNext={() => setStep("transport")} />;
+    return <JourneyDestinationScreen onBack={onDone} onPicked={setSelectedDestination} onNext={() => setStep("transport")} />;
   }
   if (step === "transport") {
-    return <JourneyTransportScreen onBack={() => setStep("destination")} onNext={() => setStep("contacts")} />;
+    return <JourneyTransportScreen onBack={() => setStep("destination")} onSelect={setSelectedTransport} onNext={() => setStep("contacts")} />;
   }
   if (step === "contacts") {
     return (
@@ -1178,6 +1257,15 @@ export function SafetyModeScreen({
 }
 
 const styles = StyleSheet.create({
+  journeyStatusBox: { marginTop: 8, paddingHorizontal: 4, gap: 2 },
+  journeyStatusLine: { fontSize: 13, fontWeight: "600", color: colors.foreground },
+  journeyStatusSub: { fontSize: 11, color: colors.mutedForeground, lineHeight: 15 },
+  promptOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "center", padding: 24 },
+  promptCard: { padding: 20, gap: 10 },
+  promptTitle: { fontSize: 22, fontWeight: "800", color: colors.foreground, textAlign: "center" },
+  promptBody: { fontSize: 14, color: colors.mutedForeground, textAlign: "center" },
+  promptTimer: { fontSize: 36, fontWeight: "800", color: colors.emergency, textAlign: "center" },
+  promptBtn: { marginTop: 4 },
   screen: { flex: 1, backgroundColor: colors.background },
   fullScreenContainer: { flex: 1, backgroundColor: colors.background, position: "relative" },
   mapLayer: { position: "absolute", left: 0, right: 0, top: 0, bottom: 0 },

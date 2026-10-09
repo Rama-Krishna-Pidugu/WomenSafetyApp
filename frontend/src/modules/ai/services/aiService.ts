@@ -10,7 +10,6 @@ import { intentAnalyzer } from '../utils/aiIntentAnalyzer';
 import { buildSystemPrompt } from '../utils/aiPromptBuilder';
 import { geminiService } from './geminiService';
 import { conversationRepository } from '../repositories/conversationRepository';
-import { emergencyService } from '../../emergency/services/emergencyService';
 import { locationService } from '../../location/services/locationService';
 import { nearbyPlacesService } from '../../location/services/nearbyPlacesService';
 import { logger } from '../../../utils/logger';
@@ -36,7 +35,7 @@ export class AIService {
     userId: string,
     userText: string,
     options?: AIQueryOptions
-  ): Promise<{ session: AIConversationSession; assistantMessage: AIMessage }> {
+  ): Promise<{ session: AIConversationSession; assistantMessage: AIMessage; distressDetected: boolean }> {
     logger.info(`[AIService] Processing query: "${userText}" (Source: ${options?.source || 'CHAT'})...`);
 
     let session = await conversationRepository.getSession(userId);
@@ -48,14 +47,12 @@ export class AIService {
     const intent: AISafetyIntent = intentAnalysis.intent;
     const lower = userText.toLowerCase().trim();
 
-    // RULE: If Intent Analyzer detects EMERGENCY, trigger EmergencyService dispatch immediately
-    if (intentAnalysis.requiresImmediateEmergencyDispatch) {
-      logger.warn('[AIService] 🚨 IntentAnalyzer flagged EMERGENCY intent! Triggering EmergencyService dispatch...');
-      await emergencyService.triggerEmergency('CHAT_ASSISTANT', {
-        userId,
-        detectedKeyword: userText,
-        recognizedText: userText,
-      });
+    // RULE: chat is informational ONLY. A distress phrase never sends SMS, calls or contact
+    // notifications from here; the UI shows [Start SOS] [Start Safe Journey] [Call 112] and the
+    // user must tap. We only report the flag back to the caller.
+    const distressDetected = intentAnalysis.requiresImmediateEmergencyDispatch;
+    if (distressDetected) {
+      logger.warn('[AIService] Distress phrase in chat: showing safety actions (nothing is sent automatically).');
     }
 
     const userMsg = createAIMessage('user', userText, intent);
@@ -75,7 +72,7 @@ export class AIService {
       lower.includes('attack') ||
       lower.includes('in danger')
     ) {
-      aiResponseText = `EMERGENCY ACTIVE\n\nStay calm — you are not alone.\n\nLive GPS coordinates have been registered and emergency dispatch has been triggered.\n\nMove toward a well-lit, populated public area if you can. Dial 112 for police or 108 for ambulance immediately.`;
+      aiResponseText = `EMERGENCY SUPPORT\n\nStay calm — you are not alone.\n\nNothing has been sent to your contacts. Use the buttons below: Start SOS (5-second cancellable countdown), Start Safe Journey, or Call 112.\n\nMove toward a well-lit, populated public area if you can. Dial 112 for police or 108 for ambulance immediately.`;
       suggestedActions = ['Call 112', 'Start Safety Journey', 'Share Location'];
     }
 
@@ -238,7 +235,7 @@ export class AIService {
     session.messages.push(assistantMsg);
     await conversationRepository.saveSession(session);
 
-    return { session, assistantMessage: assistantMsg };
+    return { session, assistantMessage: assistantMsg, distressDetected };
   }
 
   /**
@@ -262,7 +259,7 @@ export class AIService {
     });
     session.messages.push(userMsg);
 
-    const aiResponseText = `EMERGENCY ACTIVE\n\nEmergency keyword "${detectedKeyword}" detected.\nStay in a safe, populated area if possible.\nLive GPS coordinates have been registered and emergency response is activated.`;
+    const aiResponseText = `EMERGENCY SUPPORT\n\nEmergency keyword "${detectedKeyword}" detected.\nStay in a safe, populated area if possible.\nUse Start SOS to alert your contacts, or call 112. Nothing has been sent automatically.`;
 
     const assistantMsg = createAIMessage('assistant', aiResponseText, 'EMERGENCY', {
       detectedKeyword,
@@ -312,7 +309,7 @@ export class AIService {
   private getOfflineFallbackResponse(intent: AISafetyIntent, _prompt: string): string {
     switch (intent) {
       case 'EMERGENCY':
-        return 'EMERGENCY ACTIVE\n\nStay calm — you are not alone.\n\nMove to a well-lit, populated area if you can. Call 112 for police or 108 for an ambulance immediately. Your emergency contacts are prepared to receive your location.';
+        return 'EMERGENCY SUPPORT\n\nStay calm — you are not alone.\n\nMove to a well-lit, populated area if you can. Call 112 for police or 108 for an ambulance immediately. Use Start SOS to alert your contacts; nothing is sent automatically from chat.';
 
       case 'POLICE_LOOKUP':
         return 'POLICE INFORMATION\n\nNearest police facility:\nMunicipal Police Facility\n\nDistance:\n0.8 km\n\nLocation:\nIndiranagar 100 Ft Road, Bengaluru\n\nEmergency Helpline:\nDial 112 or 100 for instant police dispatch.';

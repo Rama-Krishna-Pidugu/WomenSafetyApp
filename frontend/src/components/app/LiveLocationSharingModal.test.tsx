@@ -32,11 +32,15 @@ describe("LiveLocationSharingModal", () => {
       />
     );
 
-    expect(screen.getByText("Share Live Location")).toBeTruthy();
-    expect(screen.getByText("Let someone you trust follow your journey in real time.")).toBeTruthy();
+    expect(screen.getByText("Share trip status")).toBeTruthy();
+    expect(screen.getByText("Let people you trust follow your trip live.")).toBeTruthy();
     expect(screen.getByText("Sharing with")).toBeTruthy();
     expect(screen.getByText("Amma")).toBeTruthy();
-    expect(screen.getByText("Start Live Sharing")).toBeTruthy();
+    expect(screen.getByText("Start sharing")).toBeTruthy();
+    expect(screen.getByText("1 hour")).toBeTruthy();
+    expect(screen.getByText("Until arrival")).toBeTruthy();
+    expect(screen.getByText("8 hours")).toBeTruthy();
+    expect(screen.getByText("Share destination")).toBeTruthy();
   });
 
   it("renders active sharing state when isAlreadySharing is true", async () => {
@@ -52,6 +56,6 @@ describe("LiveLocationSharingModal", () => {
     );
 
     expect(screen.getByText("Live location is being shared")).toBeTruthy();
-    expect(screen.getByText("Stop Live Sharing")).toBeTruthy();
+    expect(screen.getByText("Stop sharing")).toBeTruthy();
   });
 });

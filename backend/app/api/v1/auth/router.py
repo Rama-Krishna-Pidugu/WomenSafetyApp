@@ -13,6 +13,7 @@ from app.core.security import (
     verify_password,
 )
 from app.core.logging import logger
+from app.services.system_log import MODULE_AUTH, client_ip, log_event
 
 router = APIRouter(prefix="/auth", tags=["Authentication Module"])
 
@@ -72,7 +73,7 @@ def reset_login_rate_limit() -> None:
 
 
 @router.post("/verify-token", response_model=TokenResponse)
-async def verify_id_token(payload: LoginRequest):
+async def verify_id_token(payload: LoginRequest, request: Request):
     """
     Verifies a Firebase ID Token, generates a signed app session token,
     and returns user profile details if registered.
@@ -88,13 +89,16 @@ async def verify_id_token(payload: LoginRequest):
         identity = await get_current_firebase_identity(authorization=f"Bearer {token}")
         uid = identity.uid
     except HTTPException:
+        log_event(MODULE_AUTH, "LOGIN_FAILED", level="WARN", ip=client_ip(request), data={"method": "firebase"})
         raise
     except Exception as err:
+        log_event(MODULE_AUTH, "LOGIN_FAILED", level="WARN", ip=client_ip(request), data={"method": "firebase"})
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired Firebase ID token",
         ) from err
 
+    log_event(MODULE_AUTH, "LOGIN_SUCCESS", user_id=uid, ip=client_ip(request), data={"method": "firebase"})
     user_repo = UserRepository()
     try:
         user_record = user_repo.get_by_firebase_uid(uid)
@@ -142,9 +146,12 @@ async def login_with_password(payload: PasswordLoginRequest, request: Request):
     password_ok = verify_password(payload.password, stored_hash or _DUMMY_HASH)
     if not user_record or not stored_hash or not password_ok:
         _record_login_failure(key)
+        log_event(MODULE_AUTH, "LOGIN_FAILED", level="WARN", ip=client_ip(request), data={"method": "password"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 
     _clear_login_failures(key)
+    log_event(MODULE_AUTH, "LOGIN_SUCCESS", user_id=user_record.get("firebase_uid"), ip=client_ip(request),
+              data={"method": "password"})
     logger.info(f"Password login successful for user {user_record.get('firebase_uid', '')[:8]}...")
     # Never expose password_hash to the client
     safe_user = {k: v for k, v in user_record.items() if k != "password_hash"}

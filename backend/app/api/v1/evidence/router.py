@@ -8,15 +8,17 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.v1.incidents.errors import to_http_error
 from app.core.logging import logger
 from app.core.security import get_current_firebase_uid
+from app.repositories.evidence_access_log_repository import log_access
 from app.repositories.evidence_repository import EvidenceRepository
 from app.repositories.incident_repository import IncidentRepository
 from app.schemas.incident import IncidentCreate, TimelineEventCreate
+from app.services.system_log import MODULE_EVIDENCE, client_ip, log_event
 from app.services.evidence.s3_service import (
     EvidenceStorage,
     ObjectNotFound,
@@ -179,6 +181,7 @@ def legacy_upload():
 @router.post("/presign", response_model=PresignResponse, status_code=status.HTTP_201_CREATED)
 def presign_upload(
     payload: PresignRequest,
+    request: Request,
     uid: str = Depends(get_current_firebase_uid),
     storage: EvidenceStorage = Depends(storage_dep),
 ):
@@ -232,6 +235,9 @@ def presign_upload(
     except Exception as err:
         raise to_http_error(err, "prepare evidence upload")
 
+    log_access(request, user_id=uid, action="presign", evidence_id=evidence_id, incident_id=payload.incident_id)
+    log_event(MODULE_EVIDENCE, "EVIDENCE_PRESIGNED", user_id=uid, ip=client_ip(request),
+              data={"kind": payload.kind, "size_bytes": payload.size_bytes})
     return PresignResponse(
         evidence_id=evidence_id,
         upload_url=presigned["url"],
@@ -245,6 +251,7 @@ def presign_upload(
 def complete_upload(
     evidence_id: str,
     payload: CompleteRequest,
+    request: Request,
     uid: str = Depends(get_current_firebase_uid),
     storage: EvidenceStorage = Depends(storage_dep),
 ):
@@ -284,6 +291,8 @@ def complete_upload(
             f"{row['kind'].capitalize()} evidence uploaded",
             {"uploaded": True, "size_bytes": row["size_bytes"], "duration_sec": row.get("duration_sec")},
         )
+        log_access(request, user_id=uid, action="complete", evidence_id=evidence_id, incident_id=row["incident_id"])
+        log_event(MODULE_EVIDENCE, "EVIDENCE_COMPLETED", user_id=uid, ip=client_ip(request), data={"kind": row["kind"]})
         return _record(row, storage)
     except HTTPException:
         raise
@@ -295,6 +304,7 @@ def complete_upload(
 def fail_upload(
     evidence_id: str,
     payload: FailRequest,
+    request: Request,
     uid: str = Depends(get_current_firebase_uid),
 ):
     try:
@@ -309,6 +319,9 @@ def fail_upload(
         _log_event(
             uid, row, "EVIDENCE_UPLOAD_FAILED", "MEDIUM", "Evidence upload failed", {"reason": payload.reason}
         )
+        log_access(request, user_id=uid, action="fail", evidence_id=evidence_id, incident_id=row["incident_id"])
+        log_event(MODULE_EVIDENCE, "EVIDENCE_FAILED", user_id=uid, level="WARN", ip=client_ip(request),
+                  data={"kind": row["kind"]})
         return _record(row)
     except HTTPException:
         raise
@@ -318,12 +331,14 @@ def fail_upload(
 
 @router.get("", response_model=List[EvidenceRecord])
 def list_evidence(
+    request: Request,
     incident_id: str = Query(..., min_length=1),
     uid: str = Depends(get_current_firebase_uid),
     storage: EvidenceStorage = Depends(storage_dep),
 ):
     try:
         rows = EvidenceRepository().list_for_incident(uid, incident_id)
+        log_access(request, user_id=uid, action="list", incident_id=incident_id)
         return [_record(r, storage) for r in rows]
     except Exception as err:
         raise to_http_error(err, "list evidence")
@@ -332,11 +347,14 @@ def list_evidence(
 @router.get("/{evidence_id}", response_model=EvidenceRecord)
 def get_evidence(
     evidence_id: str,
+    request: Request,
     uid: str = Depends(get_current_firebase_uid),
     storage: EvidenceStorage = Depends(storage_dep),
 ):
     try:
-        return _record(_get_owned(uid, evidence_id), storage)
+        row = _get_owned(uid, evidence_id)
+        log_access(request, user_id=uid, action="view", evidence_id=evidence_id, incident_id=row["incident_id"])
+        return _record(row, storage)
     except HTTPException:
         raise
     except Exception as err:

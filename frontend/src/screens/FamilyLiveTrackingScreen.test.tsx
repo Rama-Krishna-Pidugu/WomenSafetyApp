@@ -9,6 +9,7 @@ jest.mock("../modules/location/services/locationService", () => ({
   },
 }));
 
+import { Alert } from "react-native";
 import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react-native";
 import { FamilyLiveTrackingScreen } from "./FamilyLiveTrackingScreen";
 import { getLiveLocation, stopLiveLocationSharing } from "../services/liveLocationSharing";
@@ -65,10 +66,14 @@ describe("FamilyLiveTrackingScreen", () => {
       active: true,
     });
 
-    await render(<FamilyLiveTrackingScreen sessionId="trk_3" />);
+    jest.spyOn(Alert, "alert").mockImplementation((_t, _m, buttons) => {
+      buttons?.find((b) => b.text === "Stop sharing")?.onPress?.();
+    });
+    await render(<FamilyLiveTrackingScreen sessionId="trk_3" role="sender" sharedWith={[{ id: "1", name: "Amma" }]} />);
     await waitFor(() => expect(mockedGetLiveLocation).toHaveBeenCalled());
 
-    fireEvent.press(screen.getByText("I'm Safe — Stop Live Location"));
+    expect(await screen.findByText("Sharing with")).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Stop sharing"));
 
     await waitFor(() => expect(mockedStop).toHaveBeenCalledWith("trk_3"));
   });

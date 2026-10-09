@@ -109,7 +109,13 @@ export function SosCountdownOverlay({
   const ringOpacity = ring.interpolate({ inputRange: [0, 0.6, 1], outputRange: [0.6, 0.2, 0] });
 
   const triggerLabel =
-    triggerSource === "SHAKE" ? "Shake detected" : "SOS button pressed";
+    triggerSource === "SHAKE"
+      ? "Shake detected"
+      : triggerSource === "VOICE"
+        ? "Voice distress detected"
+        : triggerSource === "JOURNEY"
+          ? "Journey safety check failed"
+          : "SOS button pressed";
 
   return (
     <Modal

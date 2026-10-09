@@ -31,6 +31,8 @@ import { SafetyModeScreen } from "../screens/SafetyModeScreens";
 import { HistoryScreen, IncidentDetailScreen } from "../screens/HistoryScreens";
 import { ProfileScreen, SettingsScreen, DataPrivacyScreen, ManageContactsScreen } from "../screens/ProfileScreens";
 import { EvidenceCameraHost } from "../components/app/EvidenceCameraHost";
+import { SosCountdownHost } from "../modules/safetyMode/SosCountdownHost";
+import type { SOSTriggerSource } from "../services/sosOrchestratorService";
 import { SafetyCircleScreen } from "../screens/SafetyCircleScreen";
 import { SosScreen, type SosState } from "../screens/SosScreen";
 import { SafeRouteScreen } from "../screens/SafeRouteScreen";
@@ -76,7 +78,7 @@ export type RootStackParamList = {
   SafetyMode: undefined;
   History: undefined;
   Profile: undefined;
-  Sos: { state?: SosState } | undefined;
+  Sos: { state?: SosState; triggerSource?: SOSTriggerSource } | undefined;
   SafeRoute: undefined;
   NearbyHelp: undefined;
   Assistant: undefined;
@@ -445,6 +447,7 @@ function SosRouteScreen({ navigation, route }: P<"Sos">) {
   return (
     <SosScreen
       state={sosState}
+      triggerSource={route.params?.triggerSource}
       onEnd={() => navigation.setParams({ state: "confirm" })}
       onCancelConfirm={() => navigation.navigate("FaceVerification")}
       onDone={() => navigation.replace("Home")}
@@ -622,6 +625,11 @@ function MobileApp() {
     >
       <>
       <EvidenceCameraHost />
+      <SosCountdownHost
+        onFire={(source) => {
+          if (navigationRef.isReady()) navigationRef.navigate("Sos", { state: "active", triggerSource: source });
+        }}
+      />
       <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Splash" component={SplashRouteScreen} />
         <Stack.Screen name="Onboarding" component={OnboardingRouteScreen} />

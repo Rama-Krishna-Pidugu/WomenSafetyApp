@@ -30,6 +30,9 @@ export interface JourneyDestination {
   id?: string;
   name: string;
   address: string;
+  /** Required to start a monitored journey (route + corridor need coordinates). */
+  lat?: number;
+  lng?: number;
 }
 
 /** Full journey configuration collected across the 4-step wizard */
@@ -37,6 +40,8 @@ export interface JourneyConfig {
   destination: JourneyDestination;
   transport: TransportMode;
   contacts: JourneyContact[];
+  /** Optional per-journey threshold overrides (see journeyThresholds.ts). */
+  thresholds?: Partial<Record<string, number>>;
 }
 
 /** A single emergency event that occurred during an active journey */
@@ -65,4 +70,30 @@ export interface ActiveJourney {
   locationHistory: Array<{ latitude: number; longitude: number; timestamp: string }>;
   /** Emergency events that fired during this journey */
   emergencyEvents: JourneyEmergencyEvent[];
+  /** Live monitoring status for the UI (updated by journeyService). */
+  monitoring?: JourneyMonitoring;
+}
+
+/** Check-in prompt ("Are you OK?") currently shown to the user. */
+export interface JourneyPrompt {
+  stage: 1 | 2;
+  deadlineMs: number;
+  reason: string;
+}
+
+export interface JourneyMonitoring {
+  destination: { name: string; lat: number; lng: number };
+  route: Array<[number, number]>;
+  plannedEtaMs: number;
+  trackingUrl: string | null;
+  thresholds: Record<string, number>;
+  routeState: 'on_route' | 'off_route' | 'unknown';
+  distanceToDestinationM: number | null;
+  distanceToRouteM: number | null;
+  gpsLost: boolean;
+  snoozedUntil: number | null;
+  stage: 0 | 1 | 2 | 3;
+  prompt: JourneyPrompt | null;
+  lastFix: { lat: number; lng: number; accuracy: number | null; ts: number } | null;
+  queuedCalls: number;
 }

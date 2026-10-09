@@ -44,6 +44,8 @@ import { NavBar } from "../components/ds/NavBar";
 import { useAI } from "../hooks/useAI";
 import { useLocation } from "../modules/location";
 import { AISafetyIntent } from "../modules/ai/types/ai.types";
+import { detectChatDistress, logChatDistress } from "../modules/safetyMode/chatDistress";
+import { requestSosCountdown } from "../modules/safetyMode/sosCountdownStore";
 
 // ─── Suggestion Chips ──────────────────────────────────────────────────────────
 
@@ -112,9 +114,22 @@ function TypingIndicator() {
 
 // ─── AssistantScreen ───────────────────────────────────────────────────────────
 
-export function AssistantScreen({ onBack }: { onBack?: () => void }) {
+export function AssistantScreen({
+  onBack,
+  onStartSos,
+  onStartJourney,
+  navigation,
+}: {
+  onBack?: () => void;
+  /** Override for the SOS flow (defaults to the shared cancellable SOS countdown). */
+  onStartSos?: () => void;
+  /** Override for opening Safe Journey (defaults to navigation.navigate("SafetyMode")). */
+  onStartJourney?: () => void;
+  navigation?: { navigate: (route: string, params?: object) => void };
+}) {
   const { messages: aiMessages, isThinking, networkError, sendChatMessage, clearHistory } = useAI();
   const [input, setInput] = useState("");
+  const [distressBanner, setDistressBanner] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const { formattedAddress } = useLocation();
 
@@ -131,11 +146,42 @@ export function AssistantScreen({ onBack }: { onBack?: () => void }) {
     if (isThinking) return;
     const msg = (text ?? input).trim();
     if (!msg) return;
+    // Chat is informational only: a distress phrase shows a banner, nothing is sent automatically.
+    if (detectChatDistress(msg)) {
+      setDistressBanner(true);
+      void logChatDistress();
+    }
     sendChatMessage(msg);
     setInput("");
   };
 
+  const handleStartSos = () => {
+    setDistressBanner(false);
+    if (onStartSos) {
+      onStartSos();
+      return;
+    }
+    requestSosCountdown({ source: "BUTTON", durationSecs: 5, reason: "Started from chat" });
+  };
+
+  const handleStartJourney = () => {
+    setDistressBanner(false);
+    if (onStartJourney) {
+      onStartJourney();
+      return;
+    }
+    navigation?.navigate("SafetyMode");
+  };
+
+  const handleCall112 = () => {
+    Linking.openURL("tel:112").catch(() => {});
+  };
+
   const handleActionPress = (action: string, directionsUrl?: string) => {
+    if (action === "Start Safety Journey") {
+      handleStartJourney();
+      return;
+    }
     if (action === "Call 112") {
       Linking.openURL("tel:112").catch(() => handleSend(action));
       return;
@@ -188,6 +234,30 @@ export function AssistantScreen({ onBack }: { onBack?: () => void }) {
             {formattedAddress}
           </Text>
           <Text style={styles.locationBarBadge}>🚔 Police 0.8km · 🏥 Hospital 1.2km</Text>
+        </View>
+      ) : null}
+
+      {/* ── Distress banner (nothing is sent until the user taps) ──────────── */}
+      {distressBanner ? (
+        <View style={styles.distressBanner} testID="distress-banner">
+          <Text style={styles.distressTitle}>Are you in danger?</Text>
+          <Text style={styles.distressBody}>
+            Nothing has been sent to your contacts. Choose what you need:
+          </Text>
+          <View style={styles.distressRow}>
+            <Pressable style={[styles.distressBtn, styles.distressBtnSos]} onPress={handleStartSos} accessibilityRole="button">
+              <Text style={styles.distressBtnSosText}>Start SOS</Text>
+            </Pressable>
+            <Pressable style={styles.distressBtn} onPress={handleStartJourney} accessibilityRole="button">
+              <Text style={styles.distressBtnText}>Start Safe Journey</Text>
+            </Pressable>
+            <Pressable style={styles.distressBtn} onPress={handleCall112} accessibilityRole="button">
+              <Text style={styles.distressBtnText}>Call 112</Text>
+            </Pressable>
+          </View>
+          <Pressable onPress={() => setDistressBanner(false)} hitSlop={8}>
+            <Text style={styles.distressDismiss}>I'm fine, dismiss</Text>
+          </Pressable>
         </View>
       ) : null}
 
@@ -408,6 +478,31 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontWeight: "500",
   },
+
+  // ── Distress banner
+  distressBanner: {
+    backgroundColor: "#fee2e2",
+    borderBottomWidth: 1,
+    borderBottomColor: "#fecaca",
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    gap: 6,
+  },
+  distressTitle: { color: "#991b1b", fontSize: 14, fontWeight: "700" },
+  distressBody: { color: "#7f1d1d", fontSize: 12 },
+  distressRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 },
+  distressBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+  },
+  distressBtnText: { color: "#991b1b", fontSize: 12, fontWeight: "600" },
+  distressBtnSos: { backgroundColor: colors.emergency, borderColor: colors.emergency },
+  distressBtnSosText: { color: colors.emergencyForeground, fontSize: 12, fontWeight: "700" },
+  distressDismiss: { color: "#7f1d1d", fontSize: 11, textDecorationLine: "underline" },
 
   // ── Offline banner
   offlineBanner: {

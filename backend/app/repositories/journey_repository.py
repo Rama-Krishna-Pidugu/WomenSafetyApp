@@ -98,3 +98,17 @@ class JourneyRepository:
             .order("occurred_at", desc=True).limit(1).execute().data
         )
         return rows[0] if rows else None
+
+    def claim_stage(self, journey_id: str, stage: int) -> bool:
+        """Atomically move watchdog_stage up to `stage` (only if currently lower).
+
+        Returns True for the single caller that won the claim, so overlapping watchdog runs
+        never alert contacts twice for the same stage.
+        """
+        res = (
+            get_client().table(JOURNEYS)
+            .update({"watchdog_stage": stage, "updated_at": now_iso()})
+            .eq("id", journey_id).eq("status", "ACTIVE").lt("watchdog_stage", stage)
+            .execute()
+        )
+        return bool(res.data)
