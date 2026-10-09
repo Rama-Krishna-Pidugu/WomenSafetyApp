@@ -80,4 +80,21 @@ describe("LiveTrackingMapView (Module 4)", () => {
     expect(() => mapRef.current?.zoomIn()).not.toThrow();
     expect(() => mapRef.current?.zoomOut()).not.toThrow();
   });
+
+  it("embeds the extended safe-spot types, accuracy circle and location badge", async () => {
+    const spots: SafeSpotMarker[] = [
+      { id: "a", name: "Night Pharmacy", type: "pharmacy", lat: 12.97, lng: 77.59 },
+      { id: "b", name: "Bank ATM", type: "atm", lat: 12.971, lng: 77.591 },
+      { id: "c", name: "Fire HQ", type: "fire_station", lat: 12.972, lng: 77.592 },
+      { id: "d", name: "24x7 Mart", type: "store", lat: 12.973, lng: 77.593 },
+    ];
+    await render(<LiveTrackingMapView userLocation={mockUserLocation} safeSpots={spots} />);
+
+    const html: string = screen.getByTestId("mock-leaflet-webview").props.source.html;
+    expect(html).toContain("spot-pharmacy");
+    expect(html).toContain("spot-fire_station");
+    expect(html).toContain("userAccuracyCircle");
+    expect(html).toContain("My Current Location");
+    expect(html).toContain("Night Pharmacy");
+  });
 });

@@ -7,13 +7,16 @@
 
 const PLACEHOLDER_BASE_URL = "https://SET_EXPO_PUBLIC_TRACKING_BASE_URL.example";
 
-// Deploy web/ to Firebase Hosting to get the real base URL:
-//   firebase deploy --only hosting
-// Then set EXPO_PUBLIC_TRACKING_BASE_URL to the resulting https://<project>.web.app URL
-// in frontend/.env (see frontend/.env.example). Until that's set, links use an obviously
-// fake placeholder so a missing config is visible in testing, not silently broken.
-const TRACKING_BASE_URL = process.env.EXPO_PUBLIC_TRACKING_BASE_URL || PLACEHOLDER_BASE_URL;
+// The backend serves the tracking page itself at /track.html (and /track/<id>), so the
+// API URL (e.g. the API Gateway/Lambda URL) works with no extra hosting. Resolution order:
+//   1. EXPO_PUBLIC_TRACKING_BASE_URL (custom domain / Firebase Hosting, if you use one)
+//   2. EXPO_PUBLIC_API_URL
+//   3. an obviously fake placeholder so a missing config is visible, not silently broken.
+function resolveBaseUrl(): string {
+  const base = process.env.EXPO_PUBLIC_TRACKING_BASE_URL || process.env.EXPO_PUBLIC_API_URL;
+  return (base || PLACEHOLDER_BASE_URL).replace(/\/+$/, "");
+}
 
 export function getPublicTrackingUrl(sessionId: string): string {
-  return `${TRACKING_BASE_URL}/track.html?sessionId=${sessionId}`;
+  return `${resolveBaseUrl()}/track.html?sessionId=${sessionId}`;
 }

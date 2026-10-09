@@ -1,34 +1,41 @@
+const KEYS = ["EXPO_PUBLIC_TRACKING_BASE_URL", "EXPO_PUBLIC_API_URL"] as const;
+
+function load() {
+  let fn!: typeof import("./trackingUrl").getPublicTrackingUrl;
+  jest.isolateModules(() => {
+    ({ getPublicTrackingUrl: fn } = require("./trackingUrl"));
+  });
+  return fn;
+}
+
 describe("trackingUrl", () => {
-  const ORIGINAL_ENV = process.env.EXPO_PUBLIC_TRACKING_BASE_URL;
-
+  const original: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    KEYS.forEach((k) => {
+      original[k] = process.env[k];
+      delete process.env[k];
+    });
+  });
   afterEach(() => {
-    if (ORIGINAL_ENV === undefined) {
-      delete process.env.EXPO_PUBLIC_TRACKING_BASE_URL;
-    } else {
-      process.env.EXPO_PUBLIC_TRACKING_BASE_URL = ORIGINAL_ENV;
-    }
+    KEYS.forEach((k) => {
+      if (original[k] === undefined) delete process.env[k];
+      else process.env[k] = original[k];
+    });
   });
 
-  it("builds the tracking URL from EXPO_PUBLIC_TRACKING_BASE_URL when set", () => {
-    process.env.EXPO_PUBLIC_TRACKING_BASE_URL = "https://aegis-women-safety.web.app";
-    let getPublicTrackingUrl!: typeof import("./trackingUrl").getPublicTrackingUrl;
-    jest.isolateModules(() => {
-      ({ getPublicTrackingUrl } = require("./trackingUrl"));
-    });
-
-    expect(getPublicTrackingUrl("trk_123")).toBe(
-      "https://aegis-women-safety.web.app/track.html?sessionId=trk_123"
-    );
+  it("prefers EXPO_PUBLIC_TRACKING_BASE_URL", () => {
+    process.env.EXPO_PUBLIC_TRACKING_BASE_URL = "https://track.example.com";
+    process.env.EXPO_PUBLIC_API_URL = "https://api.example.com";
+    expect(load()("trk_123")).toBe("https://track.example.com/track.html?sessionId=trk_123");
   });
 
-  it("falls back to an obviously-fake placeholder URL when unset, instead of a dead tunnel link", () => {
-    delete process.env.EXPO_PUBLIC_TRACKING_BASE_URL;
-    let getPublicTrackingUrl!: typeof import("./trackingUrl").getPublicTrackingUrl;
-    jest.isolateModules(() => {
-      ({ getPublicTrackingUrl } = require("./trackingUrl"));
-    });
+  it("falls back to EXPO_PUBLIC_API_URL (trailing slash trimmed)", () => {
+    process.env.EXPO_PUBLIC_API_URL = "https://api.example.com/";
+    expect(load()("trk_123")).toBe("https://api.example.com/track.html?sessionId=trk_123");
+  });
 
-    expect(getPublicTrackingUrl("trk_123")).toBe(
+  it("uses an obviously-fake placeholder when nothing is configured", () => {
+    expect(load()("trk_123")).toBe(
       "https://SET_EXPO_PUBLIC_TRACKING_BASE_URL.example/track.html?sessionId=trk_123"
     );
   });

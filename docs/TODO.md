@@ -107,3 +107,5 @@ Baseline after fixes: tsc clean, Jest 82/82 suites (315 tests), backend pytest 2
 - [ ] Unused SQLAlchemy models (`sos_incident`, `incident_timeline_event`, `incident_location`) and Alembic baseline
 - [ ] Rate limiter is in-memory (per Lambda instance); move to a shared store for deploy
 - [ ] Still open from the first list: biometric login, power-button SOS, voice SOS wiring, wearable backend, fake-call native ringtone/voice, risk-zone prediction, admin dashboard backend
+
+- [ ] Live tracking page is now served by the backend (`/track.html`, `/track/{id}`; copy at `backend/app/static/track.html` must match `web/track.html`, enforced by a test). Redeploy the Lambda image to publish it. Deploy `database.rules.json` (public read of `tracking_sessions/<id>`) for the page to receive data.

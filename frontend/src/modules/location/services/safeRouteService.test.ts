@@ -1,5 +1,11 @@
 import { safeRouteService } from './safeRouteService';
 import { nearbyPlacesService } from './nearbyPlacesService';
+import { firebaseAuthService } from '../../../infrastructure/auth/firebaseAuthService';
+
+jest.mock('../../../infrastructure/auth/firebaseAuthService', () => ({
+  firebaseAuthService: { getIdToken: jest.fn().mockResolvedValue('test-token') },
+}));
+
 
 const coords = { latitude: 12.9716, longitude: 77.5946 };
 const destination = { latitude: 12.985, longitude: 77.605 };
@@ -14,6 +20,10 @@ function errorResponse(status = 503) {
 
 describe('safeRouteService', () => {
   const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    (firebaseAuthService.getIdToken as jest.Mock).mockResolvedValue('test-token');
+  });
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -87,6 +97,18 @@ describe('safeRouteService', () => {
     expect(result.places).toHaveLength(1);
     expect(result.places[0].kind).toBe('police');
     expect(result.places[0].distanceM).toBe(450);
+  });
+
+  it('attaches the bearer token and uses the /api/v1 base URL', async () => {
+    const fetchMock = jest.fn().mockResolvedValue(jsonResponse({ source: 'cache', places: [] }));
+    (globalThis as any).fetch = fetchMock;
+    jest.spyOn(nearbyPlacesService, 'findNearbyPoliceStations').mockResolvedValue([]);
+    jest.spyOn(nearbyPlacesService, 'findNearbyHospitals').mockResolvedValue([]);
+
+    await safeRouteService.fetchNearbySafePlaces(coords);
+
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/v1/places/nearby');
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer test-token');
   });
 
   it('returns an unavailable result when every source fails', async () => {

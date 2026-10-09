@@ -8,6 +8,7 @@
  */
 
 import { API_BASE_URL } from '../../../api/config';
+import { firebaseAuthService } from '../../../infrastructure/auth/firebaseAuthService';
 import { logger } from '../../../utils/logger';
 import { Coordinates } from '../types/location.types';
 import { nearbyPlacesService } from './nearbyPlacesService';
@@ -94,9 +95,19 @@ async function fetchJson(url: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<a
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
+    // The /places routes require auth: attach the same bearer token apiClient does.
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    try {
+      const token = await firebaseAuthService.getIdToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } catch (err) {
+      logger.warn('[SafeRouteService] could not retrieve auth token', err);
+    }
     const response = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       signal: controller ? controller.signal : undefined,
     });
     if (!response.ok) {

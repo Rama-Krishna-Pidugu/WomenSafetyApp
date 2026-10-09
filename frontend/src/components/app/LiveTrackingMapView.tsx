@@ -18,7 +18,7 @@ export interface RoutePolyline {
 export interface SafeSpotMarker {
   id: string;
   name: string;
-  type: "police" | "hospital" | "shelter";
+  type: "police" | "hospital" | "shelter" | "pharmacy" | "atm" | "fire_station" | "store";
   lat: number;
   lng: number;
   phone?: string;
@@ -206,6 +206,36 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
     .spot-police { background: #3B82F6; }
     .spot-hospital { background: #EF4444; }
     .spot-shelter { background: #8B5CF6; }
+    .spot-pharmacy { background: #10B981; }
+    .spot-atm { background: #F59E0B; }
+    .spot-fire_station { background: #F97316; }
+    .spot-store { background: #06B6D4; }
+
+    .map-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 1000;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 5px 10px;
+      color: #38bdf8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .blue-dot-icon {
+      width: 10px;
+      height: 10px;
+      background: #2563eb;
+      border: 1.5px solid #fff;
+      border-radius: 50%;
+      display: inline-block;
+    }
 
     .cluster-badge {
       width: 36px;
@@ -238,6 +268,7 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
   </style>
 </head>
 <body>
+  <div class="map-badge"><span class="blue-dot-icon"></span> ${isFamilyView ? "Family Member Location" : "My Current Location"}</div>
   <div id="map"></div>
   <script>
     var map = L.map('map', { zoomControl: false, attributionControl: false }).setView([${userLocation.lat}, ${userLocation.lng}], 15);
@@ -257,6 +288,15 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
         subdomains: 'abc'
       }).addTo(map);
     });
+
+    // Accuracy aura around the user's position
+    var userAccuracyCircle = L.circle([${userLocation.lat}, ${userLocation.lng}], {
+      color: '#2563EB',
+      fillColor: '#3B82F6',
+      fillOpacity: 0.15,
+      weight: 1.5,
+      radius: 120
+    }).addTo(map);
 
     // Custom user avatar & pulse marker
     var avatarHtml = '<div class="user-avatar-marker"><div class="heading-pointer" id="heading-pointer"></div><div>${userAvatarInitials}</div><div class="user-pulse-ring"></div></div>';
@@ -295,8 +335,9 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
     }
 
     function makeSafeSpotIcon(type) {
-      var spotClass = type === 'police' ? 'spot-police' : type === 'hospital' ? 'spot-hospital' : 'spot-shelter';
-      var emoji = type === 'police' ? '👮' : type === 'hospital' ? '🏥' : '🛡️';
+      var emojis = { police: '👮', hospital: '🏥', shelter: '🛡️', pharmacy: '💊', atm: '🏧', fire_station: '🚒', store: '🏪' };
+      var spotClass = 'spot-' + (emojis[type] ? type : 'shelter');
+      var emoji = emojis[type] || '🛡️';
       return L.divIcon({ className: '', html: '<div class="safe-spot-pin ' + spotClass + '">' + emoji + '</div>', iconSize: [28, 28], iconAnchor: [14, 14] });
     }
 
@@ -390,7 +431,8 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
       if (spots && spots.length > 0) {
         spots.forEach(function(spot) {
           var marker = L.marker([spot.lat, spot.lng], { icon: makeSafeSpotIcon(spot.type) });
-          marker.bindPopup('<div class="popup-title">' + spot.name + '</div><div class="popup-subtitle">Safe Place (' + spot.type.toUpperCase() + ')</div>');
+          var spotLabels = { police: 'Police Station', hospital: 'Hospital', shelter: 'Safe Shelter', pharmacy: 'Pharmacy', atm: 'ATM', fire_station: 'Fire Station', store: '24/7 Store' };
+          marker.bindPopup('<div class="popup-title">' + spot.name + '</div><div class="popup-subtitle">' + (spotLabels[spot.type] || spot.type) + '</div>');
           safeSpotCluster.addLayer(marker);
         });
       }
@@ -404,6 +446,7 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
     window.updateUserLocation = function(lat, lng) {
       var newPos = [lat, lng];
       userMarker.setLatLng(newPos);
+      userAccuracyCircle.setLatLng(newPos);
       map.panTo(newPos, { animate: true, duration: 0.8 });
       if (geofenceCircle) {
         geofenceCircle.setLatLng(newPos);

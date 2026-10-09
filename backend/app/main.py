@@ -11,6 +11,7 @@ from app.core.firebase import initialize_firebase
 from app.db.base import Base
 from app.db.session import engine
 from app.api import api_v1_router
+from app.api.tracking import router as tracking_router
 from app.middleware import RequestLoggingMiddleware
 
 if settings.SENTRY_DSN:
@@ -74,6 +75,7 @@ app.add_middleware(
 )
 
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
+app.include_router(tracking_router)
 
 if settings.DEBUG:
     @app.get("/sentry-debug")

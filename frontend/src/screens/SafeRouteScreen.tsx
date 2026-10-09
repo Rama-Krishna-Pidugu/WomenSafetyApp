@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { View, Text, Pressable, ScrollView, StyleSheet, Linking, Alert, Platform } from "react-native";
 import {
   Clock,
@@ -25,7 +25,13 @@ import { NavBar } from "../components/ds/NavBar";
 import { LiveTrackingMapView, LatLng, RoutePolyline, SafeSpotMarker } from "../components/app/LiveTrackingMapView";
 import { GeofenceSettingsModal, GeofenceConfig } from "../components/app/GeofenceSettingsModal";
 import { locationService } from "../modules/location/services/locationService";
-import { nearbyPlacesService } from "../modules/location/services/nearbyPlacesService";
+import {
+  safeRouteService,
+  NearbySafePlace,
+  PlacesSource,
+  SafePlaceKind,
+  SafeRouteOption,
+} from "../modules/location/services/safeRouteService";
 import { contactStorageService } from "../services/contactStorageService";
 import { sendSilentSms } from "../services/sosNativeService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../services/liveLocationSharing";
@@ -33,13 +39,31 @@ import { getPublicTrackingUrl } from "../utils/trackingUrl";
 
 export type SafeRouteState = "search" | "results" | "loading" | "navigating";
 
-// Route cards are categorized by what real, verifiable thing they lead to — never by a
-// fabricated "risk"/"lit %"/"CCTV coverage" score, since no data source for that exists
-// anywhere in this codebase. See ROUTE_CATEGORY below.
-const ROUTE_CATEGORY: Record<"police" | "hospital" | "direct", { label: string; tone: "brand" | "neutral" }> = {
-  police: { label: "Police station", tone: "brand" },
-  hospital: { label: "Hospital", tone: "brand" },
-  direct: { label: "Direct route", tone: "neutral" },
+const RISK_TONE = {
+  low: { label: "Low risk", tone: "success" as const },
+  medium: { label: "Some risk", tone: "warning" as const },
+  high: { label: "High risk", tone: "emergency" as const },
+};
+
+const KIND_LABELS: Record<SafePlaceKind, string> = {
+  police: "Police Station",
+  hospital: "Hospital",
+  shelter: "Safe Shelter",
+  pharmacy: "Pharmacy",
+  fire_station: "Fire Station",
+  atm: "ATM",
+  store: "24/7 Store",
+};
+
+type RouteView = {
+  id: string;
+  label: string;
+  detail: string;
+  risk?: "low" | "medium" | "high";
+  time: string;
+  distance: string;
+  points: Array<[number, number]>;
+  score?: number;
 };
 
 export function SafeRouteScreen({
@@ -87,84 +111,169 @@ export function SafeRouteScreen({
   });
 
   const [userAddress, setUserAddress] = useState<string>("");
-  const [osmPlaces, setOsmPlaces] = useState<SafeSpotMarker[]>([]);
+  // Live OpenStreetMap facilities around the user (backend-proxied, device Overpass fallback)
+  const [livePlaces, setLivePlaces] = useState<NearbySafePlace[]>([]);
+  const [placesSource, setPlacesSource] = useState<PlacesSource | "loading">("loading");
+  // Real OSRM road routes ranked by safety score; null while unavailable
+  const [realRoutes, setRealRoutes] = useState<SafeRouteOption[] | null>(null);
+  const [routesStatus, setRoutesStatus] = useState<"idle" | "loading" | "live" | "offline">("idle");
+  const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
 
-  // Real OpenStreetMap results only — no fabricated fallback pins. An empty list here
-  // honestly means "nothing found nearby yet", matching NearbyHelpScreen's pattern.
-  const allSafeSpots = osmPlaces;
+  const userLocationRef = useRef(userLocation);
+  userLocationRef.current = userLocation;
+  const isMountedRef = useRef(true);
+  const placesFetchRef = useRef({ lat: Number.NaN, lng: Number.NaN, at: 0 });
+  const routesFetchRef = useRef({ lat: Number.NaN, lng: Number.NaN, destLat: Number.NaN, destLng: Number.NaN });
+
+  // Real service results only - no fabricated fallback pins. An empty list here
+  // honestly means "nothing found nearby yet".
+  const allSafeSpots: SafeSpotMarker[] = React.useMemo(
+    () =>
+      livePlaces.map((place) => ({
+        id: place.id,
+        name: place.name,
+        type: place.kind,
+        lat: place.lat,
+        lng: place.lng,
+      })),
+    [livePlaces]
+  );
+
   const activeSafeSpots = allSafeSpots.filter((spot) => {
-    if (spot.type === "police" && !geofenceConfig.showPolice) return false;
-    if (spot.type === "hospital" && !geofenceConfig.showHospitals) return false;
-    if (spot.type === "shelter" && !geofenceConfig.showShelters) return false;
-    return true;
+    if (spot.type === "police") return geofenceConfig.showPolice;
+    if (spot.type === "hospital") return geofenceConfig.showHospitals;
+    // shelter, pharmacy, fire station, ATM and 24/7 store all sit under the "safe spots" toggle
+    return geofenceConfig.showShelters;
   });
 
-  // Real route cards only: a police/hospital card appears only when OSM actually found one
-  // nearby (no fabricated fallback location), and the direct-to-destination card only
-  // appears once a real destination has been chosen — never a made-up one.
-  const dynamicSafeRoutes = React.useMemo(() => {
-    const routes: Array<{
-      id: string;
-      label: string;
-      category: "police" | "hospital" | "direct";
-      detail: string;
-      time: string;
-      distance: string;
-      points: Array<[number, number]>;
-    }> = [];
+  // Nearest verified police station / hospital, selectable as a routing target when the
+  // user has not chosen a destination.
+  const referencePoints = React.useMemo(() => {
+    const pick = (kind: SafePlaceKind) => livePlaces.find((p) => p.kind === kind);
+    return [pick("police"), pick("hospital")].filter(Boolean) as NearbySafePlace[];
+  }, [livePlaces]);
 
-    const policeSpot = allSafeSpots.find((s) => s.type === "police");
-    if (policeSpot) {
-      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, policeSpot.lat, policeSpot.lng);
-      routes.push({
-        id: "police",
-        label: policeSpot.name,
-        category: "police",
-        detail: "Nearest verified police station (OpenStreetMap)",
-        time: `~${locationService.calculateETA(distKm, 15)} min`,
-        distance: `${distKm.toFixed(1)} km`,
-        points: [[userLocation.lat, userLocation.lng], [policeSpot.lat, policeSpot.lng]],
-      });
-    }
-
-    const hospitalSpot = allSafeSpots.find((s) => s.type === "hospital");
-    if (hospitalSpot) {
-      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, hospitalSpot.lat, hospitalSpot.lng);
-      routes.push({
-        id: "hospital",
-        label: hospitalSpot.name,
-        category: "hospital",
-        detail: "Nearest verified hospital (OpenStreetMap)",
-        time: `~${locationService.calculateETA(distKm, 15)} min`,
-        distance: `${distKm.toFixed(1)} km`,
-        points: [[userLocation.lat, userLocation.lng], [hospitalSpot.lat, hospitalSpot.lng]],
-      });
-    }
-
+  const target = React.useMemo(() => {
     if (destination) {
-      const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, destination.lat, destination.lng);
-      routes.push({
+      return { lat: destination.lat, lng: destination.lng, name: destinationName || "Your destination" };
+    }
+    const ref = referencePoints.find((p) => p.id === selectedRefId) ?? referencePoints[0];
+    return ref ? { lat: ref.lat, lng: ref.lng, name: ref.name } : null;
+  }, [destination, destinationName, referencePoints, selectedRefId]);
+  const targetLat = target?.lat;
+  const targetLng = target?.lng;
+  const targetName = target?.name;
+
+  // Real ranked road routes when available; otherwise one clearly-labelled straight line.
+  const displayRoutes = React.useMemo<RouteView[]>(() => {
+    if (!target) return [];
+    if (realRoutes && realRoutes.length > 0) {
+      return realRoutes.map((route) => ({
+        id: route.id,
+        label: route.label,
+        detail: route.detail,
+        risk: route.risk,
+        time: `${Math.max(1, Math.round(route.durationS / 60))} min`,
+        distance: `${(route.distanceM / 1000).toFixed(1)} km`,
+        points: route.points,
+        score: route.score,
+      }));
+    }
+    const distKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, target.lat, target.lng);
+    return [
+      {
         id: "direct",
-        label: destinationName || "Your destination",
-        category: "direct",
-        detail: "Straight-line path — actual road route may differ",
+        label: target.name,
+        detail: "Straight-line path - live road routing unavailable, actual route may differ",
         time: `~${locationService.calculateETA(distKm, 15)} min`,
         distance: `${distKm.toFixed(1)} km`,
-        points: [[userLocation.lat, userLocation.lng], [destination.lat, destination.lng]],
-      });
-    }
-
-    return routes;
-  }, [userLocation, allSafeSpots, destination, destinationName]);
+        points: [[userLocation.lat, userLocation.lng], [target.lat, target.lng]] as Array<[number, number]>,
+      },
+    ];
+  }, [realRoutes, target, userLocation]);
 
   useEffect(() => {
-    if (dynamicSafeRoutes.length === 0) {
+    if (displayRoutes.length === 0) {
       setPickedRouteId(null);
-    } else if (!dynamicSafeRoutes.some((r) => r.id === pickedRouteId)) {
-      setPickedRouteId(dynamicSafeRoutes[0].id);
+    } else if (!displayRoutes.some((r) => r.id === pickedRouteId)) {
+      setPickedRouteId(displayRoutes[0].id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dynamicSafeRoutes]);
+  }, [displayRoutes]);
+
+  const loadPlaces = useCallback(async () => {
+    const coords = userLocationRef.current;
+    placesFetchRef.current = { lat: coords.lat, lng: coords.lng, at: Date.now() };
+    try {
+      const result = await safeRouteService.fetchNearbySafePlaces({ latitude: coords.lat, longitude: coords.lng });
+      if (!isMountedRef.current) return;
+      setLivePlaces(result.places);
+      setPlacesSource(result.places.length > 0 ? result.source : "unavailable");
+    } catch {
+      if (isMountedRef.current) setPlacesSource("unavailable");
+    }
+  }, []);
+
+  // Load nearby safe places on mount, refresh every 45s
+  useEffect(() => {
+    isMountedRef.current = true;
+    loadPlaces();
+    const timer = setInterval(loadPlaces, 45000);
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(timer);
+    };
+  }, [loadPlaces]);
+
+  // Refresh early once the user has moved to a new neighbourhood
+  useEffect(() => {
+    const last = placesFetchRef.current;
+    if (!Number.isFinite(last.lat)) return;
+    const movedKm = locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, last.lat, last.lng);
+    if (movedKm >= 0.3 && Date.now() - last.at > 20000) {
+      loadPlaces();
+    }
+  }, [userLocation.lat, userLocation.lng, loadPlaces]);
+
+  // Fetch ranked real road routes to the current target
+  useEffect(() => {
+    if (targetLat == null || targetLng == null) {
+      setRealRoutes(null);
+      setRoutesStatus("idle");
+      return;
+    }
+    const last = routesFetchRef.current;
+    const targetChanged = last.destLat !== targetLat || last.destLng !== targetLng;
+    const movedKm = Number.isFinite(last.lat)
+      ? locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, last.lat, last.lng)
+      : 1;
+    if (!targetChanged && movedKm < 0.15) return;
+
+    routesFetchRef.current = { lat: userLocation.lat, lng: userLocation.lng, destLat: targetLat, destLng: targetLng };
+    if (targetChanged) setRealRoutes(null);
+    let cancelled = false;
+    setRoutesStatus("loading");
+    const timer = setTimeout(async () => {
+      let routes: SafeRouteOption[] = [];
+      try {
+        const result = await safeRouteService.fetchSafeRoutes({
+          origin: { latitude: userLocation.lat, longitude: userLocation.lng },
+          destination: { latitude: targetLat, longitude: targetLng },
+          destinationName: targetName,
+        });
+        routes = result?.routes ?? [];
+      } catch {
+        routes = [];
+      }
+      if (cancelled || !isMountedRef.current) return;
+      setRealRoutes(routes.length > 0 ? routes : null);
+      setRoutesStatus(routes.length > 0 ? "live" : "offline");
+    }, 700);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [userLocation.lat, userLocation.lng, targetLat, targetLng, targetName]);
 
   // Subscribe to live GPS tracking updates (4-5s interval)
   useEffect(() => {
@@ -177,38 +286,6 @@ export function SafeRouteScreen({
         setHasGpsFix(true);
         if (loc.address?.formattedAddress) {
           setUserAddress(loc.address.formattedAddress);
-        }
-
-        // Query real OpenStreetMap Overpass API for nearby emergency police & hospitals
-        try {
-          const police = await nearbyPlacesService.findNearbyPoliceStations({
-            latitude: coords.lat,
-            longitude: coords.lng,
-          });
-          const hospitals = await nearbyPlacesService.findNearbyHospitals({
-            latitude: coords.lat,
-            longitude: coords.lng,
-          });
-
-          if (isMounted) {
-            const mappedPolice: SafeSpotMarker[] = police.map((p) => ({
-              id: p.id,
-              name: p.name,
-              type: "police",
-              lat: p.latitude,
-              lng: p.longitude,
-            }));
-            const mappedHospitals: SafeSpotMarker[] = hospitals.map((h) => ({
-              id: h.id,
-              name: h.name,
-              type: "hospital",
-              lat: h.latitude,
-              lng: h.longitude,
-            }));
-            setOsmPlaces([...mappedPolice, ...mappedHospitals]);
-          }
-        } catch {
-          /* use fallbacks */
         }
       }
     });
@@ -305,7 +382,7 @@ export function SafeRouteScreen({
     setScreenState("results");
   };
 
-  const routePolylines: RoutePolyline[] = dynamicSafeRoutes.map((r) => ({
+  const routePolylines: RoutePolyline[] = displayRoutes.map((r) => ({
     id: r.id,
     points: r.points,
     isPrimary: r.id === pickedRouteId,
@@ -411,7 +488,7 @@ export function SafeRouteScreen({
           >
             <Shield size={13} color={geofenceConfig.showShelters ? "#8B5CF6" : colors.mutedForeground} />
             <Text style={[styles.chipText, geofenceConfig.showShelters && { color: "#8B5CF6" }]}>
-              Shelters ({allSafeSpots.filter((s) => s.type === "shelter").length})
+              Safe spots ({allSafeSpots.filter((s) => s.type !== "police" && s.type !== "hospital").length})
             </Text>
           </Pressable>
         </View>
@@ -468,46 +545,79 @@ export function SafeRouteScreen({
           </View>
         )}
 
-        {/* Suggested Routes Options — only real, verified reference points and, once a
-            destination is chosen, a direct path to it. Never a fabricated safety score. */}
+        {/* Suggested routes: live places + ranked real road routes from the backend. */}
         {screenState !== "navigating" && (
           <>
             <Text style={styles.routesTitle}>Nearby safe reference points</Text>
-            {dynamicSafeRoutes.length === 0 ? (
+            {referencePoints.length === 0 ? (
               <View style={styles.emptyPlacesBox}>
                 <MapPin size={22} color={colors.mutedForeground} />
-                <Text style={styles.emptyPlacesTitle}>Still looking nearby</Text>
+                <Text style={styles.emptyPlacesTitle}>
+                  {placesSource === "loading" ? "Looking nearby..." : "Still looking nearby"}
+                </Text>
                 <Text style={styles.emptyPlacesSub}>
-                  No verified police station or hospital found yet from OpenStreetMap — pull down to retry, or set a destination to see a direct route.
+                  No verified police station or hospital found yet from OpenStreetMap. It retries automatically, or set a destination to see routes.
                 </Text>
               </View>
             ) : (
               <View style={styles.routesList}>
-                {dynamicSafeRoutes.map((r) => {
-                  const category = ROUTE_CATEGORY[r.category];
-                  const active = pickedRouteId === r.id;
+                {referencePoints.map((p) => {
+                  const active = !destination && target?.lat === p.lat && target?.lng === p.lng;
                   return (
                     <Pressable
-                      key={r.id}
-                      onPress={() => setPickedRouteId(r.id)}
+                      key={p.id}
+                      onPress={() => {
+                        setDestination(null);
+                        setDestinationName(null);
+                        setSelectedRefId(p.id);
+                      }}
                       style={[styles.routeCard, active && styles.routeCardActive]}
                     >
                       <View style={styles.routeHeader}>
-                        <Text style={styles.routeLabel}>{r.label}</Text>
-                        <Badge tone={category.tone}>{category.label}</Badge>
+                        <Text style={styles.routeLabel}>{p.name}</Text>
+                        <Badge tone="brand">{KIND_LABELS[p.kind]}</Badge>
                       </View>
-                      <Text style={styles.routeDetail}>{r.detail}</Text>
-                      <View style={styles.routeMetaRow}>
-                        <View style={styles.metaItem}>
-                          <Clock size={14} color={colors.mutedForeground} />
-                          <Text style={styles.metaText}>{r.time}</Text>
-                        </View>
-                        <Text style={styles.metaText}>{r.distance}</Text>
-                      </View>
+                      <Text style={styles.routeDetail}>{p.formattedDistance} from your location (OpenStreetMap)</Text>
                     </Pressable>
                   );
                 })}
               </View>
+            )}
+
+            {target && (
+              <>
+                <Text style={[styles.routesTitle, { marginTop: 16 }]}>Safe routes to {target.name}</Text>
+                {routesStatus === "loading" && (
+                  <Text style={styles.noDestinationNote}>Finding the safest road routes...</Text>
+                )}
+                <View style={styles.routesList}>
+                  {displayRoutes.map((r) => {
+                    const active = pickedRouteId === r.id;
+                    const risk = r.risk ? RISK_TONE[r.risk] : null;
+                    return (
+                      <Pressable
+                        key={r.id}
+                        onPress={() => setPickedRouteId(r.id)}
+                        style={[styles.routeCard, active && styles.routeCardActive]}
+                      >
+                        <View style={styles.routeHeader}>
+                          <Text style={styles.routeLabel}>{r.label}</Text>
+                          {risk ? <Badge tone={risk.tone}>{risk.label}</Badge> : <Badge tone="neutral">Direct route</Badge>}
+                        </View>
+                        <Text style={styles.routeDetail}>{r.detail}</Text>
+                        <View style={styles.routeMetaRow}>
+                          <View style={styles.metaItem}>
+                            <Clock size={14} color={colors.mutedForeground} />
+                            <Text style={styles.metaText}>{r.time}</Text>
+                          </View>
+                          <Text style={styles.metaText}>{r.distance}</Text>
+                          {r.score != null && <Text style={styles.metaText}>Safety score {Math.round(r.score)}/100</Text>}
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </>
             )}
           </>
         )}
