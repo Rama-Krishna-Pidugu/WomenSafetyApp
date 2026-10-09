@@ -37,36 +37,36 @@ describe("AssistantScreen distress banner", () => {
     await render(<AssistantScreen onStartJourney={onStartJourney} />);
     expect(screen.queryByText("Are you in danger?")).toBeNull();
 
-    fireEvent.press(screen.getByText("Emergency Help"));
-    expect(screen.getByText("Are you in danger?")).toBeTruthy();
+    await fireEvent.press(screen.getByText("Emergency Help"));
+    expect(await screen.findByText("Are you in danger?")).toBeTruthy();
     expect(screen.getByText("Start SOS")).toBeTruthy();
     expect(screen.getByText("Start Safe Journey")).toBeTruthy();
     expect(screen.getByText("Call 112")).toBeTruthy();
     expect(getSosCountdownState().visible).toBe(false);
 
-    fireEvent.press(screen.getByText("Start Safe Journey"));
+    await fireEvent.press(screen.getByText("Start Safe Journey"));
     expect(onStartJourney).toHaveBeenCalled();
   });
 
   it("Start SOS opens the cancellable SOS countdown", async () => {
     await render(<AssistantScreen />);
-    fireEvent.press(screen.getByText("Emergency Help"));
-    fireEvent.press(screen.getByText("Start SOS"));
+    await fireEvent.press(screen.getByText("Emergency Help"));
+    await fireEvent.press(screen.getByText("Start SOS"));
     expect(getSosCountdownState()).toMatchObject({ visible: true, source: "BUTTON" });
   });
 
   it("Call 112 dials 112", async () => {
     const spy = jest.spyOn(Linking, "openURL").mockResolvedValue(true);
     await render(<AssistantScreen />);
-    fireEvent.press(screen.getByText("Emergency Help"));
-    fireEvent.press(screen.getByText("Call 112"));
+    await fireEvent.press(screen.getByText("Emergency Help"));
+    await fireEvent.press(screen.getByText("Call 112"));
     expect(spy).toHaveBeenCalledWith("tel:112");
     spy.mockRestore();
   });
 
   it("does not show the banner for ordinary questions", async () => {
     await render(<AssistantScreen />);
-    fireEvent.press(screen.getByText("Legal Rights"));
+    await fireEvent.press(screen.getByText("Legal Rights"));
     expect(screen.queryByText("Are you in danger?")).toBeNull();
   });
 });

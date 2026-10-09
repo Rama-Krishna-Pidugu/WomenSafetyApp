@@ -7,8 +7,9 @@ jest.mock("../modules/safetyMode/services/journeyService", () => ({
 jest.mock("../hooks/useEmergencyContacts", () => ({
   useEmergencyContacts: () => ({ contacts: [] }),
 }));
-jest.mock("../context/JourneyContext", () => ({
-  useJourney: () => ({
+jest.mock("../context/JourneyContext", () => {
+  // Stable object identity across renders, like the real context state.
+  const value = {
     emergencyActive: false,
     latestEmergencyEvent: null,
     endJourney: jest.fn(),
@@ -41,8 +42,9 @@ jest.mock("../context/JourneyContext", () => ({
         queuedCalls: 2,
       },
     },
-  }),
-}));
+  };
+  return { useJourney: () => value };
+});
 
 import { JourneyActiveScreen } from "./SafetyModeScreens";
 
@@ -63,11 +65,11 @@ describe("JourneyActiveScreen live journey UI", () => {
   it("shows the Are you OK? prompt and wires the three answers", async () => {
     await render(<JourneyActiveScreen />);
     expect(screen.getByText("Are you OK?")).toBeTruthy();
-    fireEvent.press(screen.getByText("I'm fine"));
+    await fireEvent.press(screen.getByText("I'm fine"));
     expect(mockRespond).toHaveBeenLastCalledWith("FINE");
-    fireEvent.press(screen.getByText("I'm stopping here (10 min)"));
+    await fireEvent.press(screen.getByText("I'm stopping here (10 min)"));
     expect(mockRespond).toHaveBeenLastCalledWith("SNOOZE");
-    fireEvent.press(screen.getByText("Help"));
+    await fireEvent.press(screen.getByText("Help"));
     expect(mockRespond).toHaveBeenLastCalledWith("HELP");
   });
 });

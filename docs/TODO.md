@@ -109,3 +109,27 @@ Baseline after fixes: tsc clean, Jest 82/82 suites (315 tests), backend pytest 2
 - [ ] Still open from the first list: biometric login, power-button SOS, voice SOS wiring, wearable backend, fake-call native ringtone/voice, risk-zone prediction, admin dashboard backend
 
 - [ ] Live tracking page is now served by the backend (`/track.html`, `/track/{id}`; copy at `backend/app/static/track.html` must match `web/track.html`, enforced by a test). Redeploy the Lambda image to publish it. Deploy `database.rules.json` (public read of `tracking_sessions/<id>`) for the page to receive data.
+
+---
+## Update (third pass): Safe Journey, logs, stable links, Uber-style sharing
+Spec/contract: `docs/superpowers/specs/2026-10-09-safe-journey-design.md`. Verified: backend 162 tests, tsc clean, Jest 96 suites / 429 tests. Migration `0009` applied to Supabase project `lyrbwupbakxyualuqqmv` and smoke-tested live.
+
+### Done
+- [x] Chat is informational only (distress banner: Start SOS / Start Safe Journey / Call 112); voice distress -> 5 s cancellable countdown -> `triggerSOS('VOICE')`; stricter keyword matcher + confirmation gate
+- [x] Safe Journey: corridor / moving-away / stationary / GPS-lost / ETA-overdue monitor, auto re-route, 3-stage escalation, one start SMS + FCM push to circle, offline queue, persisted across restarts
+- [x] Backend: journeys, behavior events (M18), tracking short links `/t/{code}`, `/ai/chat` Gemini proxy (key in backend env only), admin API + `system_logs` (M20), evidence access log (M17), incident timeline (M19), watchdog worker
+- [x] Uber-style share-trip UI in the app and on the public web tracking page
+
+### You must do
+- [ ] Deploy backend to Lambda; set env: `PUBLIC_BASE_URL` (stable base for SMS links, ideally a custom domain), `GEMINI_API_KEY`, `GEMINI_MODEL`, `ADMIN_UIDS`, `APP_SESSION_SECRET`, `S3_BUCKET`, `AWS_REGION`, `SUPABASE_*`, `FIREBASE_SERVICE_ACCOUNT_JSON`, `CORS_ORIGINS`, `DEBUG` off
+- [ ] Create the watchdog Lambda + EventBridge `rate(1 minute)` per `deployment/watchdog-lambda.md` (same image, `app.workers.watchdog_lambda.handler`)
+- [ ] Rotate the Gemini key if it was ever in a built app (it was `EXPO_PUBLIC_*` before)
+- [ ] Run the `trusted_faces` lock-down SQL (still pending, see above)
+
+### Still open
+- [ ] `frontend/src/data/admin.ts` still calls the old Supabase edge functions; repoint to `/api/v1/admin/*` (backend is ready)
+- [ ] Safe Journey destinations are mock (hardcoded Bengaluru); needs a real place search
+- [ ] `FamilyLiveTrackingScreen` sender mode (`role="sender"`, `sharedWith`) is not wired from RootStack
+- [ ] Legacy `admin_users` rows need `firebase_uid` populated (or use `ADMIN_UIDS`)
+- [ ] Device tests: foreground-service voice, SMS, vibration, overlay, corridor tuning, map WebView, dark mode
+- [ ] Mobbin connector was unavailable; UI was built from the standard share-trip pattern

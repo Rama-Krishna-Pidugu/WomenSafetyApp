@@ -22,6 +22,7 @@ export interface LiveLocationData {
   updatedAt: number;
   batteryLevel?: number;
   active: boolean;
+  isSos?: boolean;
 }
 
 export interface StartSharingOptions {
@@ -280,6 +281,7 @@ export async function getLiveLocation(sessionId: string): Promise<LiveLocationDa
       updatedAt: data.updatedAt,
       batteryLevel: data.batteryLevel,
       active: data.active ?? false,
+      isSos: Boolean(data.isSos ?? data.is_sos),
     };
   } catch (err) {
     console.warn("[liveLocationSharing] getLiveLocation error:", err);

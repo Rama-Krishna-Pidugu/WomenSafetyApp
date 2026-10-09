@@ -46,6 +46,7 @@ export function FamilyLiveTrackingScreen({
   const [stopped, setStopped] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [speedKmh, setSpeedKmh] = useState<number | null>(null);
+  const [isSos, setIsSos] = useState(false);
   const prevFix = useRef<{ lat: number; lng: number; at: number } | null>(null);
   const destinationLocation: LatLng = useMemo(
     () => ({ lat: destinationLat, lng: destinationLng }),
@@ -62,6 +63,7 @@ export function FamilyLiveTrackingScreen({
       if (data && typeof data.lat === "number" && typeof data.lng === "number") {
         setSignalLost(false);
         setUserName(data.userName || "User");
+        setIsSos(Boolean(data.isSos));
         setUserLocation({ lat: data.lat, lng: data.lng });
         setOrigin((o) => o ?? { lat: data.lat, lng: data.lng });
         setBatteryLevel(typeof data.batteryLevel === "number" ? data.batteryLevel : null);
@@ -124,7 +126,7 @@ export function FamilyLiveTrackingScreen({
     return {
       name: userName || "Someone",
       mode,
-      isSos: false,
+      isSos,
       statusLine: buildStatusLine({ mode, etaMinutes: eta, distanceKm: distKm, ageMs: age, now }),
       pillText: buildPillText(mode, age),
       destinationName,
@@ -134,7 +136,7 @@ export function FamilyLiveTrackingScreen({
       lat: userLocation?.lat,
       lng: userLocation?.lng,
     };
-  }, [userLocation, isLiveActive, updatedAt, now, speedKmh, origin, destinationLocation, destinationName, userName, batteryLevel]);
+  }, [userLocation, isLiveActive, updatedAt, now, speedKmh, origin, destinationLocation, destinationName, userName, batteryLevel, isSos]);
 
   const mapLocation = userLocation ?? destinationLocation;
   const initials = userName ? userName.split(" ").map((n) => n[0]).join("").slice(0, 2) : "?";

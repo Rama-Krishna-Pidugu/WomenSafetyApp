@@ -31,6 +31,7 @@ describe("liveLocationSharing — getLiveLocation", () => {
       updatedAt: 1700000000000,
       batteryLevel: 72,
       active: true,
+      isSos: false,
     });
   });
 
