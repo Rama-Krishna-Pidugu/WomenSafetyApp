@@ -214,6 +214,9 @@ export function HistoryScreen({
 
 const STEP_LABELS: Record<string, { title: string; tone: TimelineTone }> = {
   SOS_TRIGGERED: { title: "SOS triggered", tone: "emergency" },
+  SOS_ACTIVATED: { title: "SOS activated", tone: "emergency" },
+  SOS_CANCELLED: { title: "SOS cancelled", tone: "warning" },
+  CONTACTS_NOTIFIED: { title: "Emergency contacts notified", tone: "brand" },
   LOCATION_ACQUIRED: { title: "Location acquired", tone: "brand" },
   SMS_SENT: { title: "Contacts notified", tone: "brand" },
   SMS_SKIPPED: { title: "No contacts configured", tone: "warning" },

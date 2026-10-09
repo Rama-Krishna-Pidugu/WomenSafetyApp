@@ -86,14 +86,23 @@ export class EmergencyService {
     this.history.unshift(response);
     this.notifyListeners(response);
 
+    // Map to the backend SOSIncidentCreate contract (/emergency/sos/trigger)
+    const sosTriggerBody = {
+      user_id: fullPayload.userId,
+      trigger_type: source,
+      latitude: fullPayload.location?.latitude,
+      longitude: fullPayload.location?.longitude,
+      notes: fullPayload.detectedKeyword || fullPayload.recognizedText || undefined,
+    };
+
     // POST to backend — queue offline if network fails
     try {
-      await apiClient.post(API_ENDPOINTS.EMERGENCY_ALERT, fullPayload);
+      await apiClient.post(API_ENDPOINTS.EMERGENCY_SOS_TRIGGER, sosTriggerBody);
       logger.info('🚨 Emergency alert dispatched to backend successfully.');
     } catch (err) {
       logger.error('[EmergencyService] Backend dispatch failed — queuing for retry:', err);
       response.status = 'QUEUED_OFFLINE';
-      await networkMonitor.queueOfflineRequest('EMERGENCY_ALERT', API_ENDPOINTS.EMERGENCY_ALERT, fullPayload);
+      await networkMonitor.queueOfflineRequest('EMERGENCY_ALERT', API_ENDPOINTS.EMERGENCY_SOS_TRIGGER, sosTriggerBody);
     }
 
     return response;

@@ -10,6 +10,9 @@ import * as Battery from "expo-battery";
 import { getPublicTrackingUrl } from "../utils/trackingUrl";
 import { getCachedProfile } from "./profileService";
 import { safetyCircleApi } from "../api/safetyCircleApi";
+import { emitIncidentEvent } from "./incidentSyncService";
+import { firebaseAuthService } from "../infrastructure/auth/firebaseAuthService";
+import { auth } from "./firebaseConfig";
 
 export interface LiveLocationData {
   sessionId: string;
@@ -21,6 +24,11 @@ export interface LiveLocationData {
   active: boolean;
 }
 
+export interface StartSharingOptions {
+  /** Marks the session as an SOS session in the RTDB payload. */
+  isSos?: boolean;
+}
+
 const UPDATE_INTERVAL_MS = 4500; // 4.5 seconds tick throttle
 const FIREBASE_RTDB_BASE = "https://women-safety-3d446-default-rtdb.firebaseio.com";
 
@@ -30,7 +38,38 @@ export function trackingSessionUrl(sessionId: string): string {
 
 let watchSubscription: Location.LocationSubscription | null = null;
 let updateIntervalTimer: ReturnType<typeof setInterval> | null = null;
+let activeOptions: StartSharingOptions = {};
+let authFailureReported = new Set<string>();
 let currentCoords: { lat: number; lng: number } | null = null;
+
+/**
+ * RTDB writes require a Firebase ID token (`?auth=`) and an `ownerUid`. The password-login
+ * `aegis_session.` token is not a Firebase token, so RTDB would reject it: return null and let
+ * callers degrade gracefully (never block SOS).
+ */
+async function getRtdbAuth(): Promise<{ token: string; ownerUid: string } | null> {
+  try {
+    const ownerUid = auth.currentUser?.uid;
+    const token = await firebaseAuthService.getIdToken();
+    if (!ownerUid || !token || token.startsWith("aegis_session.")) return null;
+    return { token, ownerUid };
+  } catch {
+    return null;
+  }
+}
+
+function reportSharingFailure(sessionId: string, reason: string): void {
+  if (authFailureReported.has(sessionId)) return;
+  authFailureReported.add(sessionId);
+  console.warn(`[liveLocationSharing] ${reason}`);
+  void emitIncidentEvent({
+    type: "LIVE_SHARING_FAILED",
+    incidentId: sessionId,
+    source: "LIVE_LOCATION",
+    severity: "MEDIUM",
+    data: { sessionId, reason },
+  });
+}
 
 /**
  * Reads the real device battery level (0-100), or undefined if the platform/device
@@ -52,8 +91,11 @@ async function readBatteryLevel(): Promise<number | undefined> {
  */
 export async function startLiveLocationSharing(
   sessionId: string,
-  userName: string = getCachedProfile()?.full_name || "User"
+  userName: string = getCachedProfile()?.full_name || "User",
+  options: StartSharingOptions = {}
 ): Promise<string> {
+  activeOptions = options;
+  authFailureReported.delete(sessionId);
   // Clear any existing session timers
   if (updateIntervalTimer) {
     clearInterval(updateIntervalTimer);
@@ -63,6 +105,13 @@ export async function startLiveLocationSharing(
     watchSubscription.remove();
     watchSubscription = null;
   }
+
+  void emitIncidentEvent({
+    type: "LIVE_SHARING_STARTED",
+    incidentId: sessionId,
+    source: "LIVE_LOCATION",
+    data: { sessionId, isSos: !!options.isSos, trackingUrl: getTrackingShareLink(sessionId) },
+  });
 
   // Request location permissions
   const { status } = await Location.requestForegroundPermissionsAsync();
@@ -132,9 +181,15 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
     watchSubscription = null;
   }
   currentCoords = null;
+  activeOptions = {};
 
   try {
-    await fetch(trackingSessionUrl(sessionId), {
+    const rtdbAuth = await getRtdbAuth();
+    if (!rtdbAuth) {
+      reportSharingFailure(sessionId, "No Firebase ID token: cannot mark live session inactive");
+      throw new Error("no rtdb auth");
+    }
+    await fetch(`${trackingSessionUrl(sessionId)}?auth=${encodeURIComponent(rtdbAuth.token)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active: false, updatedAt: Date.now() }),
@@ -142,6 +197,13 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
   } catch (err) {
     console.warn("[liveLocationSharing] Failed to mark session inactive:", err);
   }
+
+  void emitIncidentEvent({
+    type: "LIVE_SHARING_STOPPED",
+    incidentId: sessionId,
+    source: "LIVE_LOCATION",
+    data: { sessionId },
+  });
 
   safetyCircleApi
     .emitSafetyEvent("LIVE_LOCATION_STOPPED", { sessionId }, `${sessionId}_stop`)
@@ -166,6 +228,10 @@ export async function pushLocationUpdate(
   active: boolean
 ): Promise<void> {
   const batteryLevel = await readBatteryLevel();
+  const rtdbAuth = await getRtdbAuth();
+  if (!rtdbAuth) {
+    reportSharingFailure(sessionId, "No Firebase ID token: live location cannot be published");
+  }
 
   const payload = {
     lat: coords.lat,
@@ -174,9 +240,14 @@ export async function pushLocationUpdate(
     userName: userName,
     ...(batteryLevel !== undefined ? { batteryLevel } : {}),
     active: active,
+    ...(activeOptions.isSos ? { isSos: true } : {}),
+    ...(rtdbAuth ? { ownerUid: rtdbAuth.ownerUid } : {}),
   };
 
-  fetch(trackingSessionUrl(sessionId), {
+  const url = rtdbAuth
+    ? `${trackingSessionUrl(sessionId)}?auth=${encodeURIComponent(rtdbAuth.token)}`
+    : trackingSessionUrl(sessionId);
+  fetch(url, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

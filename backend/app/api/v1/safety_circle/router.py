@@ -10,6 +10,7 @@ from app.schemas.safety_circle import (
     NotificationPreferenceResponse,
     SafetyEventCreate,
     SafetyEventResponse,
+    ALLOWED_SAFETY_EVENT_TYPES,
 )
 from app.repositories.emergency_contact_repository import EmergencyContactRepository
 from app.repositories.notification_preference_repository import NotificationPreferenceRepository
@@ -27,7 +28,11 @@ router = APIRouter(prefix="/safety-circle", tags=["Safety Circle"])
 
 
 def _resolve_caller_user_id(current_uid: str) -> str:
-    caller = UserRepository().get_by_firebase_uid(current_uid)
+    try:
+        caller = UserRepository().get_by_firebase_uid(current_uid)
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     if not caller:
         raise HTTPException(status_code=400, detail="Complete your profile before managing your Safety Circle")
     return caller["id"]
@@ -38,9 +43,12 @@ async def get_safety_circle(current_uid: str = Depends(get_current_firebase_uid)
     user_id = _resolve_caller_user_id(current_uid)
     try:
         return EmergencyContactRepository().list_by_user(user_id)
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error fetching Safety Circle for user {user_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch Safety Circle: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch Safety Circle")
 
 
 @router.post("/contacts", response_model=TrustedContactResponse, status_code=status.HTTP_201_CREATED)
@@ -61,9 +69,12 @@ async def add_trusted_contact(payload: TrustedContactCreate, current_uid: str = 
         return contact
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error adding trusted contact: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to add trusted contact: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to add trusted contact")
 
 
 @router.patch("/contacts/{contact_id}", response_model=TrustedContactResponse)
@@ -89,9 +100,12 @@ async def update_trusted_contact(
         return contact
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error updating trusted contact {contact_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to update trusted contact: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to update trusted contact")
 
 
 @router.delete("/contacts/{contact_id}")
@@ -104,9 +118,12 @@ async def remove_trusted_contact(contact_id: str, current_uid: str = Depends(get
         return {"deleted": True}
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error removing trusted contact {contact_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to remove trusted contact: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to remove trusted contact")
 
 
 @router.get("/preferences", response_model=List[NotificationPreferenceResponse])
@@ -114,9 +131,12 @@ async def get_notification_preferences(current_uid: str = Depends(get_current_fi
     user_id = _resolve_caller_user_id(current_uid)
     try:
         return NotificationPreferenceRepository().get_preferences(user_id)
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error fetching notification preferences for user {user_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch notification preferences: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch notification preferences")
 
 
 @router.patch("/preferences/{contact_id}/{event_type}", response_model=NotificationPreferenceResponse)
@@ -126,6 +146,8 @@ async def update_notification_preference(
     payload: NotificationPreferenceUpdate,
     current_uid: str = Depends(get_current_firebase_uid),
 ):
+    if event_type not in ALLOWED_SAFETY_EVENT_TYPES:
+        raise HTTPException(status_code=422, detail="Unknown event_type")
     user_id = _resolve_caller_user_id(current_uid)
     # Ownership check: the contact must belong to the caller before their preference can be changed.
     contacts = EmergencyContactRepository().list_by_user(user_id)
@@ -135,9 +157,12 @@ async def update_notification_preference(
         return NotificationPreferenceRepository().upsert_preference(
             user_id=user_id, contact_id=contact_id, event_type=event_type, enabled=payload.enabled
         )
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error updating notification preference for contact {contact_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to update notification preference: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to update notification preference")
 
 
 @router.post("/events", response_model=SafetyEventResponse, status_code=status.HTTP_201_CREATED)
@@ -166,9 +191,13 @@ async def emit_safety_event(
             incident_id=payload.incident_id,
             event_type=payload.event_type,
             severity=payload.severity or "INFO",
-            status="COMPLETED",
+            # Only claim COMPLETED when a safety_events row was actually persisted.
+            status="COMPLETED" if event_id else "PENDING",
             metadata=payload.metadata,
         )
+    except RuntimeError as err:
+        logger.error(f"Safety Circle store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error emitting safety event {payload.event_type}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to emit safety event: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to emit safety event")

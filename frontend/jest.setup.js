@@ -187,3 +187,28 @@ NativeModules.SafetyForegroundModule = {
 beforeEach(() => {
   global.fetch = jest.fn().mockRejectedValue(new Error("Network unavailable in tests"));
 });
+
+// Native media modules: provide inert defaults; individual tests override as needed.
+jest.mock("expo-audio", () => ({
+  AudioModule: {
+    AudioRecorder: jest.fn().mockImplementation(() => ({
+      uri: null,
+      prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
+      record: jest.fn(),
+      stop: jest.fn().mockResolvedValue(undefined),
+      getStatus: jest.fn().mockReturnValue({ durationMillis: 0 }),
+    })),
+  },
+  RecordingPresets: { HIGH_QUALITY: {}, LOW_QUALITY: {} },
+  requestRecordingPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
+  setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock("expo-camera", () => ({
+  Camera: {
+    requestCameraPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
+    requestMicrophonePermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
+  },
+  CameraView: "CameraView",
+  useCameraPermissions: jest.fn().mockReturnValue([{ granted: true }, jest.fn(), jest.fn()]),
+}));

@@ -3,37 +3,42 @@
  *
  * Module 7 — Photo & Video Evidence Capture Service
  *
- * Automatically captures photos and videos of surroundings upon SOS activation
- * (Button, Shake, Voice, Wearable).
- * Computes a SHA-256 integrity hash for every file, persists evidence metadata
- * locally (offline-first), logs timeline events, and provides eventual cloud sync.
+ * Captures REAL photos and video through expo-camera, via the invisible <EvidenceCameraHost />
+ * (src/components/app/EvidenceCameraHost.tsx) which registers a controller with this module.
+ * Every file is hashed (SHA-256 of the actual bytes) and handed to evidenceUploadService
+ * (S3 presigned upload, persistent offline queue).
+ *
+ * Safety rule: nothing here ever throws into, or blocks, the SOS flow. If the camera host is not
+ * mounted or permission is denied, an EVIDENCE_UPLOAD_FAILED event is logged and the flow continues.
+ * No placeholder/fake media is ever produced.
  */
 
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Crypto from "expo-crypto";
-import * as FileSystem from "expo-file-system/legacy";
-import { uploadEvidenceFile } from "../data/evidence";
-import type { Evidence } from "../data/models";
+import { Camera } from "expo-camera";
+import { emitIncidentEvent } from "./incidentSyncService";
+import { enqueueEvidenceUpload, hashFile } from "./evidenceUploadService";
 
-export type EvidenceUploadStatus =
-  | "PENDING_UPLOAD"
-  | "UPLOADING"
-  | "UPLOADED"
-  | "FAILED";
+export type CameraFacing = "front" | "back";
 
-export interface EvidenceRecord {
-  id: string;
-  incidentId: string;
-  fileUri: string;
-  fileName: string;
-  mediaType: "image" | "video";
-  timestamp: number;
-  sha256: string;
-  uploadStatus: EvidenceUploadStatus;
-  sizeBytes: number;
-  cameraFacing?: "front" | "back";
-  durationSeconds?: number;
-  description: string;
+export const VIDEO_SEGMENT_SECONDS = 60;
+
+/** Implemented by <EvidenceCameraHost /> and registered while it is mounted. */
+export interface EvidenceCameraController {
+  takePicture(facing: CameraFacing): Promise<{ uri: string } | null>;
+  /** Resolves with the recorded file when recording ends (stopRecording() or maxDuration). */
+  recordVideo(facing: CameraFacing, maxDurationSec: number): Promise<{ uri: string } | null>;
+  stopRecording(): void;
+  /** Unmounts the camera view so the hardware is released. */
+  release(): void;
+}
+
+let controller: EvidenceCameraController | null = null;
+
+export function registerEvidenceCamera(ctrl: EvidenceCameraController | null): void {
+  controller = ctrl;
+}
+
+export function isEvidenceCameraAvailable(): boolean {
+  return controller !== null;
 }
 
 export interface PhotoCaptureResult {
@@ -43,9 +48,7 @@ export interface PhotoCaptureResult {
   sha256: string;
   capturedAt: string;
   incidentId: string;
-  facing: "front" | "back";
-  uploadStatus: EvidenceUploadStatus;
-  details: string;
+  facing: CameraFacing;
 }
 
 export interface VideoRecordingResult {
@@ -56,351 +59,234 @@ export interface VideoRecordingResult {
   durationSeconds: number;
   capturedAt: string;
   incidentId: string;
-  uploadStatus: EvidenceUploadStatus;
+  segmentIndex: number;
+  segments: VideoRecordingResult[];
 }
 
-const LOCAL_EVIDENCE_STORAGE_KEY = "@aegis_local_evidence_queue_v1";
-
-interface ActiveVideoSession {
-  incidentId: string;
-  startTimeMs: number;
-  targetUri: string;
-  fileName: string;
+function reportFailure(
+  incidentId: string,
+  kind: "photo" | "video",
+  reason: string,
+  extra: Record<string, unknown> = {}
+): void {
+  console.warn(`[PhotoEvidenceService] ${kind}: ${reason}`);
+  void emitIncidentEvent({
+    type: "EVIDENCE_UPLOAD_FAILED",
+    incidentId,
+    source: "EVIDENCE",
+    severity: "MEDIUM",
+    data: { kind, reason, ...extra },
+  });
 }
 
-let currentVideoSession: ActiveVideoSession | null = null;
-
-/**
- * Loads all locally stored evidence records.
- */
-export async function getLocalEvidenceQueue(): Promise<EvidenceRecord[]> {
+async function ensureCameraPermission(): Promise<boolean> {
   try {
-    const raw = await AsyncStorage.getItem(LOCAL_EVIDENCE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const res = await Camera.requestCameraPermissionsAsync();
+    return !!res?.granted;
   } catch {
-    return [];
+    return false;
   }
 }
 
-/**
- * Persists a new or updated evidence record to local storage.
- */
-export async function saveLocalEvidenceRecord(record: EvidenceRecord): Promise<void> {
+function releaseCamera(): void {
   try {
-    const queue = await getLocalEvidenceQueue();
-    const existingIndex = queue.findIndex((e) => e.id === record.id);
-    if (existingIndex >= 0) {
-      queue[existingIndex] = record;
-    } else {
-      queue.unshift(record);
-    }
-    await AsyncStorage.setItem(
-      LOCAL_EVIDENCE_STORAGE_KEY,
-      JSON.stringify(queue.slice(0, 100))
-    );
-  } catch (err) {
-    console.warn("[PhotoEvidenceService] Failed to persist local evidence record:", err);
+    controller?.release();
+  } catch {
+    /* ignore */
   }
 }
 
-/**
- * Automatically captures a photo of the surroundings upon SOS activation.
- */
+/** Captures one photo with the given camera. Returns null (after logging) on any failure. */
 export async function captureEvidencePhoto(
   incidentId: string,
-  facing: "front" | "back" = "front"
-): Promise<PhotoCaptureResult> {
-  const timestamp = Date.now();
-  const fileName = `photo_${incidentId}_${facing}_${timestamp}.jpg`;
-  const docDir = FileSystem.documentDirectory || "file:///data/user/0/aegis/";
-  const targetUri = `${docDir}${fileName}`;
-
-  const mockBase64Image =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
+  facing: CameraFacing = "back"
+): Promise<PhotoCaptureResult | null> {
   try {
-    await FileSystem.writeAsStringAsync(targetUri, mockBase64Image, {
-      encoding: FileSystem.EncodingType.Base64,
-    }).catch(() => {});
+    if (!controller) {
+      reportFailure(incidentId, "photo", "Camera host is not mounted", { facing });
+      return null;
+    }
+    if (!(await ensureCameraPermission())) {
+      reportFailure(incidentId, "photo", "Camera permission denied", { facing });
+      return null;
+    }
+    const startedAt = Date.now();
+    const pic = await controller.takePicture(facing);
+    if (!pic?.uri) {
+      reportFailure(incidentId, "photo", "Camera returned no image", { facing });
+      return null;
+    }
+    const { sizeBytes, sha256 } = await hashFile(pic.uri);
+    const fileName = `photo_${incidentId}_${facing}_${startedAt}.jpg`;
+    const result: PhotoCaptureResult = {
+      uri: pic.uri,
+      fileName,
+      sizeBytes,
+      sha256,
+      capturedAt: new Date(startedAt).toISOString(),
+      incidentId,
+      facing,
+    };
+    void emitIncidentEvent({
+      type: "PHOTO_CAPTURED",
+      incidentId,
+      source: "EVIDENCE",
+      occurredAt: startedAt,
+      data: { facing, fileName, sizeBytes, sha256 },
+    });
+    await enqueueEvidenceUpload({
+      incidentId,
+      kind: "photo",
+      uri: pic.uri,
+      fileName,
+      contentType: "image/jpeg",
+      sizeBytes,
+      sha256,
+    });
+    return result;
   } catch (err) {
-    console.warn("[PhotoEvidenceService] Local photo file write warning:", err);
+    reportFailure(incidentId, "photo", `Photo capture failed: ${String(err)}`, { facing });
+    return null;
   }
-
-  // Generate SHA-256 integrity hash
-  let checksum = "sha256-mock-photo-hash";
-  try {
-    checksum = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      mockBase64Image || `${incidentId}-${facing}-${timestamp}`
-    );
-  } catch {
-    checksum = `hash-photo-${timestamp}`;
-  }
-
-  const capturedAt = new Date(timestamp).toISOString();
-  const sizeBytes = 18450;
-
-  const result: PhotoCaptureResult = {
-    uri: targetUri,
-    fileName,
-    sizeBytes,
-    sha256: checksum,
-    capturedAt,
-    incidentId,
-    facing,
-    uploadStatus: "PENDING_UPLOAD",
-    details: `Evidence photo of surroundings captured via ${facing} camera.`,
-  };
-
-  // Persist locally before attempting any network sync
-  const record: EvidenceRecord = {
-    id: `evi-photo-${incidentId}-${facing}-${timestamp}`,
-    incidentId,
-    fileUri: targetUri,
-    fileName,
-    mediaType: "image",
-    timestamp,
-    sha256: checksum,
-    uploadStatus: "PENDING_UPLOAD",
-    sizeBytes,
-    cameraFacing: facing,
-    description: result.details,
-  };
-  await saveLocalEvidenceRecord(record);
-
-  console.log(
-    `[PhotoEvidenceService] Evidence photo captured locally for incident ${incidentId}: ${fileName} (SHA-256: ${checksum.slice(0, 8)}…${checksum.slice(-4)})`
-  );
-  return result;
 }
 
-/**
- * Starts automatic photo capture of surroundings (front & back camera snapshots).
- */
-export async function startSosPhotoCapture(
-  incidentId: string
-): Promise<PhotoCaptureResult[]> {
+/** Captures a front and a rear snapshot. Returns whatever succeeded (possibly empty). */
+export async function startSosPhotoCapture(incidentId: string): Promise<PhotoCaptureResult[]> {
   const results: PhotoCaptureResult[] = [];
-
-  try {
-    // 1. Capture front camera snapshot of surroundings
-    const frontPhoto = await captureEvidencePhoto(incidentId, "front");
-    results.push(frontPhoto);
-
-    // 2. Capture rear camera snapshot of surroundings
-    const backPhoto = await captureEvidencePhoto(incidentId, "back");
-    results.push(backPhoto);
-
-    // Eventual background sync to cloud storage
-    for (const res of results) {
-      void syncPhotoEvidenceToCloud(res, incidentId);
-    }
-  } catch (err) {
-    console.warn("[PhotoEvidenceService] SOS photo capture error:", err);
+  for (const facing of ["front", "back"] as CameraFacing[]) {
+    const r = await captureEvidencePhoto(incidentId, facing);
+    if (r) results.push(r);
   }
-
+  releaseCamera();
   return results;
 }
 
-/**
- * Starts video recording when SOS begins according to application policy.
- */
-export async function startSosVideoRecording(
-  incidentId: string
-): Promise<string> {
-  const timestamp = Date.now();
-  const fileName = `video_${incidentId}_${timestamp}.mp4`;
-  const docDir = FileSystem.documentDirectory || "file:///data/user/0/aegis/";
-  const targetUri = `${docDir}${fileName}`;
+// ──────────────────────────────────────────────────────────────
+// Video (rear camera, rotating 60s segments)
+// ──────────────────────────────────────────────────────────────
 
-  currentVideoSession = {
-    incidentId,
-    startTimeMs: timestamp,
-    targetUri,
-    fileName,
-  };
-
-  console.log(`[PhotoEvidenceService] Video recording started for incident: ${incidentId} -> ${targetUri}`);
-  return targetUri;
+interface VideoSession {
+  incidentId: string;
+  active: boolean;
+  segments: VideoRecordingResult[];
+  loop: Promise<void>;
 }
 
-/**
- * Stops active video recording, calculates duration and SHA-256 integrity hash.
- */
-export async function stopSosVideoRecording(): Promise<VideoRecordingResult | null> {
-  if (!currentVideoSession) return null;
+let videoSession: VideoSession | null = null;
 
-  const session = currentVideoSession;
-  currentVideoSession = null;
-
-  const endTimeMs = Date.now();
-  const durationSeconds = Math.max(1, Math.round((endTimeMs - session.startTimeMs) / 1000));
-  const capturedAt = new Date(session.startTimeMs).toISOString();
-  const sizeBytes = 1024 * 1024 * durationSeconds; // ~1MB/s estimate
-
-  // Generate SHA-256 integrity hash
-  let checksum = "sha256-mock-video-hash";
+async function finaliseVideoSegment(
+  session: VideoSession,
+  uri: string,
+  startMs: number,
+  index: number
+): Promise<void> {
   try {
-    checksum = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      `${session.incidentId}-${session.startTimeMs}-${endTimeMs}`
-    );
-  } catch {
-    checksum = `hash-video-${session.startTimeMs}`;
-  }
-
-  const result: VideoRecordingResult = {
-    uri: session.targetUri,
-    fileName: session.fileName,
-    sizeBytes,
-    sha256: checksum,
-    durationSeconds,
-    capturedAt,
-    incidentId: session.incidentId,
-    uploadStatus: "PENDING_UPLOAD",
-  };
-
-  // Persist locally before attempting network sync
-  const record: EvidenceRecord = {
-    id: `evi-video-${session.incidentId}-${session.startTimeMs}`,
-    incidentId: session.incidentId,
-    fileUri: session.targetUri,
-    fileName: session.fileName,
-    mediaType: "video",
-    timestamp: session.startTimeMs,
-    sha256: checksum,
-    uploadStatus: "PENDING_UPLOAD",
-    sizeBytes,
-    durationSeconds,
-    description: `Evidence video recording (${durationSeconds}s).`,
-  };
-  await saveLocalEvidenceRecord(record);
-
-  console.log(
-    `[PhotoEvidenceService] Video recording saved locally. Duration: ${durationSeconds}s, SHA-256: ${checksum.slice(0, 8)}…${checksum.slice(-4)}`
-  );
-
-  // Eventual background upload
-  void syncVideoEvidenceToCloud(result, session.incidentId);
-
-  return result;
-}
-
-/**
- * Synchronizes captured photo evidence to cloud storage.
- */
-export async function syncPhotoEvidenceToCloud(
-  result: PhotoCaptureResult,
-  incidentId?: string
-): Promise<Evidence | null> {
-  const targetIncidentId = incidentId || result.incidentId;
-  const recordId = `evi-photo-${targetIncidentId}-${result.facing}-${new Date(result.capturedAt).getTime()}`;
-
-  try {
-    const evidence = await uploadEvidenceFile({
-      uri: result.uri,
-      name: result.fileName,
-      mimeType: "image/jpeg",
-      type: "image",
-      incidentId: targetIncidentId,
+    const { sizeBytes, sha256 } = await hashFile(uri);
+    const durationSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+    const fileName = `video_${session.incidentId}_${startMs}.mp4`;
+    session.segments.push({
+      uri,
+      fileName,
+      sizeBytes,
+      sha256,
+      durationSeconds,
+      capturedAt: new Date(startMs).toISOString(),
+      incidentId: session.incidentId,
+      segmentIndex: index,
+      segments: session.segments,
     });
-
-    result.uploadStatus = "UPLOADED";
-    await saveLocalEvidenceRecord({
-      id: recordId,
-      incidentId: targetIncidentId,
-      fileUri: result.uri,
-      fileName: result.fileName,
-      mediaType: "image",
-      timestamp: new Date(result.capturedAt).getTime(),
-      sha256: result.sha256,
-      uploadStatus: "UPLOADED",
-      sizeBytes: result.sizeBytes,
-      cameraFacing: result.facing,
-      description: result.details,
+    await enqueueEvidenceUpload({
+      incidentId: session.incidentId,
+      kind: "video",
+      uri,
+      fileName,
+      contentType: "video/mp4",
+      sizeBytes,
+      sha256,
+      durationSec: durationSeconds,
     });
-
-    console.log(`[PhotoEvidenceService] Photo evidence synced to cloud: ${evidence.id}`);
-    return evidence;
   } catch (err) {
-    console.warn("[PhotoEvidenceService] Cloud photo sync deferred (saved locally):", err);
-    result.uploadStatus = "PENDING_UPLOAD";
-    return null;
+    reportFailure(session.incidentId, "video", `Could not read recorded video: ${String(err)}`, { segment: index });
   }
 }
 
-/**
- * Synchronizes captured video evidence to cloud storage.
- */
-export async function syncVideoEvidenceToCloud(
-  result: VideoRecordingResult,
-  incidentId?: string
-): Promise<Evidence | null> {
-  const targetIncidentId = incidentId || result.incidentId;
-  const recordId = `evi-video-${targetIncidentId}-${new Date(result.capturedAt).getTime()}`;
-
-  try {
-    const evidence = await uploadEvidenceFile({
-      uri: result.uri,
-      name: result.fileName,
-      mimeType: "video/mp4",
-      type: "video",
-      incidentId: targetIncidentId,
-      durationSeconds: result.durationSeconds,
-    });
-
-    result.uploadStatus = "UPLOADED";
-    await saveLocalEvidenceRecord({
-      id: recordId,
-      incidentId: targetIncidentId,
-      fileUri: result.uri,
-      fileName: result.fileName,
-      mediaType: "video",
-      timestamp: new Date(result.capturedAt).getTime(),
-      sha256: result.sha256,
-      uploadStatus: "UPLOADED",
-      sizeBytes: result.sizeBytes,
-      durationSeconds: result.durationSeconds,
-      description: `Evidence video recording (${result.durationSeconds}s).`,
-    });
-
-    console.log(`[PhotoEvidenceService] Video evidence synced to cloud: ${evidence.id}`);
-    return evidence;
-  } catch (err) {
-    console.warn("[PhotoEvidenceService] Cloud video sync deferred (saved locally):", err);
-    result.uploadStatus = "PENDING_UPLOAD";
-    return null;
-  }
-}
-
-/**
- * Retries uploading any pending local evidence files when connectivity is restored.
- */
-export async function syncPendingEvidenceQueue(): Promise<void> {
-  try {
-    const queue = await getLocalEvidenceQueue();
-    const pending = queue.filter((item) => item.uploadStatus === "PENDING_UPLOAD" || item.uploadStatus === "FAILED");
-
-    for (const item of pending) {
-      try {
-        await uploadEvidenceFile({
-          uri: item.fileUri,
-          name: item.fileName,
-          mimeType: item.mediaType === "video" ? "video/mp4" : "image/jpeg",
-          type: item.mediaType,
-          incidentId: item.incidentId,
-          durationSeconds: item.durationSeconds,
-        });
-        item.uploadStatus = "UPLOADED";
-        await saveLocalEvidenceRecord(item);
-        console.log(`[PhotoEvidenceService] Pending evidence ${item.fileName} successfully synced.`);
-      } catch {
-        // Leave as PENDING_UPLOAD for next attempt
-      }
+async function videoLoop(session: VideoSession): Promise<void> {
+  let index = 0;
+  while (session.active && controller) {
+    const startMs = Date.now();
+    let file: { uri: string } | null = null;
+    try {
+      file = await controller.recordVideo("back", VIDEO_SEGMENT_SECONDS);
+    } catch (err) {
+      reportFailure(session.incidentId, "video", `Video recording failed: ${String(err)}`, { segment: index });
+      break;
     }
-  } catch (err) {
-    console.warn("[PhotoEvidenceService] Error syncing pending evidence queue:", err);
+    if (file?.uri) {
+      await finaliseVideoSegment(session, file.uri, startMs, index);
+    } else {
+      if (session.active) reportFailure(session.incidentId, "video", "Camera returned no video", { segment: index });
+      break;
+    }
+    index += 1;
   }
+  releaseCamera();
+}
+
+/** Starts rear-camera video recording. Resolves true if recording was started. Never throws. */
+export async function startSosVideoRecording(incidentId: string): Promise<boolean> {
+  if (videoSession?.active) return true;
+  try {
+    if (!controller) {
+      reportFailure(incidentId, "video", "Camera host is not mounted");
+      return false;
+    }
+    if (!(await ensureCameraPermission())) {
+      reportFailure(incidentId, "video", "Camera permission denied");
+      return false;
+    }
+    const session: VideoSession = { incidentId, active: true, segments: [], loop: Promise.resolve() };
+    videoSession = session;
+    session.loop = videoLoop(session).catch((err) =>
+      reportFailure(incidentId, "video", `Video loop crashed: ${String(err)}`)
+    );
+    void emitIncidentEvent({
+      type: "VIDEO_RECORDING_STARTED",
+      incidentId,
+      source: "EVIDENCE",
+      data: { facing: "back", segmentSeconds: VIDEO_SEGMENT_SECONDS },
+    });
+    return true;
+  } catch (err) {
+    reportFailure(incidentId, "video", `Failed to start video: ${String(err)}`);
+    return false;
+  }
+}
+
+export function isVideoRecordingActive(): boolean {
+  return !!videoSession?.active;
+}
+
+/** Stops recording, waits for the last segment to be hashed/queued, returns the last segment. */
+export async function stopSosVideoRecording(): Promise<VideoRecordingResult | null> {
+  const session = videoSession;
+  if (!session) return null;
+  session.active = false;
+  videoSession = null;
+  try {
+    controller?.stopRecording();
+  } catch {
+    /* ignore */
+  }
+  await session.loop;
+  void emitIncidentEvent({
+    type: "VIDEO_RECORDING_STOPPED",
+    incidentId: session.incidentId,
+    source: "EVIDENCE",
+    data: {
+      segments: session.segments.length,
+      durationSeconds: session.segments.reduce((n, s) => n + s.durationSeconds, 0),
+      sha256: session.segments.map((s) => s.sha256),
+    },
+  });
+  return session.segments[session.segments.length - 1] ?? null;
 }

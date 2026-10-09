@@ -1,165 +1,166 @@
+"""Module 19 incident timeline tests against a fake Supabase client (no network, no SQLite)."""
 import uuid
+
 import pytest
 from fastapi.testclient import TestClient
-from app.main import app
-from app.core.security import get_current_firebase_uid
-from app.db.base import Base
-from app.db.session import engine
 
-# Ensure all database tables exist
-Base.metadata.create_all(bind=engine)
+from app.core.security import get_current_firebase_uid
+from app.main import app
+from fake_supabase import FakeSupabase
 
 client = TestClient(app)
 
 USER_ALICE = "user-alice-123"
 USER_BOB = "user-bob-456"
 
-@pytest.fixture
-def auth_alice():
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER_ALICE
-    yield
+
+@pytest.fixture(autouse=True)
+def fake_db(monkeypatch):
+    db = FakeSupabase()
+    monkeypatch.setattr("app.repositories.incident_repository.get_supabase", lambda: db)
+    yield db
     app.dependency_overrides.clear()
 
-@pytest.fixture
-def auth_bob():
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER_BOB
-    yield
-    app.dependency_overrides.clear()
 
-def test_create_and_retrieve_incident(auth_alice):
+def as_user(uid):
+    app.dependency_overrides[get_current_firebase_uid] = lambda: uid
+
+
+def test_create_and_retrieve_incident():
+    as_user(USER_ALICE)
     inc_id = f"inc-alice-{uuid.uuid4().hex[:8]}"
-    payload = {
-        "clientIncidentId": inc_id,
-        "triggerSource": "WEARABLE",
-        "latitude": 12.9716,
-        "longitude": 77.5946,
-        "dangerScore": 85,
-        "notes": "Emergency triggered via smart band double-tap"
-    }
-
-    # 1. Create incident
-    res = client.post("/api/v1/incidents", json=payload)
+    res = client.post("/api/v1/incidents", json={
+        "clientIncidentId": inc_id, "triggerSource": "WEARABLE",
+        "latitude": 12.9716, "longitude": 77.5946, "dangerScore": 85,
+        "notes": "Emergency triggered via smart band double-tap",
+    })
     assert res.status_code == 201
     data = res.json()
-    assert data["id"] == inc_id
-    assert data["userId"] == USER_ALICE
-    assert data["triggerSource"] == "WEARABLE"
-    assert data["status"] == "ACTIVE"
+    assert data["id"] == inc_id and data["userId"] == USER_ALICE
+    assert data["triggerSource"] == "WEARABLE" and data["status"] == "ACTIVE"
 
-    # 2. Get user's incidents list
-    list_res = client.get("/api/v1/incidents")
-    assert list_res.status_code == 200
-    incidents = list_res.json()
-    assert any(i["id"] == inc_id for i in incidents)
+    # idempotent re-create
+    assert client.post("/api/v1/incidents", json={"clientIncidentId": inc_id}).status_code == 201
+    incidents = client.get("/api/v1/incidents").json()
+    assert [i["id"] for i in incidents].count(inc_id) == 1
 
-def test_cross_user_access_prevention(auth_alice, auth_bob):
+
+def test_cross_user_access_prevention():
+    as_user(USER_ALICE)
     inc_id = f"inc-alice-secret-{uuid.uuid4().hex[:8]}"
+    client.post("/api/v1/incidents", json={"clientIncidentId": inc_id, "triggerSource": "MANUAL_BUTTON"})
 
-    # Alice creates an incident
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER_ALICE
-    client.post("/api/v1/incidents", json={
-        "clientIncidentId": inc_id,
-        "triggerSource": "MANUAL_BUTTON"
-    })
+    as_user(USER_BOB)
+    assert client.get(f"/api/v1/incidents/{inc_id}").status_code == 403
+    assert client.get(f"/api/v1/incidents/{inc_id}/timeline").status_code == 403
+    assert client.post(f"/api/v1/incidents/{inc_id}/timeline",
+                       json={"eventType": "SOS_CANCELLED"}).status_code == 403
+    assert client.post("/api/v1/incidents", json={"clientIncidentId": inc_id}).status_code == 403
+    assert client.get("/api/v1/incidents").json() == []
 
-    # Bob tries to access Alice's incident -> Expect 403 Forbidden
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER_BOB
-    res = client.get(f"/api/v1/incidents/{inc_id}")
-    assert res.status_code == 403
 
-    # Bob tries to get timeline of Alice's incident -> Expect 403 Forbidden
-    res_tl = client.get(f"/api/v1/incidents/{inc_id}/timeline")
-    assert res_tl.status_code == 403
-
-def test_timeline_events_and_idempotency(auth_alice):
+def test_timeline_events_and_idempotency():
+    as_user(USER_ALICE)
     inc_id = f"inc-alice-tl-{uuid.uuid4().hex[:8]}"
-    client.post("/api/v1/incidents", json={
-        "clientIncidentId": inc_id,
-        "triggerSource": "VOICE"
-    })
+    client.post("/api/v1/incidents", json={"clientIncidentId": inc_id, "triggerSource": "VOICE"})
 
-    # 1. Log photo captured event
-    event_payload = {
-        "clientEventId": f"evt-photo-{uuid.uuid4().hex[:8]}",
-        "eventType": "PHOTO_CAPTURED",
-        "source": "EVIDENCE",
-        "severity": "MEDIUM",
-        "title": "Photo evidence captured",
-        "description": "2 surroundings photos captured",
-        "metadata": {"sha256": "mock-hash-123", "count": 2}
+    payload = {
+        "clientEventId": f"evt-photo-{uuid.uuid4().hex[:8]}", "eventType": "PHOTO_CAPTURED",
+        "source": "EVIDENCE", "severity": "MEDIUM", "title": "Photo evidence captured",
+        "metadata": {"sha256": "mock-hash-123", "count": 2},
     }
-    res1 = client.post(f"/api/v1/incidents/{inc_id}/timeline", json=event_payload)
-    assert res1.status_code == 201
-    assert res1.json()["id"] == event_payload["clientEventId"]
+    res1 = client.post(f"/api/v1/incidents/{inc_id}/timeline", json=payload)
+    res2 = client.post(f"/api/v1/incidents/{inc_id}/timeline", json=payload)
+    assert res1.status_code == 201 and res2.status_code == 201
+    assert res1.json()["id"] == res2.json()["id"]
+    assert res1.json()["clientEventId"] == payload["clientEventId"]
     assert res1.json()["eventType"] == "PHOTO_CAPTURED"
 
-    # 2. Idempotency test: duplicate submission with same clientEventId
-    res2 = client.post(f"/api/v1/incidents/{inc_id}/timeline", json=event_payload)
-    assert res2.status_code == 201
-    assert res2.json()["id"] == event_payload["clientEventId"]
-
-    # 3. Log behavior threat event
-    threat_payload = {
-        "clientEventId": f"evt-threat-{uuid.uuid4().hex[:8]}",
-        "eventType": "HIGH_RISK_DETECTED",
-        "source": "BEHAVIOR_ANALYSIS",
-        "severity": "HIGH",
-        "title": "High Risk Movement Detected",
-        "metadata": {"riskScore": 82, "reasons": ["SUDDEN_STOP", "RUNNING_DETECTED"]}
-    }
-    client.post(f"/api/v1/incidents/{inc_id}/timeline", json=threat_payload)
-
-    # 4. Fetch complete timeline and verify chronological ordering
-    tl_res = client.get(f"/api/v1/incidents/{inc_id}/timeline")
-    assert tl_res.status_code == 200
-    events = tl_res.json()
-    assert len(events) >= 3  # INCIDENT_CREATED, PHOTO_CAPTURED, HIGH_RISK_DETECTED
-    event_types = [e["eventType"] for e in events]
-    assert "INCIDENT_CREATED" in event_types
-    assert "PHOTO_CAPTURED" in event_types
-    assert "HIGH_RISK_DETECTED" in event_types
-
-def test_incident_lifecycle_resolution(auth_alice):
-    inc_id = f"inc-lifecycle-{uuid.uuid4().hex[:8]}"
-    client.post("/api/v1/incidents", json={
-        "clientIncidentId": inc_id,
-        "triggerSource": "SHAKE"
+    client.post(f"/api/v1/incidents/{inc_id}/timeline", json={
+        "clientEventId": "evt-threat", "eventType": "HIGH_RISK_DETECTED",
+        "source": "BEHAVIOR_ANALYSIS", "severity": "HIGH",
     })
+    events = client.get(f"/api/v1/incidents/{inc_id}/timeline").json()
+    types = [e["eventType"] for e in events]
+    assert types.count("PHOTO_CAPTURED") == 1
+    assert "INCIDENT_CREATED" in types and "HIGH_RISK_DETECTED" in types
 
-    # Update status to RESOLVED
-    update_res = client.patch(f"/api/v1/incidents/{inc_id}/status", json={
-        "status": "RESOLVED",
-        "notes": "User safely reached destination."
-    })
-    assert update_res.status_code == 200
-    assert update_res.json()["status"] == "RESOLVED"
-    assert update_res.json()["endedAt"] is not None
 
-def test_incident_location_tracking(auth_alice):
-    inc_id = f"inc-loc-{uuid.uuid4().hex[:8]}"
-    client.post("/api/v1/incidents", json={"clientIncidentId": inc_id})
+def test_client_event_id_lookup_is_user_scoped():
+    """A second user reusing another user's clientEventId must get their own event."""
+    as_user(USER_ALICE)
+    client.post("/api/v1/incidents", json={"clientIncidentId": "inc-a"})
+    a = client.post("/api/v1/incidents/inc-a/timeline",
+                    json={"clientEventId": "shared-key", "eventType": "SOS_ACTIVATED", "title": "alice"}).json()
+    as_user(USER_BOB)
+    client.post("/api/v1/incidents", json={"clientIncidentId": "inc-b"})
+    b = client.post("/api/v1/incidents/inc-b/timeline",
+                    json={"clientEventId": "shared-key", "eventType": "SOS_CANCELLED", "title": "bob"})
+    assert b.status_code == 201
+    assert b.json()["id"] != a["id"] and b.json()["userId"] == USER_BOB
+    assert b.json()["incidentId"] == "inc-b"
 
-    # Add GPS breadcrumbs
-    loc1 = client.post(f"/api/v1/incidents/{inc_id}/locations", json={
-        "latitude": 12.9716,
-        "longitude": 77.5946,
-        "speed": 1.4,
-        "heading": 90.0
-    })
-    assert loc1.status_code == 201
 
-    loc2 = client.post(f"/api/v1/incidents/{inc_id}/locations", json={
-        "latitude": 12.9720,
-        "longitude": 77.5950,
-        "speed": 2.1,
-        "heading": 92.0
-    })
-    assert loc2.status_code == 201
+@pytest.mark.parametrize("event_type", [
+    "SOS_TRIGGERED", "SOS_ACTIVATED", "SOS_CANCELLED", "LIVE_SHARING_STARTED", "LIVE_SHARING_STOPPED",
+    "CONTACTS_NOTIFIED", "SMS_SENT", "CALL_INITIATED", "AUDIO_RECORDING_STARTED",
+    "AUDIO_RECORDING_STOPPED", "AUDIO_UPLOADED", "VIDEO_RECORDING_STARTED", "VIDEO_RECORDING_STOPPED",
+    "VIDEO_UPLOADED", "PHOTO_CAPTURED", "EVIDENCE_UPLOAD_FAILED",
+])
+def test_documented_event_types_accepted(event_type):
+    as_user(USER_ALICE)
+    client.post("/api/v1/incidents", json={"clientIncidentId": "inc-ev"})
+    res = client.post("/api/v1/incidents/inc-ev/timeline", json={"eventType": event_type})
+    assert res.status_code == 201 and res.json()["eventType"] == event_type
 
-    # Fetch locations
-    loc_res = client.get(f"/api/v1/incidents/{inc_id}/locations")
-    assert loc_res.status_code == 200
-    points = loc_res.json()
-    assert len(points) == 2
-    assert points[0]["latitude"] == 12.9716
-    assert points[1]["latitude"] == 12.9720
+
+def test_invalid_event_type_rejected():
+    as_user(USER_ALICE)
+    assert client.post("/api/v1/incidents/x/timeline", json={"eventType": "bad type!"}).status_code == 422
+
+
+def test_incident_lifecycle_resolution():
+    as_user(USER_ALICE)
+    client.post("/api/v1/incidents", json={"clientIncidentId": "inc-life", "triggerSource": "SHAKE"})
+    res = client.patch("/api/v1/incidents/inc-life/status",
+                       json={"status": "RESOLVED", "notes": "User safely reached destination."})
+    assert res.status_code == 200
+    assert res.json()["status"] == "RESOLVED" and res.json()["endedAt"] is not None
+    assert client.patch("/api/v1/incidents/inc-life/status", json={"status": "WHATEVER"}).status_code == 422
+    assert client.patch("/api/v1/incidents/nope/status", json={"status": "CLOSED"}).status_code == 404
+
+
+def test_incident_location_tracking():
+    as_user(USER_ALICE)
+    client.post("/api/v1/incidents", json={"clientIncidentId": "inc-loc"})
+    for lat, lon, ts in ((12.9716, 77.5946, "2026-01-01T00:00:01Z"), (12.9720, 77.5950, "2026-01-01T00:00:02Z")):
+        assert client.post("/api/v1/incidents/inc-loc/locations",
+                           json={"latitude": lat, "longitude": lon, "timestamp": ts}).status_code == 201
+    pts = client.get("/api/v1/incidents/inc-loc/locations").json()
+    assert [p["latitude"] for p in pts] == [12.9716, 12.9720]
+    as_user(USER_BOB)
+    assert client.get("/api/v1/incidents/inc-loc/locations").status_code == 403
+
+
+def test_supabase_not_configured_returns_503(monkeypatch):
+    monkeypatch.setattr("app.repositories.incident_repository.get_supabase", lambda: None)
+    as_user(USER_ALICE)
+    assert client.get("/api/v1/incidents").status_code == 503
+    assert client.post("/api/v1/incidents", json={"clientIncidentId": "z"}).status_code == 503
+
+
+def test_db_error_returns_generic_500(monkeypatch):
+    class Boom:
+        def table(self, *_):
+            raise RuntimeError("secret connection string leaked")
+
+    monkeypatch.setattr("app.repositories.incident_repository.get_supabase", lambda: Boom())
+    as_user(USER_ALICE)
+    res = client.get("/api/v1/incidents")
+    assert res.status_code == 500
+    assert "secret" not in res.text
+
+
+def test_incident_endpoints_require_auth():
+    app.dependency_overrides.clear()
+    assert client.get("/api/v1/incidents").status_code in (401, 403)

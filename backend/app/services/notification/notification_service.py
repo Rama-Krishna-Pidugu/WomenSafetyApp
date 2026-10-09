@@ -360,22 +360,28 @@ class NotificationService:
     def _append_incident_notified_event(
         self, user_id: str, incident_id: str, event_type: str, push_result: Dict[str, Any]
     ) -> None:
-        """Best-effort: this repo has two separate incident-id systems (the Module #19
-        IncidentTimelineEvent local-DB timeline, and Supabase's sos_incidents) that are not
-        currently unified, so `incident_id` may not resolve in the timeline system. Never
-        let a timeline-append failure break notification dispatch.
+        """Best-effort: append CONTACTS_NOTIFIED to the incident timeline. `user_id` here is the
+        Supabase users.id; incidents are owned by the Firebase uid, so resolve that first. Never
+        creates an incident and never lets a timeline failure break notification dispatch.
         """
-        if self._db is None:
-            return
         try:
             from app.repositories.incident_repository import IncidentRepository
+            from app.repositories.user_repository import UserRepository
             from app.schemas.incident import TimelineEventCreate
 
-            IncidentRepository(self._db).add_timeline_event(
+            rows = (
+                UserRepository()._client().table("users").select("firebase_uid").eq("id", user_id).limit(1).execute().data
+            )
+            firebase_uid = rows[0].get("firebase_uid") if rows else None
+            if not firebase_uid:
+                return
+
+            IncidentRepository().add_timeline_event(
                 incident_id=incident_id,
-                user_id=user_id,
+                user_id=firebase_uid,
+                ensure_incident=False,
                 data=TimelineEventCreate(
-                    eventType="EMERGENCY_CONTACT_NOTIFIED",
+                    eventType="CONTACTS_NOTIFIED",
                     source="SAFETY_CIRCLE",
                     title="Trusted contacts notified",
                     description=f"{push_result.get('sent_count', 0)} trusted contact device(s) notified for {event_type}.",
@@ -383,4 +389,4 @@ class NotificationService:
                 ),
             )
         except Exception as err:
-            logger.warning(f"Could not append EMERGENCY_CONTACT_NOTIFIED timeline event for incident {incident_id}: {err}")
+            logger.warning(f"Could not append CONTACTS_NOTIFIED timeline event for incident {incident_id}: {err}")

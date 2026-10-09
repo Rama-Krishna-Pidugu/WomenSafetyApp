@@ -21,6 +21,29 @@ def normalize_gender(value: Optional[str]) -> Optional[str]:
     return GENDER_ENUM_MAP.get(key, value.strip().upper().replace(" ", "_"))
 
 
+def normalize_phone(value: Optional[str]) -> Optional[str]:
+    """Normalize to E.164-ish form: optional leading '+' followed by 7-15 digits."""
+    if not value:
+        return None
+    raw = value.strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if not 7 <= len(digits) <= 15:
+        return None
+    return f"+{digits}" if raw.startswith("+") else digits
+
+
+def phone_lookup_candidates(value: Optional[str]) -> list:
+    """Exact-match candidates for a phone as typed: as given (trimmed) and normalized."""
+    normalized = normalize_phone(value)
+    if not normalized:
+        return []
+    out = [normalized]
+    raw = (value or "").strip()
+    if raw not in out:
+        out.append(raw)
+    return out
+
+
 class UserRepository:
     """User profiles are stored exclusively in Supabase (public.users), same as devices."""
 
@@ -73,33 +96,28 @@ class UserRepository:
         return result.data[0] if result.data else fields
 
     def get_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
-        """Look up user record in database by phone or email."""
+        """Look up a user by exact phone (E.164-normalized) or exact email.
+
+        Never loads the whole users table and never does suffix/fuzzy matching:
+        a fuzzy match could link or authenticate the wrong account.
+        """
         client = self._client()
-        clean_id = identifier.strip()
+        clean_id = (identifier or "").strip()
+        if not clean_id:
+            return None
 
-        # 1. Search by exact phone
-        res = client.table(TABLE).select("*").eq("phone", clean_id).limit(1).execute()
-        if res.data:
-            return res.data[0]
+        if "@" in clean_id:
+            for candidate in dict.fromkeys([clean_id, clean_id.lower()]):
+                res = client.table(TABLE).select("*").eq("email", candidate).limit(1).execute()
+                if res.data:
+                    return res.data[0]
+            return None
 
-        # 2. Search by email
-        res = client.table(TABLE).select("*").eq("email", clean_id).limit(1).execute()
-        if res.data:
-            return res.data[0]
-
-        # 3. Clean digits for phone match
-        digits = "".join(filter(str.isdigit, clean_id))
-        if digits and len(digits) >= 7:
-            all_users = client.table(TABLE).select("*").execute()
-            if all_users.data:
-                for u in all_users.data:
-                    u_phone = u.get("phone")
-                    if u_phone:
-                        u_digits = "".join(filter(str.isdigit, u_phone))
-                        if u_digits and (u_digits == digits or u_digits.endswith(digits) or digits.endswith(u_digits)):
-                            return u
-
-        return None
+        candidates = phone_lookup_candidates(clean_id)
+        if not candidates:
+            return None
+        res = client.table(TABLE).select("*").in_("phone", candidates).limit(1).execute()
+        return res.data[0] if res.data else None
 
     def relink_firebase_uid(self, user_id: str, new_firebase_uid: str) -> Dict[str, Any]:
         """Point an existing row (found by phone) at the Firebase UID the caller just verified with."""

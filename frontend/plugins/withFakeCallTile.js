@@ -1,34 +1,6 @@
-const { withAndroidManifest, withDangerousMod } = require("@expo/config-plugins");
-const fs = require("fs");
-const path = require("path");
-
-function withFakeCallTileServiceFile(config) {
-  return withDangerousMod(config, [
-    "android",
-    async (config) => {
-      const projectRoot = config.modRequest.projectRoot;
-      const androidSrcPath = path.join(
-        config.modRequest.platformProjectRoot,
-        "app",
-        "src",
-        "main",
-        "java",
-        "com",
-        "nameisrk",
-        "aegiswomensafety"
-      );
-
-      fs.mkdirSync(androidSrcPath, { recursive: true });
-
-      const sourcePath = path.join(projectRoot, "plugins", "FakeCallTileService.java");
-      const destPath = path.join(androidSrcPath, "FakeCallTileService.java");
-
-      fs.copyFileSync(sourcePath, destPath);
-
-      return config;
-    },
-  ]);
-}
+// Registers FakeCallTileService in the manifest. The class itself is the Kotlin implementation in
+// custom-android-files/FakeCallTileService.kt, copied by withSafetyFeatures.
+const { withAndroidManifest } = require("@expo/config-plugins");
 
 function withFakeCallTileManifest(config) {
   return withAndroidManifest(config, (config) => {
@@ -70,7 +42,6 @@ function withFakeCallTileManifest(config) {
 }
 
 module.exports = function withFakeCallTile(config) {
-  config = withFakeCallTileServiceFile(config);
   config = withFakeCallTileManifest(config);
   return config;
 };

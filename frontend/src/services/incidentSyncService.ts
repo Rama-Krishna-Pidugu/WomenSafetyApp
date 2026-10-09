@@ -7,7 +7,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
-import { IncidentEventType, EventSource, IncidentEventRecord } from "../data/incidentEvents";
+import { IncidentEventType, EventSource, IncidentEventRecord, EVENT_DISPLAY_CONFIG } from "../data/incidentEvents";
 
 const STORAGE_PENDING_EVENTS_KEY = "aegis_pending_timeline_events";
 const STORAGE_INCIDENTS_CACHE_KEY = "aegis_incidents_cache";
@@ -149,6 +149,7 @@ class IncidentSyncService {
     description?: string;
     metadata?: Record<string, unknown>;
     clientEventId?: string;
+    occurredAt?: number;
   }): Promise<void> {
     const clientEventId = payload.clientEventId || `evt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const eventBody = {
@@ -159,7 +160,7 @@ class IncidentSyncService {
       title: payload.title,
       description: payload.description,
       metadata: payload.metadata,
-      clientTimestamp: new Date().toISOString(),
+      clientTimestamp: new Date(payload.occurredAt ?? Date.now()).toISOString(),
     };
 
     try {
@@ -176,8 +177,35 @@ class IncidentSyncService {
         title: payload.title,
         description: payload.description,
         metadata: payload.metadata,
-        clientTimestamp: Date.now(),
+        clientTimestamp: payload.occurredAt ?? Date.now(),
       });
+    }
+  }
+
+  /**
+   * Canonical event emitter: {type, occurredAt, incidentId, data}. Never throws and is
+   * safe to call from any module (SOS pipeline, recorders, live sharing, uploads).
+   */
+  async emitEvent(evt: {
+    type: IncidentEventType;
+    incidentId: string;
+    data?: Record<string, unknown>;
+    occurredAt?: number;
+    source?: EventSource | string;
+    severity?: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  }): Promise<void> {
+    try {
+      await this.logTimelineEvent({
+        incidentId: evt.incidentId,
+        eventType: evt.type,
+        source: evt.source,
+        severity: evt.severity,
+        title: EVENT_DISPLAY_CONFIG[evt.type]?.title ?? evt.type,
+        metadata: evt.data,
+        occurredAt: evt.occurredAt ?? Date.now(),
+      });
+    } catch (err) {
+      console.warn(`[IncidentSyncService] emitEvent(${evt.type}) failed:`, err);
     }
   }
 
@@ -243,6 +271,10 @@ class IncidentSyncService {
 export const incidentSyncService = new IncidentSyncService();
 
 /** Backward compatible helpers */
+export async function emitIncidentEvent(evt: Parameters<IncidentSyncService["emitEvent"]>[0]): Promise<void> {
+  return incidentSyncService.emitEvent(evt);
+}
+
 export async function syncIncidentEvent(payload: any): Promise<void> {
   if (payload.clientIncidentId) {
     await incidentSyncService.logTimelineEvent({
@@ -252,6 +284,7 @@ export async function syncIncidentEvent(payload: any): Promise<void> {
       title: payload.step || "Safety event",
       description: payload.stepData ? JSON.stringify(payload.stepData) : undefined,
       metadata: payload.stepData,
+      occurredAt: typeof payload.occurredAt === "number" ? payload.occurredAt : undefined,
     });
   }
 }

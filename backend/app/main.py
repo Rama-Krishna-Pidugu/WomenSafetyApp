@@ -1,3 +1,5 @@
+import os
+
 import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -44,12 +46,31 @@ app = FastAPI(
 
 app.add_middleware(RequestLoggingMiddleware)
 
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:8081",
+    "http://localhost:19006",
+    "http://localhost:3000",
+    "http://127.0.0.1:8081",
+]
+
+
+def get_cors_origins() -> list:
+    """CORS_ORIGINS env var: comma-separated explicit origins. Defaults to localhost dev origins."""
+    raw = os.environ.get("CORS_ORIGINS", "")
+    origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    return origins or list(DEFAULT_CORS_ORIGINS)
+
+
+_cors_origins = get_cors_origins()
+# A wildcard origin must never be combined with credentials.
+_cors_allow_credentials = "*" not in _cors_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_allow_credentials,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)

@@ -1,72 +1,85 @@
-import {
-  startSosAudioRecording,
-  stopSosAudioRecording,
-  isAudioRecordingActive,
-  syncAudioEvidenceToCloud,
-} from "./audioRecordingService";
-
-jest.mock("expo-crypto", () => ({
-  digestStringAsync: jest.fn().mockResolvedValue("mocked-sha256-hash-0123456789abcdef"),
-  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+const mockRecorder: any = {
+  uri: "file:///rec/seg0.m4a",
+  prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
+  record: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+  getStatus: jest.fn().mockReturnValue({ durationMillis: 5000 }),
+};
+jest.mock("expo-audio", () => ({
+  AudioModule: { AudioRecorder: jest.fn().mockImplementation(() => mockRecorder) },
+  RecordingPresets: { HIGH_QUALITY: {} },
+  requestRecordingPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
+  setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("./incidentSyncService", () => ({ emitIncidentEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("./evidenceUploadService", () => ({
+  hashFile: jest.fn().mockResolvedValue({ sizeBytes: 2048, sha256: "a".repeat(64) }),
+  enqueueEvidenceUpload: jest.fn().mockResolvedValue({}),
 }));
 
-jest.mock("expo-file-system/legacy", () => ({
-  documentDirectory: "file:///mock/documents/",
-  getInfoAsync: jest.fn().mockResolvedValue({ exists: true, size: 24500 }),
-  readAsStringAsync: jest.fn().mockResolvedValue("bW9ja2VkLWJhc2U2NC1hdWRpby1ieXRlcw=="),
-  EncodingType: { Base64: "base64" },
-}));
+import * as Audio from "expo-audio";
+import { emitIncidentEvent } from "./incidentSyncService";
+import { enqueueEvidenceUpload, hashFile } from "./evidenceUploadService";
+import { startSosAudioRecording, stopSosAudioRecording, isAudioRecordingActive } from "./audioRecordingService";
 
-jest.mock("../data/evidence", () => ({
-  uploadEvidenceFile: jest.fn().mockResolvedValue({
-    id: "evi-mock-123",
-    incident_id: "sos-test-1",
-    type: "audio",
-    file_name: "sos-audio-test.m4a",
-  }),
-}));
+const emit = emitIncidentEvent as jest.Mock;
 
-describe("audioRecordingService (Module 6)", () => {
+describe("audioRecordingService", () => {
   beforeEach(async () => {
-    if (isAudioRecordingActive()) {
-      await stopSosAudioRecording();
-    }
+    if (isAudioRecordingActive()) await stopSosAudioRecording();
+    jest.clearAllMocks();
+    (Audio.requestRecordingPermissionsAsync as jest.Mock).mockResolvedValue({ granted: true });
+    mockRecorder.stop.mockResolvedValue(undefined);
+    mockRecorder.getStatus.mockReturnValue({ durationMillis: 5000 });
+    mockRecorder.uri = "file:///rec/seg0.m4a";
   });
 
-  it("starts audio recording for an active SOS incident", async () => {
-    expect(isAudioRecordingActive()).toBe(false);
-
-    const uri = await startSosAudioRecording("sos-inc-1");
-    expect(uri).toContain("sos-audio-sos-inc-1");
+  it("starts a real recorder and logs AUDIO_RECORDING_STARTED", async () => {
+    const uri = await startSosAudioRecording("sos-1");
+    expect(uri).not.toBeNull();
+    expect(mockRecorder.prepareToRecordAsync).toHaveBeenCalled();
+    expect(mockRecorder.record).toHaveBeenCalled();
     expect(isAudioRecordingActive()).toBe(true);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "AUDIO_RECORDING_STARTED", incidentId: "sos-1" }));
   });
 
-  it("returns existing URI if already recording", async () => {
-    const uri1 = await startSosAudioRecording("sos-inc-2");
-    const uri2 = await startSosAudioRecording("sos-inc-2");
-    expect(uri1).toBe(uri2);
+  it("does not start a second recorder while active", async () => {
+    await startSosAudioRecording("sos-2");
+    await startSosAudioRecording("sos-2");
+    expect(mockRecorder.record).toHaveBeenCalledTimes(1);
   });
 
-  it("stops audio recording and generates duration & tamper-proof seal", async () => {
-    await startSosAudioRecording("sos-inc-3");
-    expect(isAudioRecordingActive()).toBe(true);
-
-    const result = await stopSosAudioRecording();
-    expect(result).not.toBeNull();
-    expect(result?.incidentId).toBe("sos-inc-3");
-    expect(result?.tamperSeal).toContain("seal:mocked-s…cdef");
-    expect(result?.durationSeconds).toBeGreaterThanOrEqual(1);
+  it("stop hashes the real file, queues upload and logs AUDIO_RECORDING_STOPPED", async () => {
+    await startSosAudioRecording("sos-3");
+    const r = await stopSosAudioRecording();
+    expect(hashFile).toHaveBeenCalledWith("file:///rec/seg0.m4a");
+    expect(r?.checksumSha256).toBe("a".repeat(64));
+    expect(r?.durationSeconds).toBe(5);
+    expect(r?.tamperSeal).toContain("seal:");
+    expect(enqueueEvidenceUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ incidentId: "sos-3", kind: "audio", contentType: "audio/mp4", sha256: "a".repeat(64) })
+    );
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "AUDIO_RECORDING_STOPPED" }));
     expect(isAudioRecordingActive()).toBe(false);
   });
 
-  it("syncs recorded audio evidence to cloud", async () => {
-    await startSosAudioRecording("sos-inc-4");
-    const result = await stopSosAudioRecording();
+  it("reports failure (no fake session) when mic permission is denied", async () => {
+    (Audio.requestRecordingPermissionsAsync as jest.Mock).mockResolvedValue({ granted: false });
+    expect(await startSosAudioRecording("sos-4")).toBeNull();
+    expect(isAudioRecordingActive()).toBe(false);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "EVIDENCE_UPLOAD_FAILED", incidentId: "sos-4" }));
+  });
 
-    expect(result).not.toBeNull();
-    if (result) {
-      const evidence = await syncAudioEvidenceToCloud(result);
-      expect(evidence?.id).toBe("evi-mock-123");
-    }
+  it("reports failure when the recorder yields no file", async () => {
+    await startSosAudioRecording("sos-5");
+    mockRecorder.uri = null;
+    const r = await stopSosAudioRecording();
+    expect(r).toBeNull();
+    expect(enqueueEvidenceUpload).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "EVIDENCE_UPLOAD_FAILED" }));
+  });
+
+  it("returns null from stop when nothing is recording", async () => {
+    expect(await stopSosAudioRecording()).toBeNull();
   });
 });

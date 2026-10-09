@@ -63,8 +63,41 @@ describe("liveLocationSharing — pushLocationUpdate", () => {
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "https://women-safety-3d446-default-rtdb.firebaseio.com/tracking_sessions/trk_123.json",
+      expect.stringContaining("https://women-safety-3d446-default-rtdb.firebaseio.com/tracking_sessions/trk_123.json"),
       expect.objectContaining({ method: "PUT" })
     );
+  });
+});
+
+describe("liveLocationSharing - RTDB auth", () => {
+  it("appends ?auth and ownerUid when a Firebase token exists", async () => {
+    jest.resetModules();
+    jest.doMock("./firebaseConfig", () => ({ auth: { currentUser: { uid: "uid-1" } } }));
+    jest.doMock("../infrastructure/auth/firebaseAuthService", () => ({
+      firebaseAuthService: { getIdToken: jest.fn().mockResolvedValue("fb-token") },
+    }));
+    jest.doMock("./incidentSyncService", () => ({ emitIncidentEvent: jest.fn() }));
+    globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const mod = require("./liveLocationSharing");
+    await mod.pushLocationUpdate("sos-1234567890abcdef", "P", { lat: 1, lng: 2 }, true);
+    const [url, init] = (globalThis.fetch as jest.Mock).mock.calls[0];
+    expect(url).toBe(
+      "https://women-safety-3d446-default-rtdb.firebaseio.com/tracking_sessions/sos-1234567890abcdef.json?auth=fb-token"
+    );
+    expect(JSON.parse(init.body).ownerUid).toBe("uid-1");
+  });
+
+  it("reports LIVE_SHARING_FAILED for aegis_session tokens", async () => {
+    jest.resetModules();
+    const emit = jest.fn();
+    jest.doMock("./firebaseConfig", () => ({ auth: { currentUser: null } }));
+    jest.doMock("../infrastructure/auth/firebaseAuthService", () => ({
+      firebaseAuthService: { getIdToken: jest.fn().mockResolvedValue("aegis_session.abc") },
+    }));
+    jest.doMock("./incidentSyncService", () => ({ emitIncidentEvent: emit }));
+    globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    const mod = require("./liveLocationSharing");
+    await mod.pushLocationUpdate("sos-x", "P", { lat: 1, lng: 2 }, true);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "LIVE_SHARING_FAILED" }));
   });
 });

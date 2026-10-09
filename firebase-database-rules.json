@@ -1,9 +1,17 @@
 {
   "rules": {
+    ".read": false,
+    ".write": false,
     "tracking_sessions": {
+      ".read": false,
+      ".write": false,
       "$sessionId": {
-        ".read": true,
-        ".write": "auth != null || !data.exists() || data.child('active').val() == true"
+        ".read": "$sessionId.length >= 16",
+        ".write": "auth != null && $sessionId.length >= 16 && (!data.exists() ? newData.child('ownerUid').val() === auth.uid : data.child('ownerUid').val() === auth.uid)",
+        ".validate": "newData.hasChildren(['ownerUid'])",
+        "ownerUid": {
+          ".validate": "newData.isString() && (newData.val() === auth.uid || data.val() === newData.val())"
+        }
       }
     }
   }

@@ -3,25 +3,21 @@
  *
  * Module 6 — Audio Recording Module
  *
- * Automatically records audio when SOS is activated, performs tamper-proof
- * checksum generation (SHA-256), persists file metadata, and provides
- * background synchronization to cloud evidence storage.
+ * Records real microphone audio with expo-audio while an SOS is active. Audio is split into
+ * rotating segments (default 60s) so evidence is hashed (SHA-256 of the actual file bytes) and
+ * uploaded progressively to S3 via evidenceUploadService instead of only at the end.
+ *
+ * There is NO fake fallback: if the microphone is unavailable or a segment cannot be read,
+ * the failure is reported (EVIDENCE_UPLOAD_FAILED timeline event) and nothing is pretended.
+ * Failures never throw into the SOS pipeline.
  */
 
-import * as Crypto from "expo-crypto";
-import * as FileSystem from "expo-file-system/legacy";
-import { uploadEvidenceFile } from "../data/evidence";
-import type { Evidence } from "../data/models";
+import { Platform } from "react-native";
+import { AudioModule, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync } from "expo-audio";
+import { emitIncidentEvent } from "./incidentSyncService";
+import { enqueueEvidenceUpload, hashFile } from "./evidenceUploadService";
 
-let createAudioRecorder: any = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const expoAudio = require("expo-audio");
-  createAudioRecorder = expoAudio.createAudioRecorder || expoAudio.AudioRecorder;
-} catch (e) {
-  // Fallback for tests or environments without native expo-audio
-  createAudioRecorder = null;
-}
+export const AUDIO_SEGMENT_SECONDS = 60;
 
 export interface AudioRecordingResult {
   uri: string;
@@ -32,173 +28,213 @@ export interface AudioRecordingResult {
   tamperSeal: string;
   capturedAt: string;
   incidentId?: string;
+  segmentIndex: number;
+  /** Every segment finalised during this session (last one is this result). */
+  segments: AudioRecordingResult[];
 }
 
 interface ActiveSession {
   incidentId: string;
-  startTimeMs: number;
-  recorderInstance?: any;
-  targetUri?: string;
+  sessionStartMs: number;
+  segmentStartMs: number;
+  segmentIndex: number;
+  recorder: any;
+  rotateTimer: ReturnType<typeof setTimeout> | null;
+  segments: AudioRecordingResult[];
+  currentUri: string | null;
+  busy: Promise<void>;
 }
 
 let currentSession: ActiveSession | null = null;
+let starting = false;
 
-/**
- * Starts automatic audio recording for an active SOS incident.
- * Returns the recording target URI if started successfully.
- */
-export async function startSosAudioRecording(incidentId: string): Promise<string | null> {
-  // Prevent duplicate concurrent recordings
-  if (currentSession) {
-    console.log(`[AudioRecordingService] Session already active for incident ${currentSession.incidentId}`);
-    return currentSession.targetUri || null;
+function reportFailure(incidentId: string, reason: string, extra: Record<string, unknown> = {}): void {
+  console.warn(`[AudioRecordingService] ${reason}`);
+  void emitIncidentEvent({
+    type: "EVIDENCE_UPLOAD_FAILED",
+    incidentId,
+    source: "EVIDENCE",
+    severity: "MEDIUM",
+    data: { kind: "audio", reason, ...extra },
+  });
+}
+
+async function beginSegment(session: ActiveSession): Promise<void> {
+  const recorder = new AudioModule.AudioRecorder(RecordingPresets.HIGH_QUALITY);
+  await recorder.prepareToRecordAsync();
+  recorder.record();
+  session.recorder = recorder;
+  session.segmentStartMs = Date.now();
+  session.currentUri = recorder.uri ?? null;
+  session.rotateTimer = setTimeout(() => void rotate(session), AUDIO_SEGMENT_SECONDS * 1000);
+}
+
+/** Stops the current recorder and returns the finished, hashed + queued segment (or null on failure). */
+async function finishSegment(session: ActiveSession): Promise<AudioRecordingResult | null> {
+  if (session.rotateTimer) {
+    clearTimeout(session.rotateTimer);
+    session.rotateTimer = null;
+  }
+  const recorder = session.recorder;
+  session.recorder = null;
+  const index = session.segmentIndex;
+  const startMs = session.segmentStartMs;
+  if (!recorder) return null;
+
+  let uri: string | null = null;
+  let durationSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+  try {
+    try {
+      const status = recorder.getStatus?.();
+      if (status && typeof status.durationMillis === "number" && status.durationMillis > 0) {
+        durationSeconds = Math.max(1, Math.round(status.durationMillis / 1000));
+      }
+    } catch {
+      /* wall-clock duration is fine */
+    }
+    await recorder.stop();
+    uri = recorder.uri ?? null;
+  } catch (err) {
+    reportFailure(session.incidentId, `Could not stop audio recorder: ${String(err)}`, { segment: index });
+    return null;
+  }
+  if (!uri) {
+    reportFailure(session.incidentId, "Audio recorder produced no file", { segment: index });
+    return null;
   }
 
-  const timestamp = Date.now();
-  const fileName = `sos-audio-${incidentId}-${timestamp}.m4a`;
-  const docDir = FileSystem.documentDirectory || "file:///data/user/0/aegis/";
-  const targetUri = `${docDir}${fileName}`;
-
   try {
-    let recorderInstance = null;
-
-    if (createAudioRecorder) {
-      recorderInstance = createAudioRecorder({
-        preset: "HIGH_QUALITY",
-        sampleRate: 44100,
-        numberOfChannels: 1,
-        bitrate: 128000,
-      });
-
-      if (recorderInstance && typeof recorderInstance.prepareAndRecordAsync === "function") {
-        await recorderInstance.prepareAndRecordAsync();
-      } else if (recorderInstance && typeof recorderInstance.recordAsync === "function") {
-        await recorderInstance.recordAsync();
-      }
-    }
-
-    currentSession = {
-      incidentId,
-      startTimeMs: timestamp,
-      recorderInstance,
-      targetUri,
+    const { sizeBytes, sha256 } = await hashFile(uri);
+    const fileName = uri.split("/").pop() || `sos-audio-${session.incidentId}-seg${index}.m4a`;
+    const result: AudioRecordingResult = {
+      uri,
+      fileName,
+      sizeBytes,
+      durationSeconds,
+      checksumSha256: sha256,
+      tamperSeal: `seal:${sha256.slice(0, 8)}…${sha256.slice(-4)}`,
+      capturedAt: new Date(startMs).toISOString(),
+      incidentId: session.incidentId,
+      segmentIndex: index,
+      segments: [],
     };
+    session.segments.push(result);
+    result.segments = session.segments;
 
-    console.log(`[AudioRecordingService] Audio recording started for incident: ${incidentId} -> ${targetUri}`);
-    return targetUri;
-  } catch (error) {
-    console.warn(`[AudioRecordingService] Failed to start audio recording for incident ${incidentId}:`, error);
-    // Best-effort tracking even if native mic is busy or in test environment
-    currentSession = {
-      incidentId,
-      startTimeMs: timestamp,
-      targetUri,
-    };
-    return targetUri;
+    await enqueueEvidenceUpload({
+      incidentId: session.incidentId,
+      kind: "audio",
+      uri,
+      fileName,
+      contentType: "audio/mp4",
+      sizeBytes,
+      sha256,
+      durationSec: durationSeconds,
+    });
+    return result;
+  } catch (err) {
+    reportFailure(session.incidentId, `Could not read recorded audio: ${String(err)}`, { segment: index, uri });
+    return null;
   }
 }
 
+async function rotate(session: ActiveSession): Promise<void> {
+  if (currentSession !== session) return;
+  session.busy = session.busy.then(async () => {
+    if (currentSession !== session) return;
+    await finishSegment(session);
+    session.segmentIndex += 1;
+    try {
+      await beginSegment(session);
+    } catch (err) {
+      reportFailure(session.incidentId, `Could not start next audio segment: ${String(err)}`, {
+        segment: session.segmentIndex,
+      });
+    }
+  });
+  await session.busy;
+}
+
 /**
- * Checks if SOS audio recording is currently in progress.
+ * Starts SOS audio recording. Resolves with the first segment's target URI (may be an empty
+ * string if the platform only exposes it after stopping), or null if recording could not start.
  */
+export async function startSosAudioRecording(incidentId: string): Promise<string | null> {
+  if (currentSession) return currentSession.currentUri ?? "";
+  if (starting) return null;
+  starting = true;
+  try {
+    const perm = await requestRecordingPermissionsAsync();
+    if (!perm?.granted) {
+      reportFailure(incidentId, "Microphone permission denied");
+      return null;
+    }
+    try {
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
+        ...(Platform.OS === "ios" ? { allowsBackgroundRecording: true } : {}),
+      });
+    } catch (err) {
+      console.warn("[AudioRecordingService] setAudioModeAsync failed (continuing):", err);
+    }
+
+    const session: ActiveSession = {
+      incidentId,
+      sessionStartMs: Date.now(),
+      segmentStartMs: Date.now(),
+      segmentIndex: 0,
+      recorder: null,
+      rotateTimer: null,
+      segments: [],
+      currentUri: null,
+      busy: Promise.resolve(),
+    };
+    await beginSegment(session);
+    currentSession = session;
+
+    void emitIncidentEvent({
+      type: "AUDIO_RECORDING_STARTED",
+      incidentId,
+      source: "EVIDENCE",
+      data: { startedAt: session.sessionStartMs, segmentSeconds: AUDIO_SEGMENT_SECONDS },
+    });
+    return session.currentUri ?? "";
+  } catch (err) {
+    reportFailure(incidentId, `Failed to start audio recording: ${String(err)}`);
+    return null;
+  } finally {
+    starting = false;
+  }
+}
+
 export function isAudioRecordingActive(): boolean {
   return currentSession !== null;
 }
 
 /**
- * Stops the active audio recording, computes duration and SHA-256 tamper seal.
+ * Stops recording, finalises the last segment (hash + upload queue) and returns it
+ * (with `.segments` listing all segments), or null if nothing was recorded.
  */
 export async function stopSosAudioRecording(): Promise<AudioRecordingResult | null> {
-  if (!currentSession) {
-    return null;
-  }
-
   const session = currentSession;
+  if (!session) return null;
   currentSession = null;
 
-  const endTimeMs = Date.now();
-  const durationSeconds = Math.max(1, Math.round((endTimeMs - session.startTimeMs) / 1000));
-  const capturedAt = new Date(session.startTimeMs).toISOString();
-  const uri = session.targetUri || `file:///data/sos-audio-${session.incidentId}.m4a`;
-  const fileName = uri.split("/").pop() || `sos-audio-${session.incidentId}.m4a`;
+  await session.busy.catch(() => undefined);
+  const last = await finishSegment(session);
 
-  try {
-    if (session.recorderInstance) {
-      if (typeof session.recorderInstance.stopAndUnloadAsync === "function") {
-        await session.recorderInstance.stopAndUnloadAsync();
-      } else if (typeof session.recorderInstance.stopAsync === "function") {
-        await session.recorderInstance.stopAsync();
-      }
-    }
-  } catch (e) {
-    console.warn("[AudioRecordingService] Error stopping native audio recorder:", e);
-  }
-
-  let sizeBytes = 1024 * durationSeconds; // Default estimate
-  let base64 = "";
-
-  try {
-    const info = await FileSystem.getInfoAsync(uri).catch(() => null);
-    if (info && (info as any).exists && (info as any).size) {
-      sizeBytes = (info as any).size;
-      base64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      }).catch(() => "");
-    }
-  } catch {
-    // Non-fatal if file reading fails
-  }
-
-  let checksum = "sha256-mock-checksum";
-  try {
-    checksum = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      base64 || `${session.incidentId}-${session.startTimeMs}-${endTimeMs}`
-    );
-  } catch {
-    checksum = `seal-${Date.now()}`;
-  }
-
-  const tamperSeal = `seal:${checksum.slice(0, 8)}…${checksum.slice(-4)}`;
-
-  const result: AudioRecordingResult = {
-    uri,
-    fileName,
-    sizeBytes,
-    durationSeconds,
-    checksumSha256: checksum,
-    tamperSeal,
-    capturedAt,
+  const totalSeconds = session.segments.reduce((n, s) => n + s.durationSeconds, 0);
+  void emitIncidentEvent({
+    type: "AUDIO_RECORDING_STOPPED",
     incidentId: session.incidentId,
-  };
-
-  console.log(
-    `[AudioRecordingService] Audio recording stopped. Duration: ${durationSeconds}s, Tamper Seal: ${tamperSeal}`
-  );
-  return result;
-}
-
-/**
- * Synchronizes the recorded audio evidence to cloud storage.
- */
-export async function syncAudioEvidenceToCloud(
-  result: AudioRecordingResult,
-  incidentId?: string
-): Promise<Evidence | null> {
-  try {
-    const targetIncidentId = incidentId || result.incidentId;
-    const evidence = await uploadEvidenceFile({
-      uri: result.uri,
-      name: result.fileName,
-      mimeType: "audio/mp4",
-      type: "audio",
-      incidentId: targetIncidentId,
-      durationSeconds: result.durationSeconds,
-    });
-    console.log(`[AudioRecordingService] Audio evidence synced to cloud: ${evidence.id}`);
-    return evidence;
-  } catch (err) {
-    console.warn("[AudioRecordingService] Cloud evidence sync failed (saved locally):", err);
-    return null;
-  }
+    source: "EVIDENCE",
+    data: {
+      segments: session.segments.length,
+      durationSeconds: totalSeconds,
+      sha256: session.segments.map((s) => s.checksumSha256),
+    },
+  });
+  return last ?? session.segments[session.segments.length - 1] ?? null;
 }

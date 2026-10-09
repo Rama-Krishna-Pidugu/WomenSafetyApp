@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, Query, status, HTTPException
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
+import re
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
@@ -18,10 +19,11 @@ from app.repositories.user_repository import UserRepository
 from app.core.security import get_current_firebase_uid
 from app.db.session import get_db
 from app.core.logging import logger
+from app.api.v1.incidents.errors import to_http_error
+from app.repositories.incident_repository import IncidentRepository
+from app.schemas.incident import IncidentCreate, IncidentStatusUpdate, TimelineEventCreate
 
 router = APIRouter(prefix="/emergency", tags=["Emergency Service & SOS"])
-
-_incident_events: List[Dict[str, Any]] = []
 
 def _resolve_caller_user_id(current_uid: str) -> str:
     caller = UserRepository().get_by_firebase_uid(current_uid)
@@ -110,13 +112,50 @@ async def delete_emergency_contact(contact_id: str, current_uid: str = Depends(g
         raise HTTPException(status_code=500, detail=f"Failed to delete emergency contact: {str(err)}")
 
 @router.post("/sos/trigger", response_model=SOSIncidentResponse, status_code=status.HTTP_201_CREATED)
-async def trigger_sos_incident(
+def trigger_sos_incident(
     payload: SOSIncidentCreate,
     db: Session = Depends(get_db),
     current_uid: str = Depends(get_current_firebase_uid),
 ):
     if _resolve_caller_user_id(current_uid) != payload.user_id:
         raise HTTPException(status_code=403, detail="Cannot trigger an SOS for another user")
+
+    # 1) Persist a real incident (owned by the Firebase UID from the token). A storage failure must
+    #    not stop the alerts below from going out, so the error is raised after dispatch.
+    incident = None
+    persist_error: Optional[Exception] = None
+    try:
+        repo = IncidentRepository()
+        incident = repo.create_incident(
+            current_uid,
+            IncidentCreate(
+                clientIncidentId=str(uuid.uuid4()),
+                triggerSource=payload.trigger_type,
+                latitude=payload.latitude,
+                longitude=payload.longitude,
+                notes=payload.notes,
+            ),
+        )
+        for event_type, title in (("SOS_TRIGGERED", "SOS triggered"), ("SOS_ACTIVATED", "SOS activated")):
+            repo.add_timeline_event(
+                incident["id"],
+                current_uid,
+                TimelineEventCreate(
+                    clientEventId=f"{incident['id']}:{event_type}",
+                    eventType=event_type,
+                    source="SOS",
+                    severity="CRITICAL",
+                    title=title,
+                    metadata={
+                        "triggerType": payload.trigger_type,
+                        "latitude": payload.latitude,
+                        "longitude": payload.longitude,
+                    },
+                ),
+                ensure_incident=False,
+            )
+    except Exception as err:
+        persist_error = err
 
     notification_service = NotificationService(db)
     # Notifies the user's own other devices (existing behavior).
@@ -125,8 +164,7 @@ async def trigger_sos_incident(
         title="SOS TRIGGERED",
         body=f"Emergency SOS triggered at Lat: {payload.latitude}, Lng: {payload.longitude}"
     )
-    # Notifies the user's Safety Circle (trusted contacts) - this is the new path; previously
-    # nothing in this endpoint reached the Safety Circle at all.
+    # Notifies the user's Safety Circle (trusted contacts).
     try:
         notification_service.dispatch_safety_event(
             user_id=payload.user_id,
@@ -140,68 +178,106 @@ async def trigger_sos_incident(
         # A failed Safety Circle fan-out (e.g. Supabase unconfigured) must never fail the SOS itself.
         logger.error(f"Safety Circle dispatch failed for SOS of user {payload.user_id}: {err}")
 
+    if persist_error is not None or incident is None:
+        raise to_http_error(persist_error or RuntimeError("incident not created"), "record SOS incident")
+
     return SOSIncidentResponse(
-        id="sos-456",
+        id=incident["id"],
         user_id=payload.user_id,
-        status="ACTIVE",
-        trigger_type=payload.trigger_type,
-        danger_score=90,
+        status=incident["status"],
+        trigger_type=incident["triggerSource"],
+        danger_score=incident["dangerScore"],
         latitude=payload.latitude,
-        longitude=payload.longitude
+        longitude=payload.longitude,
+        started_at=str(incident["startedAt"]) if incident.get("startedAt") else None,
     )
 
 
+def _sync_status(raw: str) -> str:
+    value = (raw or "").strip().upper()
+    return {"RESOLVED": "RESOLVED", "CLOSED": "CLOSED", "CANCELLED": "CANCELLED",
+            "CANCELED": "CANCELLED", "ESCALATED": "ESCALATED"}.get(value, "ACTIVE")
+
+
 @router.post("/incidents/sync", status_code=status.HTTP_200_OK)
-async def sync_incident_event(
+def sync_incident_event(
     payload: IncidentSyncPayload,
     current_uid: str = Depends(get_current_firebase_uid),
 ):
     if payload.firebaseUid != current_uid:
         raise HTTPException(status_code=403, detail="Cannot sync incidents for another user")
-    event_id = str(uuid.uuid4())
-    occurred_at_iso = datetime.fromtimestamp(payload.occurredAt / 1000, tz=timezone.utc).isoformat()
-    started_at_iso = datetime.fromtimestamp(payload.startedAt / 1000, tz=timezone.utc).isoformat()
 
+    event_type = re.sub(r"[^A-Z0-9]+", "_", (payload.step or "").upper()).strip("_")
+    if not re.match(r"^[A-Z][A-Z0-9_]{1,63}$", event_type):
+        raise HTTPException(status_code=422, detail="Invalid step")
+    occurred_at = datetime.fromtimestamp(payload.occurredAt / 1000, tz=timezone.utc)
+    new_status = _sync_status(payload.status)
     logger.info(
-        f"[incidents/sync] step={payload.step} clientIncidentId={payload.clientIncidentId} "
-        f"uid={payload.firebaseUid} status={payload.status}"
+        f"[incidents/sync] step={event_type} clientIncidentId={payload.clientIncidentId} status={new_status}"
     )
 
-    event: Dict[str, Any] = {
-        "id": event_id,
-        "clientIncidentId": payload.clientIncidentId,
-        "firebaseUid": payload.firebaseUid,
-        "source": payload.source,
-        "status": payload.status,
-        "startedAt": started_at_iso,
-        "step": payload.step,
-        "stepData": payload.stepData,
-        "location": payload.location.model_dump() if payload.location else None,
-        "occurredAt": occurred_at_iso,
-    }
-    _incident_events.append(event)
+    repo = IncidentRepository()
+    try:
+        incident = repo.get_incident_by_id(payload.clientIncidentId, current_uid)
+        if incident is None:
+            incident = repo.create_incident(
+                current_uid,
+                IncidentCreate(
+                    clientIncidentId=payload.clientIncidentId,
+                    triggerSource=payload.source,
+                    latitude=payload.location.lat if payload.location else None,
+                    longitude=payload.location.lon if payload.location else None,
+                ),
+            )
+        repo.add_timeline_event(
+            payload.clientIncidentId,
+            current_uid,
+            TimelineEventCreate(
+                clientEventId=f"sync:{payload.clientIncidentId}:{event_type}:{payload.occurredAt}",
+                eventType=event_type,
+                source="SOS",
+                severity="INFO",
+                title=event_type,
+                metadata={
+                    **(payload.stepData or {}),
+                    **({"location": payload.location.model_dump()} if payload.location else {}),
+                },
+                clientTimestamp=occurred_at,
+            ),
+            ensure_incident=False,
+        )
+        if new_status != "ACTIVE" and incident.get("status") != new_status:
+            repo.update_incident_status(
+                payload.clientIncidentId, current_uid, IncidentStatusUpdate(status=new_status)
+            )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Access denied to this incident")
+    except Exception as err:
+        raise to_http_error(err, "sync incident event")
 
-    return {"success": True, "data": {"incidentId": event_id, "step": payload.step}}
+    return {"success": True, "data": {"incidentId": payload.clientIncidentId, "step": payload.step}}
 
 
 @router.get("/incidents/history", status_code=status.HTTP_200_OK)
-async def get_incident_history(
+def get_incident_history(
     firebaseUid: str = Query(..., description="Firebase UID of the requesting user"),
     current_uid: str = Depends(get_current_firebase_uid),
 ):
     if firebaseUid != current_uid:
         raise HTTPException(status_code=403, detail="Cannot read incident history of another user")
-    events = [e for e in _incident_events if e.get("firebaseUid") == firebaseUid]
-    seen: Dict[str, Any] = {}
-    for ev in events:
-        cid = ev["clientIncidentId"]
-        seen[cid] = {
-            "id": ev["id"],
-            "clientIncidentId": cid,
-            "source": ev.get("source"),
-            "status": ev.get("status"),
-            "startedAt": ev.get("startedAt"),
-            "firebaseUid": ev.get("firebaseUid"),
+    try:
+        incidents = IncidentRepository().get_user_incidents(current_uid)
+    except Exception as err:
+        raise to_http_error(err, "fetch incident history")
+    data = [
+        {
+            "id": i["id"],
+            "clientIncidentId": i["clientIncidentId"],
+            "source": i.get("triggerSource"),
+            "status": i.get("status"),
+            "startedAt": i["startedAt"].isoformat() if hasattr(i.get("startedAt"), "isoformat") else i.get("startedAt"),
+            "firebaseUid": i["userId"],
         }
-
-    return {"success": True, "data": list(seen.values())}
+        for i in incidents
+    ]
+    return {"success": True, "data": data}

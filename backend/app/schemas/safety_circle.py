@@ -1,5 +1,5 @@
 from typing import Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.schemas.emergency import (
     EmergencyContactCreate,
@@ -38,9 +38,37 @@ class NotificationPreferenceResponse(BaseModel):
     updated_at: Optional[str] = None
 
 
+# Allow-list of Safety Circle event types: the frontend SafetyEventType union
+# (frontend/src/types/safetyCircle.ts) plus the extra types used by the backend
+# (emergency router) and the notification-preference UI.
+ALLOWED_SAFETY_EVENT_TYPES = frozenset({
+    "SAFETY_MODE_STARTED", "SAFETY_MODE_STOPPED",
+    "JOURNEY_STARTED", "JOURNEY_COMPLETED",
+    "LIVE_LOCATION_STARTED", "LIVE_LOCATION_STOPPED",
+    "LIVE_SHARING_STARTED", "LIVE_SHARING_STOPPED",
+    "ROUTE_DEVIATION", "HIGH_RISK_DETECTED", "THREAT_DETECTED",
+    "SOS_ACTIVATED", "SOS_CANCELLED", "SOS_ESCALATED",
+    "INCIDENT_CREATED", "INCIDENT_RESOLVED",
+    "EVIDENCE_CAPTURED", "EVIDENCE_UPLOADED",
+    "ARRIVED_SAFE", "CHECK_IN", "GEOFENCE_BREACH",
+})
+
+
+def validate_safety_event_type(value: str) -> str:
+    if value not in ALLOWED_SAFETY_EVENT_TYPES:
+        raise ValueError(f"Unknown event_type '{value[:40]}'")
+    return value
+
+
 class SafetyEventCreate(BaseModel):
     client_event_id: Optional[str] = None
     event_type: str
+
+    @field_validator("event_type")
+    @classmethod
+    def _check_event_type(cls, v: str) -> str:
+        return validate_safety_event_type(v)
+
     incident_id: Optional[str] = None
     severity: Optional[str] = "INFO"
     metadata: Optional[Dict[str, Any]] = None

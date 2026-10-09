@@ -1,5 +1,26 @@
 jest.mock("./incidentSyncService", () => ({
   syncIncidentEvent: jest.fn().mockResolvedValue(undefined),
+  emitIncidentEvent: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("./audioRecordingService", () => ({
+  startSosAudioRecording: jest.fn().mockResolvedValue(""),
+  stopSosAudioRecording: jest.fn().mockResolvedValue(null),
+}));
+jest.mock("./photoEvidenceService", () => ({
+  startSosPhotoCapture: jest.fn().mockResolvedValue([]),
+  startSosVideoRecording: jest.fn().mockResolvedValue(false),
+  stopSosVideoRecording: jest.fn().mockResolvedValue(null),
+}));
+jest.mock("./evidenceUploadService", () => ({
+  processUploadQueue: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("./liveLocationSharing", () => ({
+  startLiveLocationSharing: jest.fn().mockResolvedValue("https://track"),
+  stopLiveLocationSharing: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock("./profileService", () => ({
+  getCachedProfile: jest.fn().mockReturnValue({ full_name: "Priya Sharma" }),
+  getMyProfile: jest.fn().mockResolvedValue(null),
 }));
 jest.mock("./contactStorageService", () => ({
   contactStorageService: {
@@ -38,6 +59,30 @@ describe("sosOrchestratorService backend sync", () => {
     expect(mockedSync).toHaveBeenCalledWith(
       expect.objectContaining({ clientIncidentId: incidentId, firebaseUid: "uid-test-1", step: "SOS_TRIGGERED" })
     );
+  });
+
+  it("emits SOS_ACTIVATED and CONTACTS_NOTIFIED, and renames CALL_PLACED to CALL_INITIATED", async () => {
+    const incidentId = await triggerSOS("BUTTON");
+    const steps = mockedSync.mock.calls.map((c) => c[0].step);
+    expect(steps).toEqual(expect.arrayContaining(["SOS_TRIGGERED", "SOS_ACTIVATED", "SMS_SENT", "CONTACTS_NOTIFIED", "CALL_INITIATED"]));
+    expect(steps).not.toContain("CALL_PLACED");
+    expect(mockedSync).toHaveBeenCalledWith(
+      expect.objectContaining({ clientIncidentId: incidentId, step: "SOS_TRIGGERED", stepData: expect.objectContaining({ triggerSource: "BUTTON" }) })
+    );
+  });
+
+  it("starts SOS live sharing with the user's name", async () => {
+    const { startLiveLocationSharing } = jest.requireMock("./liveLocationSharing");
+    const incidentId = await triggerSOS("BUTTON");
+    expect(startLiveLocationSharing).toHaveBeenCalledWith(incidentId, "Priya Sharma", { isSos: true });
+    expect(incidentId.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("syncs SOS_CANCELLED on cancelSOS", async () => {
+    const incidentId = await triggerSOS("BUTTON");
+    mockedSync.mockClear();
+    await cancelSOS(incidentId, "resolved");
+    expect(mockedSync).toHaveBeenCalledWith(expect.objectContaining({ step: "SOS_CANCELLED" }));
   });
 
   it("syncs subsequent pipeline steps (e.g. SMS_SENT) as they happen", async () => {

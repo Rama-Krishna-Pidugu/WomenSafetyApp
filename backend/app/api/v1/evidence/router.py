@@ -1,14 +1,343 @@
-from fastapi import APIRouter
-from app.schemas.evidence import EvidenceUploadResponse
+"""S3-backed evidence API (audio / video / photo), scoped to the authenticated user.
+
+Flow: POST /evidence/presign -> client PUTs the file to S3 with the returned headers ->
+POST /evidence/{id}/complete (server verifies the object with HEAD) or /fail.
+"""
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, field_validator
+
+from app.api.v1.incidents.errors import to_http_error
+from app.core.logging import logger
+from app.core.security import get_current_firebase_uid
+from app.repositories.evidence_repository import EvidenceRepository
+from app.repositories.incident_repository import IncidentRepository
+from app.schemas.incident import IncidentCreate, TimelineEventCreate
+from app.services.evidence.s3_service import (
+    EvidenceStorage,
+    ObjectNotFound,
+    StorageNotConfigured,
+    get_evidence_storage,
+)
 
 router = APIRouter(prefix="/evidence", tags=["Evidence & Media Module"])
 
-@router.post("/upload", response_model=EvidenceUploadResponse)
-async def upload_evidence():
-    return EvidenceUploadResponse(
-        id="ev-123",
-        incident_id="sos-456",
-        file_type="AUDIO",
-        file_url="https://storage.provider/evidence/audio-123.mp3",
-        status="UPLOADED"
+MB = 1024 * 1024
+MAX_SIZE_BYTES = {"audio": 50 * MB, "photo": 15 * MB, "video": 300 * MB}
+# content type -> file extension, per kind
+ALLOWED_CONTENT_TYPES: Dict[str, Dict[str, str]] = {
+    "audio": {
+        "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/m4a": "m4a",
+        "audio/aac": "aac", "audio/wav": "wav", "audio/x-wav": "wav", "audio/webm": "webm",
+        "audio/ogg": "ogg", "audio/3gpp": "3gp", "audio/amr": "amr",
+    },
+    "video": {
+        "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/3gpp": "3gp",
+    },
+    "photo": {
+        "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+        "image/heic": "heic", "image/heif": "heif",
+    },
+}
+UPLOADED_EVENT = {"audio": "AUDIO_UPLOADED", "video": "VIDEO_UPLOADED", "photo": "PHOTO_CAPTURED"}
+
+
+class PresignRequest(BaseModel):
+    incident_id: str = Field(..., min_length=1, max_length=128)
+    kind: Literal["audio", "video", "photo"]
+    content_type: str = Field(..., min_length=3, max_length=100)
+    file_name: str = Field(..., min_length=1, max_length=255)
+    size_bytes: int = Field(..., gt=0)
+    sha256: str = Field(..., description="Hex SHA-256 of the file")
+
+    @field_validator("sha256")
+    @classmethod
+    def _hex(cls, v: str) -> str:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", v or ""):
+            raise ValueError("sha256 must be a 64 character hex string")
+        return v.lower()
+
+    @field_validator("content_type")
+    @classmethod
+    def _ct(cls, v: str) -> str:
+        return v.strip().lower().split(";")[0].strip()
+
+
+class PresignResponse(BaseModel):
+    evidence_id: str
+    upload_url: str
+    method: Literal["PUT"] = "PUT"
+    headers: Dict[str, str]
+    object_key: str
+    expires_in: int
+
+
+class CompleteRequest(BaseModel):
+    size_bytes: int = Field(..., gt=0)
+    duration_sec: Optional[float] = Field(None, ge=0)
+
+
+class FailRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class EvidenceRecord(BaseModel):
+    id: str
+    evidence_id: str
+    incident_id: str
+    kind: str
+    content_type: str
+    file_name: Optional[str] = None
+    size_bytes: int
+    sha256: str
+    duration_sec: Optional[float] = None
+    status: str
+    object_key: str
+    created_at: Optional[str] = None
+    uploaded_at: Optional[str] = None
+    download_url: Optional[str] = None
+    expires_in: Optional[int] = None
+
+
+def storage_dep() -> EvidenceStorage:
+    try:
+        return get_evidence_storage()
+    except StorageNotConfigured:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Evidence storage not configured")
+
+
+def _safe_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._ -]", "_", name.split("/")[-1].split("\\")[-1])[:255]
+
+
+def _record(row: Dict[str, Any], storage: Optional[EvidenceStorage] = None) -> EvidenceRecord:
+    download_url = None
+    if storage is not None and row.get("status") == "uploaded":
+        download_url = storage.presign_get(row["object_key"])
+    return EvidenceRecord(
+        id=str(row["id"]),
+        evidence_id=str(row["id"]),
+        incident_id=row["incident_id"],
+        kind=row["kind"],
+        content_type=row["content_type"],
+        file_name=row.get("file_name"),
+        size_bytes=int(row["size_bytes"]),
+        sha256=row["sha256"],
+        duration_sec=row.get("duration_sec"),
+        status=row["status"],
+        object_key=row["object_key"],
+        created_at=str(row["created_at"]) if row.get("created_at") else None,
+        uploaded_at=str(row["uploaded_at"]) if row.get("uploaded_at") else None,
+        download_url=download_url,
+        expires_in=storage.expires_in if download_url else None,
     )
+
+
+def _get_owned(uid: str, evidence_id: str) -> Dict[str, Any]:
+    try:
+        uuid.UUID(evidence_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    row = EvidenceRepository().get(uid, evidence_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    return row
+
+
+def _log_event(
+    uid: str, row: Dict[str, Any], event_type: str, severity: str, title: str, extra: Dict[str, Any]
+) -> None:
+    IncidentRepository().add_timeline_event(
+        row["incident_id"],
+        uid,
+        TimelineEventCreate(
+            clientEventId=f"evidence:{row['id']}:{event_type}",
+            eventType=event_type,
+            source="EVIDENCE",
+            severity=severity,
+            title=title,
+            metadata={
+                "evidence_id": str(row["id"]),
+                "kind": row["kind"],
+                "object_key": row["object_key"],
+                **extra,
+            },
+        ),
+        ensure_incident=False,
+    )
+
+
+@router.post("/upload", status_code=status.HTTP_410_GONE, include_in_schema=False)
+def legacy_upload():
+    raise HTTPException(status_code=status.HTTP_410_GONE, detail="Use POST /evidence/presign")
+
+
+@router.post("/presign", response_model=PresignResponse, status_code=status.HTTP_201_CREATED)
+def presign_upload(
+    payload: PresignRequest,
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    ext = ALLOWED_CONTENT_TYPES[payload.kind].get(payload.content_type)
+    if ext is None:
+        raise HTTPException(status_code=400, detail=f"Content type not allowed for {payload.kind}")
+    if payload.size_bytes > MAX_SIZE_BYTES[payload.kind]:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large (max {MAX_SIZE_BYTES[payload.kind] // MB} MB for {payload.kind})",
+        )
+
+    try:
+        incident = IncidentRepository().get_incident_by_id(payload.incident_id, uid)
+    except PermissionError:
+        incident = None  # do not reveal other users' incident ids
+    except Exception as err:
+        raise to_http_error(err, "prepare evidence upload")
+    if not incident:
+        # The SOS timeline events travel through an offline-capable queue, so evidence can be
+        # presigned before the incident row has synced: register the caller's client incident id.
+        try:
+            IncidentRepository().create_incident(
+                uid,
+                IncidentCreate(clientIncidentId=payload.incident_id, triggerSource="MANUAL_BUTTON"),
+            )
+        except Exception as err:
+            logger.warning(f"Could not register incident {payload.incident_id} for evidence: {err}")
+            raise HTTPException(status_code=404, detail="Incident not found")
+
+    evidence_id = str(uuid.uuid4())
+    object_key = f"evidence/{uid}/{payload.incident_id}/{evidence_id}.{ext}"
+    try:
+        presigned = storage.presign_put(object_key, payload.content_type, payload.sha256)
+        EvidenceRepository().create(
+            {
+                "id": evidence_id,
+                "user_id": uid,
+                "incident_id": payload.incident_id,
+                "kind": payload.kind,
+                "s3_bucket": storage.bucket,
+                "object_key": object_key,
+                "content_type": payload.content_type,
+                "file_name": _safe_name(payload.file_name),
+                "size_bytes": payload.size_bytes,
+                "sha256": payload.sha256,
+                "status": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+    except Exception as err:
+        raise to_http_error(err, "prepare evidence upload")
+
+    return PresignResponse(
+        evidence_id=evidence_id,
+        upload_url=presigned["url"],
+        headers=presigned["headers"],
+        object_key=object_key,
+        expires_in=storage.expires_in,
+    )
+
+
+@router.post("/{evidence_id}/complete", response_model=EvidenceRecord)
+def complete_upload(
+    evidence_id: str,
+    payload: CompleteRequest,
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    try:
+        row = _get_owned(uid, evidence_id)
+        if row["status"] == "failed":
+            raise HTTPException(status_code=409, detail="Upload was marked as failed")
+        if row["status"] != "uploaded":
+            if payload.size_bytes != int(row["size_bytes"]):
+                raise HTTPException(status_code=422, detail="size_bytes does not match the presigned upload")
+            try:
+                head = storage.head_object(row["object_key"])
+            except ObjectNotFound:
+                raise HTTPException(status_code=409, detail="Object has not been uploaded")
+            if head["size_bytes"] != payload.size_bytes:
+                raise HTTPException(status_code=422, detail="Uploaded object size does not match size_bytes")
+            row = (
+                EvidenceRepository().update(
+                    uid,
+                    evidence_id,
+                    {
+                        "status": "uploaded",
+                        "size_bytes": head["size_bytes"],
+                        "duration_sec": payload.duration_sec,
+                        "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                        "fail_reason": None,
+                    },
+                )
+                or row
+            )
+        # Idempotent: also re-attempted on a repeated /complete if the first event write failed.
+        _log_event(
+            uid,
+            row,
+            UPLOADED_EVENT[row["kind"]],
+            "INFO",
+            f"{row['kind'].capitalize()} evidence uploaded",
+            {"uploaded": True, "size_bytes": row["size_bytes"], "duration_sec": row.get("duration_sec")},
+        )
+        return _record(row, storage)
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise to_http_error(err, "complete evidence upload")
+
+
+@router.post("/{evidence_id}/fail", response_model=EvidenceRecord)
+def fail_upload(
+    evidence_id: str,
+    payload: FailRequest,
+    uid: str = Depends(get_current_firebase_uid),
+):
+    try:
+        row = _get_owned(uid, evidence_id)
+        if row["status"] == "uploaded":
+            raise HTTPException(status_code=409, detail="Evidence already uploaded")
+        if row["status"] != "failed":
+            row = (
+                EvidenceRepository().update(uid, evidence_id, {"status": "failed", "fail_reason": payload.reason})
+                or row
+            )
+        _log_event(
+            uid, row, "EVIDENCE_UPLOAD_FAILED", "MEDIUM", "Evidence upload failed", {"reason": payload.reason}
+        )
+        return _record(row)
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise to_http_error(err, "mark evidence upload failed")
+
+
+@router.get("", response_model=List[EvidenceRecord])
+def list_evidence(
+    incident_id: str = Query(..., min_length=1),
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    try:
+        rows = EvidenceRepository().list_for_incident(uid, incident_id)
+        return [_record(r, storage) for r in rows]
+    except Exception as err:
+        raise to_http_error(err, "list evidence")
+
+
+@router.get("/{evidence_id}", response_model=EvidenceRecord)
+def get_evidence(
+    evidence_id: str,
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    try:
+        return _record(_get_owned(uid, evidence_id), storage)
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise to_http_error(err, "fetch evidence")

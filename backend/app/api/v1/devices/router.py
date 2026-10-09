@@ -27,9 +27,12 @@ async def register_device(payload: DeviceRegisterRequest, current_uid: str = Dep
         device = service.register_device(payload)
         logger.info(f"Device token registered/updated successfully: {device['device_id']}")
         return device
+    except RuntimeError as err:
+        logger.error(f"Device store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error registering device token: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to register device: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to register device")
 
 
 @router.post("/deactivate", response_model=DeviceTokenResponse)
@@ -49,9 +52,12 @@ async def deactivate_device(payload: DeviceDeactivateRequest, current_uid: str =
         return device
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Device store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error deactivating device: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to deactivate device: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to deactivate device")
 
 
 @router.get("/user/{user_id}", response_model=List[DeviceTokenResponse])
@@ -67,6 +73,9 @@ async def get_user_devices(user_id: str, current_uid: str = Depends(get_current_
         return service.get_user_devices(user_id)
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Device store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error fetching devices for user {user_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch devices: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch devices")

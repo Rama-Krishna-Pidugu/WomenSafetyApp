@@ -5,6 +5,22 @@ from app.db.database import get_supabase
 from app.services.face.face_service import face_service
 
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+_JPEG_MAGIC = bytes([0xFF, 0xD8, 0xFF])
+_PNG_MAGIC = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+
+def _validate_image_bytes(data: bytes) -> None:
+    """Accept only real JPEG/PNG content (magic bytes) within the size cap.
+
+    Client-supplied filename / Content-Type are deliberately ignored.
+    """
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image is too large (max 5 MB).")
+    if not (data.startswith(_JPEG_MAGIC) or data.startswith(_PNG_MAGIC)):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a valid JPEG or PNG image.")
+
+
 router = APIRouter(
     prefix="/face",
     tags=["Face Verification"],
@@ -20,7 +36,7 @@ async def register_face(
 ):
     """Register a trusted person's face for the authenticated user."""
 
-    image_bytes = await image.read()
+    image_bytes = await image.read(MAX_IMAGE_BYTES + 1)
 
     if not image_bytes:
         raise HTTPException(
@@ -28,30 +44,19 @@ async def register_face(
             detail="Uploaded image is empty. Please capture or select a valid photo.",
         )
 
-    # Validate image format via content_type, magic bytes, or file extension
-    is_valid_image = (
-        (image.content_type and (image.content_type.startswith("image/") or image.content_type == "application/octet-stream"))
-        or image_bytes.startswith((b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"BM", b"\x00\x00\x00\x18ftyp", b"\x00\x00\x00\x1cftyp", b"\x00\x00\x00\x20ftyp"))
-        or (image.filename and image.filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp")))
-    )
-
-    if not is_valid_image:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file must be a valid image (JPEG/PNG/WebP).",
-        )
+    _validate_image_bytes(image_bytes)
 
     try:
         embedding = face_service.get_embedding(image_bytes)
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
-            detail=str(exc),
+            detail=str(exc),  # app-authored guidance messages (no face found, etc.)
         ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"Face processing error: {exc}",
+            detail="Face processing failed.",
         ) from exc
 
     supabase = get_supabase()
@@ -178,7 +183,7 @@ async def verify_face(
 ):
     """Verify a captured face against the user's trusted faces."""
 
-    image_bytes = await image.read()
+    image_bytes = await image.read(MAX_IMAGE_BYTES + 1)
 
     if not image_bytes:
         raise HTTPException(
@@ -186,30 +191,19 @@ async def verify_face(
             detail="Uploaded image is empty. Please capture or select a valid photo.",
         )
 
-    # Validate image format via content_type, magic bytes, or file extension
-    is_valid_image = (
-        (image.content_type and (image.content_type.startswith("image/") or image.content_type == "application/octet-stream"))
-        or image_bytes.startswith((b"\xff\xd8\xff", b"\x89PNG", b"RIFF", b"BM", b"\x00\x00\x00\x18ftyp", b"\x00\x00\x00\x1cftyp", b"\x00\x00\x00\x20ftyp"))
-        or (image.filename and image.filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp")))
-    )
-
-    if not is_valid_image:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file must be a valid image (JPEG/PNG/WebP).",
-        )
+    _validate_image_bytes(image_bytes)
 
     try:
         probe_embedding = face_service.get_embedding(image_bytes)
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
-            detail=str(exc),
+            detail=str(exc),  # app-authored guidance messages (no face found, etc.)
         ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=500,
-            detail=f"Face processing error: {exc}",
+            detail="Face processing failed.",
         ) from exc
 
     supabase = get_supabase()

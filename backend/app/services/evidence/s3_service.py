@@ -1,0 +1,117 @@
+"""S3 access for incident evidence, behind a small interface so tests can fake it."""
+import base64
+from typing import Any, Dict, Optional, Protocol
+
+from app.core.config import settings
+from app.core.logging import logger
+
+
+class StorageNotConfigured(RuntimeError):
+    """S3_BUCKET is not set."""
+
+
+class ObjectNotFound(Exception):
+    """The object does not exist in the bucket."""
+
+
+class EvidenceStorage(Protocol):
+    bucket: str
+    expires_in: int
+
+    def presign_put(
+        self, object_key: str, content_type: str, sha256_hex: str
+    ) -> Dict[str, Any]:
+        """Return {"url": str, "headers": {...}} - headers the client MUST send with the PUT."""
+        ...
+
+    def head_object(self, object_key: str) -> Dict[str, Any]:
+        """Return {"size_bytes": int, "content_type": str|None}; raise ObjectNotFound if missing."""
+        ...
+
+    def presign_get(self, object_key: str) -> str: ...
+
+
+def sha256_hex_to_b64(sha256_hex: str) -> str:
+    return base64.b64encode(bytes.fromhex(sha256_hex)).decode("ascii")
+
+
+class S3EvidenceStorage:
+    def __init__(self, bucket: str, region: Optional[str], expires_in: int, client: Any = None):
+        self.bucket = bucket
+        self.expires_in = expires_in
+        if client is None:
+            import boto3
+            from botocore.config import Config
+
+            kwargs: Dict[str, Any] = {
+                "config": Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+            }
+            if region:
+                kwargs["region_name"] = region
+            if settings.AWS_ACCESS_KEY_ID and settings.AWS_SECRET_ACCESS_KEY:
+                kwargs["aws_access_key_id"] = settings.AWS_ACCESS_KEY_ID
+                kwargs["aws_secret_access_key"] = settings.AWS_SECRET_ACCESS_KEY
+            # Otherwise: default boto3 credential chain / IAM role.
+            client = boto3.client("s3", **kwargs)
+        self._s3 = client
+
+    def presign_put(self, object_key: str, content_type: str, sha256_hex: str) -> Dict[str, Any]:
+        checksum_b64 = sha256_hex_to_b64(sha256_hex)
+        url = self._s3.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": self.bucket,
+                "Key": object_key,
+                "ContentType": content_type,
+                "ServerSideEncryption": "AES256",
+                "ChecksumSHA256": checksum_b64,
+            },
+            ExpiresIn=self.expires_in,
+            HttpMethod="PUT",
+        )
+        return {
+            "url": url,
+            "headers": {
+                "Content-Type": content_type,
+                "x-amz-server-side-encryption": "AES256",
+                "x-amz-checksum-sha256": checksum_b64,
+            },
+        }
+
+    def head_object(self, object_key: str) -> Dict[str, Any]:
+        from botocore.exceptions import ClientError
+
+        try:
+            res = self._s3.head_object(Bucket=self.bucket, Key=object_key)
+        except ClientError as err:
+            code = str(err.response.get("Error", {}).get("Code", ""))
+            if code in ("404", "NoSuchKey", "NotFound"):
+                raise ObjectNotFound(object_key)
+            raise
+        return {"size_bytes": int(res.get("ContentLength", 0)), "content_type": res.get("ContentType")}
+
+    def presign_get(self, object_key: str) -> str:
+        return self._s3.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": self.bucket, "Key": object_key},
+            ExpiresIn=self.expires_in,
+            HttpMethod="GET",
+        )
+
+
+_storage: Optional[S3EvidenceStorage] = None
+
+
+def get_evidence_storage() -> EvidenceStorage:
+    """FastAPI dependency. Raises StorageNotConfigured (-> 503) while S3_BUCKET is unset."""
+    global _storage
+    if not settings.S3_BUCKET:
+        raise StorageNotConfigured("S3_BUCKET is not configured")
+    if _storage is None or _storage.bucket != settings.S3_BUCKET:
+        logger.info("Initialising S3 evidence storage")
+        _storage = S3EvidenceStorage(
+            bucket=settings.S3_BUCKET,
+            region=settings.AWS_REGION,
+            expires_in=settings.S3_PRESIGN_EXPIRES_SECONDS,
+        )
+    return _storage

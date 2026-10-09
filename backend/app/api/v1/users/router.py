@@ -19,9 +19,12 @@ async def save_profile(payload: UserCreate, current_uid: str = Depends(get_curre
         service = UserService()
         profile = service.save_profile(payload)
         return profile
+    except RuntimeError as err:
+        logger.error(f"Profile store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error saving user profile: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to save profile: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to save profile")
 
 
 @router.get("/profile/{firebase_uid}", response_model=UserResponse)
@@ -41,6 +44,9 @@ async def get_profile(firebase_uid: str, identity: FirebaseIdentity = Depends(ge
         return profile
     except HTTPException:
         raise
+    except RuntimeError as err:
+        logger.error(f"Profile store unavailable: {err}")
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
     except Exception as err:
         logger.error(f"Error fetching user profile: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch profile: {str(err)}")
+        raise HTTPException(status_code=500, detail="Failed to fetch profile")

@@ -31,19 +31,16 @@ import { auth } from "./firebaseConfig";
 import { syncIncidentEvent } from "./incidentSyncService";
 import { API_BASE_URL } from "../api/config";
 import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getMyProfile, getCachedProfile } from "./profileService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "./liveLocationSharing";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
-import {
-  startSosAudioRecording,
-  stopSosAudioRecording,
-  syncAudioEvidenceToCloud,
-} from "./audioRecordingService";
+import { startSosAudioRecording, stopSosAudioRecording } from "./audioRecordingService";
 import {
   startSosPhotoCapture,
   startSosVideoRecording,
   stopSosVideoRecording,
-  syncPendingEvidenceQueue,
 } from "./photoEvidenceService";
+import { processUploadQueue } from "./evidenceUploadService";
 
 // ──────────────────────────────────────────────────────────────
 // Types
@@ -102,7 +99,9 @@ let locationWatcher: Location.LocationSubscription | null = null;
 // ──────────────────────────────────────────────────────────────
 
 function generateIncidentId(): string {
-  return `sos-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  // >= 16 chars and unguessable: this id doubles as the public RTDB tracking session id.
+  const rand = Array.from({ length: 3 }, () => Math.random().toString(36).slice(2, 8)).join("");
+  return `sos-${Date.now()}-${rand}`;
 }
 
 async function getCachedLocation(): Promise<SOSLocation | null> {
@@ -121,6 +120,20 @@ async function cacheLocation(loc: SOSLocation): Promise<void> {
   } catch {
     // Non-critical — best effort
   }
+}
+
+/** Display name for SOS messages: cached profile, then a fresh fetch, then a neutral fallback. */
+async function resolveUserDisplayName(): Promise<string> {
+  try {
+    const cached = getCachedProfile()?.full_name?.trim();
+    if (cached) return cached;
+    const profile = await getMyProfile();
+    const name = profile?.full_name?.trim();
+    if (name) return name;
+  } catch {
+    // fall through
+  }
+  return auth.currentUser?.displayName?.trim() || "";
 }
 
 /**
@@ -201,7 +214,26 @@ async function patchIncident(
   return incidents[idx];
 }
 
-async function syncStepToBackend(inc: SOSIncident, step: string, data?: Record<string, unknown>): Promise<void> {
+/** Local step names that map to a different canonical timeline event type on the backend. */
+const BACKEND_STEP_NAMES: Record<string, string> = {
+  CALL_PLACED: "CALL_INITIATED",
+};
+
+/**
+ * Steps whose backend timeline events are emitted directly by the service that performs the
+ * work (audio/photo/video recorders) so they are not double-reported here.
+ */
+const SERVICE_EMITTED_STEPS = new Set([
+  "AUDIO_STARTED",
+  "AUDIO_STOPPED",
+  "VIDEO_STARTED",
+  "VIDEO_STOPPED",
+  "PHOTO_CAPTURED",
+]);
+
+async function syncStepToBackend(inc: SOSIncident, rawStep: string, data?: Record<string, unknown>): Promise<void> {
+  if (SERVICE_EMITTED_STEPS.has(rawStep)) return;
+  const step = BACKEND_STEP_NAMES[rawStep] ?? rawStep;
   const firebaseUid = auth.currentUser?.uid;
   if (!firebaseUid) return;
 
@@ -351,14 +383,16 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     location: null,
     contactsNotified: [],
     timeline: [
-      { step: "SOS_TRIGGERED", timestamp: Date.now(), data: { source } },
+      { step: "SOS_TRIGGERED", timestamp: Date.now(), data: { source, triggerSource: source } },
     ],
   };
 
   const incidents = await readIncidents();
   incidents.unshift(incident);
   await writeIncidents(incidents);
-  void syncStepToBackend(incident, "SOS_TRIGGERED", { source });
+  void syncStepToBackend(incident, "SOS_TRIGGERED", { source, triggerSource: source });
+  // triggerSOS runs once the countdown has completed and the incident record exists.
+  await appendLog(incidentId, "SOS_ACTIVATED", { source, triggerSource: source });
 
   // ── Step 2: Get location (with fallback) ────────────────────
   const location = await acquireLocation();
@@ -388,9 +422,11 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     second: "2-digit",
   });
   
+  const senderName = await resolveUserDisplayName();
+  const needsHelp = senderName ? `${senderName} needs immediate help!` : "I need immediate help!";
   const message =
     `🚨 SOS EMERGENCY ALERT from Aegis Safety App\n` +
-    `I need immediate help! (${timeStr})\n` +
+    `${needsHelp} (${timeStr})\n` +
     `Live Map: ${mapsLink}\n` +
     `Live Stream: ${trackingLink}\n` +
     `Coords: ${location ? `${location.lat.toFixed(5)}, ${location.lon.toFixed(5)}` : "Acquiring..."}\n` +
@@ -408,6 +444,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
       ...inc,
       contactsNotified: phones,
     }));
+    await appendLog(incidentId, "CONTACTS_NOTIFIED", { count: phones.length, smsSuccess: smsSent });
   } else {
     await appendLog(incidentId, "SMS_SKIPPED", { reason: "No contacts configured" });
   }
@@ -428,13 +465,13 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   await showSOSActiveNotification(incidentId);
 
   // ── Step 7.5: Module 6 & 7 Automatic Audio, Photo & Video Evidence ───
+  // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
+  // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
+  // None of these may block or abort the SOS pipeline.
   try {
     const audioUri = await startSosAudioRecording(incidentId);
-    if (audioUri) {
-      await appendLog(incidentId, "AUDIO_STARTED", {
-        uri: audioUri,
-        startedAt: Date.now(),
-      });
+    if (audioUri !== null) {
+      await appendLog(incidentId, "AUDIO_STARTED", { startedAt: Date.now() });
     }
   } catch (audioErr) {
     console.warn("[sosOrchestrator] Audio recording init error:", audioErr);
@@ -446,8 +483,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
       await appendLog(incidentId, "PHOTO_CAPTURED", {
         count: photos.length,
         fileName: photos[0]?.fileName,
-        frontSha256: photos[0]?.sha256,
-        backSha256: photos[1]?.sha256,
+        frontSha256: photos.find((p) => p.facing === "front")?.sha256,
+        backSha256: photos.find((p) => p.facing === "back")?.sha256,
         uploadStatus: "PENDING_UPLOAD",
         capturedAt: Date.now(),
       });
@@ -457,13 +494,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   }
 
   try {
-    const videoUri = await startSosVideoRecording(incidentId);
-    if (videoUri) {
-      await appendLog(incidentId, "VIDEO_STARTED", {
-        uri: videoUri,
-        uploadStatus: "PENDING_UPLOAD",
-        startedAt: Date.now(),
-      });
+    if (await startSosVideoRecording(incidentId)) {
+      await appendLog(incidentId, "VIDEO_STARTED", { startedAt: Date.now() });
     }
   } catch (videoErr) {
     console.warn("[sosOrchestrator] Video recording start error:", videoErr);
@@ -471,7 +503,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
   let lastSmsTimestamp = Date.now();
-  void startLiveLocationSharing(incidentId);
+  void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
 
   try {
     locationWatcher = await Location.watchPositionAsync(
@@ -555,17 +587,16 @@ export async function cancelSOS(
   // Module 18: incident is ending, clear the behavior-analysis buffer.
   behaviorAnalysisService.reset();
 
-  // Module 6 & 7: Stop audio/video recording & sync to cloud evidence
+  // Module 6 & 7: stop recorders. Each finished segment is already hashed and queued for upload
+  // by its service, which also emits AUDIO_RECORDING_STOPPED / VIDEO_RECORDING_STOPPED.
   try {
     const audioResult = await stopSosAudioRecording();
     if (audioResult) {
       await appendLog(incidentId, "AUDIO_STOPPED", {
-        durationSeconds: audioResult.durationSeconds,
+        durationSeconds: audioResult.segments.reduce((n, s) => n + s.durationSeconds, 0),
         sizeBytes: audioResult.sizeBytes,
         tamperSeal: audioResult.tamperSeal,
       });
-      // Best-effort background upload
-      void syncAudioEvidenceToCloud(audioResult, incidentId);
     }
   } catch (audioErr) {
     console.warn("[sosOrchestrator] Audio recording stop error:", audioErr);
@@ -575,7 +606,7 @@ export async function cancelSOS(
     const videoResult = await stopSosVideoRecording();
     if (videoResult) {
       await appendLog(incidentId, "VIDEO_STOPPED", {
-        durationSeconds: videoResult.durationSeconds,
+        durationSeconds: videoResult.segments.reduce((n, s) => n + s.durationSeconds, 0),
         sizeBytes: videoResult.sizeBytes,
         sha256: videoResult.sha256,
         uploadStatus: "PENDING_UPLOAD",
@@ -585,8 +616,8 @@ export async function cancelSOS(
     console.warn("[sosOrchestrator] Video recording stop error:", videoErr);
   }
 
-  // Trigger eventual sync of pending local evidence
-  void syncPendingEvidenceQueue();
+  // Resume any evidence uploads that are waiting (offline / backoff).
+  void processUploadQueue({ ignoreBackoff: true }).catch(() => undefined);
 
   // Stop live location tracking
   if (locationWatcher) {
@@ -608,5 +639,7 @@ export async function cancelSOS(
     status,
     endTime: Date.now(),
   }));
+  // cancelSOS is only reached when the user ends the SOS (SosScreen passes "resolved").
+  await appendLog(incidentId, "SOS_CANCELLED", { status });
   await appendLog(incidentId, "SOS_ENDED", { status });
 }

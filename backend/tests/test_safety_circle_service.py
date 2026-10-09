@@ -18,7 +18,7 @@ def test_resolve_fcm_tokens_matches_registered_user():
     contact = {"id": "c1", "phone": "+911234567890"}
     service.contact_repo.get_active_contacts.return_value = [contact]
     service.preference_repo.get_enabled_contacts_for_event.return_value = [contact]
-    service.user_repo.get_by_identifier.return_value = {"id": "matched-user-id"}
+    service.user_repo.get_by_identifier.return_value = {"id": "matched-user-id", "phone": "+911234567890"}
     service.device_repo.get_tokens_by_user_ids.return_value = ["token-abc"]
 
     tokens = service.resolve_fcm_tokens_for_event("u1", "SOS_ACTIVATED")

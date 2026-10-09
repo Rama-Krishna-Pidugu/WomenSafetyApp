@@ -7,6 +7,7 @@ jest.mock("../services/contactStorageService", () => ({
 jest.mock("../services/incidentSyncService", () => ({
   fetchIncidentHistory: jest.fn().mockResolvedValue([]),
   syncIncidentEvent: jest.fn().mockResolvedValue(undefined),
+  emitIncidentEvent: jest.fn().mockResolvedValue(undefined),
   incidentSyncService: {
     fetchUserIncidents: jest.fn().mockResolvedValue({ incidents: [], isOffline: false }),
     fetchIncidentTimeline: jest.fn().mockResolvedValue({ events: [], isOffline: false }),

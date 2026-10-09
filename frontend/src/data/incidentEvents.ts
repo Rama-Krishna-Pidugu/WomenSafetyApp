@@ -26,6 +26,7 @@ export type IncidentEventType =
   | "THREAT_DETECTED"
   | "RISK_LEVEL_CHANGED"
   | "HIGH_RISK_DETECTED"
+  | "SOS_TRIGGERED"
   | "SOS_ACTIVATED"
   | "SOS_CANCELLED"
   | "SOS_ESCALATED"
@@ -49,7 +50,17 @@ export type IncidentEventType =
   | "EMERGENCY_SERVICE_CONTACTED"
   | "INCIDENT_CREATED"
   | "INCIDENT_RESOLVED"
-  | "INCIDENT_CLOSED";
+  | "INCIDENT_CLOSED"
+  | "LIVE_SHARING_STARTED"
+  | "LIVE_SHARING_STOPPED"
+  | "LIVE_SHARING_FAILED"
+  | "CONTACTS_NOTIFIED"
+  | "SMS_SENT"
+  | "CALL_INITIATED"
+  | "AUDIO_RECORDING_STARTED"
+  | "AUDIO_RECORDING_STOPPED"
+  | "VIDEO_RECORDING_STARTED"
+  | "VIDEO_RECORDING_STOPPED";
 
 export type EventSource =
   | "SOS"
@@ -95,6 +106,17 @@ export interface EventDisplayConfig {
 }
 
 export const EVENT_DISPLAY_CONFIG: Record<string, EventDisplayConfig> = {
+  SOS_TRIGGERED: { title: "SOS Triggered", tone: "emergency", iconName: "Siren" },
+  LIVE_SHARING_STARTED: { title: "Live Sharing Started", tone: "brand", iconName: "Radio" },
+  LIVE_SHARING_FAILED: { title: "Live Sharing Failed", tone: "warning", iconName: "AlertCircle" },
+  LIVE_SHARING_STOPPED: { title: "Live Sharing Stopped", tone: "neutral", iconName: "Radio" },
+  CONTACTS_NOTIFIED: { title: "Contacts Notified", tone: "brand", iconName: "Send" },
+  SMS_SENT: { title: "SMS Sent", tone: "brand", iconName: "MessageSquare" },
+  CALL_INITIATED: { title: "Call Initiated", tone: "brand", iconName: "PhoneCall" },
+  AUDIO_RECORDING_STARTED: { title: "Audio Recording Started", tone: "brand", iconName: "Mic" },
+  AUDIO_RECORDING_STOPPED: { title: "Audio Recording Stopped", tone: "success", iconName: "MicOff" },
+  VIDEO_RECORDING_STARTED: { title: "Video Recording Started", tone: "brand", iconName: "Video" },
+  VIDEO_RECORDING_STOPPED: { title: "Video Recording Stopped", tone: "success", iconName: "VideoOff" },
   SOS_ACTIVATED: { title: "SOS Activated", tone: "emergency", iconName: "Siren" },
   SOS_CANCELLED: { title: "SOS Cancelled", tone: "neutral", iconName: "XCircle" },
   SOS_ESCALATED: { title: "SOS Escalated", tone: "emergency", iconName: "AlertTriangle" },

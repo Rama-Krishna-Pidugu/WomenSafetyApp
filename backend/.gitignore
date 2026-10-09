@@ -1,6 +1,5 @@
 # Environment & Credentials
 .env
-.env.example
 .env.local
 .env.*.local
 credentials/

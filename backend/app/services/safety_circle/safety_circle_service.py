@@ -2,7 +2,7 @@ from typing import List, Dict, Any
 
 from app.repositories.emergency_contact_repository import EmergencyContactRepository
 from app.repositories.notification_preference_repository import NotificationPreferenceRepository
-from app.repositories.user_repository import UserRepository
+from app.repositories.user_repository import UserRepository, normalize_phone
 from app.repositories.device_repository import DeviceRepository
 from app.core.logging import logger
 
@@ -13,8 +13,8 @@ class SafetyCircleService:
     themselves registered app users with a device, and phone numbers for the (Phase 2)
     SMS fallback otherwise. Contacts are plain name/phone/relationship records - there is
     no `linked_user_id` column - so the FCM-token match is a best-effort lookup by phone
-    number via UserRepository.get_by_identifier(), which already does exact + fuzzy-digit
-    phone matching for this codebase's other phone-linking flows.
+    number via UserRepository.get_by_identifier(), which matches the normalized E.164 phone
+    exactly (no suffix/fuzzy matching, so an alert can never reach a different person).
     """
 
     def __init__(self) -> None:
@@ -37,7 +37,10 @@ class SafetyCircleService:
             phone = contact.get("phone")
             if not phone:
                 continue
-            matched_user = self.user_repo.get_by_identifier(phone)
+            normalized = normalize_phone(phone)
+            matched_user = self.user_repo.get_by_identifier(normalized) if normalized else None
+            if matched_user and normalize_phone(matched_user.get("phone")) != normalized:
+                matched_user = None
             if matched_user:
                 matched_user_ids.append(matched_user["id"])
             else:

@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./women_safety.db"
     SUPABASE_URL: Optional[str] = None
     SUPABASE_KEY: Optional[str] = None
+    # S3 evidence storage. All optional: without AWS keys boto3 uses its default credential chain
+    # (env, shared config, IAM role). Evidence endpoints return 503 while S3_BUCKET is unset.
+    S3_BUCKET: Optional[str] = None
+    AWS_REGION: Optional[str] = None
+    AWS_ACCESS_KEY_ID: Optional[str] = None
+    AWS_SECRET_ACCESS_KEY: Optional[str] = None
+    S3_PRESIGN_EXPIRES_SECONDS: int = 900
     # Sentry Error Tracking
     SENTRY_DSN: Optional[str] = None
     SENTRY_TRACES_SAMPLE_RATE: float = 0.1

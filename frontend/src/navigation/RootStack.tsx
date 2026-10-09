@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { NavigationContainer, useNavigationContainerRef } from "@react-navigation/native";
 import * as Sentry from "@sentry/react-native";
-import { sentryNavIntegration } from "../../App";
+import { sentryNavIntegration } from "../utils/sentryNavigation";
 import * as Linking from "expo-linking";
 import { createNativeStackNavigator, type NativeStackScreenProps } from "@react-navigation/native-stack";
 
@@ -30,6 +30,7 @@ import { SafetyScreen } from "../screens/SafetyScreen";
 import { SafetyModeScreen } from "../screens/SafetyModeScreens";
 import { HistoryScreen, IncidentDetailScreen } from "../screens/HistoryScreens";
 import { ProfileScreen, SettingsScreen, DataPrivacyScreen, ManageContactsScreen } from "../screens/ProfileScreens";
+import { EvidenceCameraHost } from "../components/app/EvidenceCameraHost";
 import { SafetyCircleScreen } from "../screens/SafetyCircleScreen";
 import { SosScreen, type SosState } from "../screens/SosScreen";
 import { SafeRouteScreen } from "../screens/SafeRouteScreen";
@@ -619,6 +620,8 @@ function MobileApp() {
       linking={linking}
       onReady={() => sentryNavIntegration.registerNavigationContainer(navigationRef)}
     >
+      <>
+      <EvidenceCameraHost />
       <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Splash" component={SplashRouteScreen} />
         <Stack.Screen name="Onboarding" component={OnboardingRouteScreen} />
@@ -668,6 +671,7 @@ function MobileApp() {
         <Stack.Screen name="FakeCall" component={FakeCallRouteScreen} />
         <Stack.Screen name="IncomingCall" component={IncomingCallRouteScreen} />
       </Stack.Navigator>
+      </>
     </NavigationContainer>
   );
 }

@@ -1,10 +1,12 @@
 import math
+from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.core.security import get_current_firebase_uid
 from app.schemas.gps import GeofenceCheckRequest, GeofenceCheckResponse
 
-router = APIRouter()
+router = APIRouter(prefix="/gps", tags=["GPS"])
 
 
 def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -17,7 +19,7 @@ def calculate_haversine_meters(lat1: float, lng1: float, lat2: float, lng2: floa
 
 
 @router.post("/geofence/check", response_model=GeofenceCheckResponse)
-async def check_geofence(payload: GeofenceCheckRequest):
+async def check_geofence(payload: GeofenceCheckRequest, _uid: str = Depends(get_current_firebase_uid)):
     dist = calculate_haversine_meters(
         payload.current_lat, payload.current_lng,
         payload.center_lat, payload.center_lng
@@ -26,5 +28,5 @@ async def check_geofence(payload: GeofenceCheckRequest):
     return GeofenceCheckResponse(
         is_inside=is_inside,
         distance_meters=round(dist, 1),
-        zone_name="Safe Corridor Zone"
+        zone_name=payload.zone_name,
     )

@@ -1,113 +1,95 @@
+jest.mock("expo-camera", () => ({
+  Camera: { requestCameraPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }) },
+}));
+jest.mock("./incidentSyncService", () => ({ emitIncidentEvent: jest.fn().mockResolvedValue(undefined) }));
+jest.mock("./evidenceUploadService", () => ({
+  hashFile: jest.fn().mockResolvedValue({ sizeBytes: 5000, sha256: "b".repeat(64) }),
+  enqueueEvidenceUpload: jest.fn().mockResolvedValue({}),
+}));
+
+import { Camera } from "expo-camera";
+import { emitIncidentEvent } from "./incidentSyncService";
+import { enqueueEvidenceUpload } from "./evidenceUploadService";
 import {
   captureEvidencePhoto,
+  registerEvidenceCamera,
   startSosPhotoCapture,
   startSosVideoRecording,
   stopSosVideoRecording,
-  syncPhotoEvidenceToCloud,
-  syncVideoEvidenceToCloud,
-  getLocalEvidenceQueue,
-  syncPendingEvidenceQueue,
+  type EvidenceCameraController,
 } from "./photoEvidenceService";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { uploadEvidenceFile } from "../data/evidence";
 
-jest.mock("expo-crypto", () => ({
-  digestStringAsync: jest.fn().mockResolvedValue("mocked-photo-sha256-hash-1234567890"),
-  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
-}));
+const emit = emitIncidentEvent as jest.Mock;
 
-jest.mock("expo-file-system/legacy", () => ({
-  documentDirectory: "file:///mock/documents/",
-  writeAsStringAsync: jest.fn().mockResolvedValue(undefined),
-  EncodingType: { Base64: "base64" },
-}));
+function makeCtrl(overrides: Partial<EvidenceCameraController> = {}): EvidenceCameraController {
+  return {
+    takePicture: jest.fn().mockImplementation(async (f: string) => ({ uri: `file:///p_${f}.jpg` })),
+    recordVideo: jest.fn().mockResolvedValue({ uri: "file:///v.mp4" }),
+    stopRecording: jest.fn(),
+    release: jest.fn(),
+    ...overrides,
+  };
+}
 
-jest.mock("../data/evidence", () => ({
-  uploadEvidenceFile: jest.fn().mockResolvedValue({
-    id: "evi-photo-123",
-    incident_id: "sos-test-photo",
-    type: "image",
-    file_name: "photo_test.jpg",
-  }),
-}));
-
-describe("photoEvidenceService (Module 7)", () => {
-  beforeEach(async () => {
-    await AsyncStorage.clear();
+describe("photoEvidenceService", () => {
+  beforeEach(() => {
     jest.clearAllMocks();
+    registerEvidenceCamera(null);
+    (Camera.requestCameraPermissionsAsync as jest.Mock).mockResolvedValue({ granted: true });
   });
 
-  it("captures evidence photo of surroundings and computes SHA-256 integrity hash", async () => {
-    const photo = await captureEvidencePhoto("sos-inc-1", "front");
-
-    expect(photo.incidentId).toBe("sos-inc-1");
-    expect(photo.facing).toBe("front");
-    expect(photo.sha256).toBe("mocked-photo-sha256-hash-1234567890");
-    expect(photo.uri).toContain("photo_sos-inc-1_front");
-    expect(photo.details).toContain("Evidence photo of surroundings");
-    expect(photo.uploadStatus).toBe("PENDING_UPLOAD");
-
-    // Verify local storage queue
-    const queue = await getLocalEvidenceQueue();
-    expect(queue.length).toBeGreaterThanOrEqual(1);
-    expect(queue[0].uploadStatus).toBe("PENDING_UPLOAD");
-    expect(queue[0].sha256).toBe("mocked-photo-sha256-hash-1234567890");
+  it("captures a real photo, hashes it, logs PHOTO_CAPTURED and queues upload", async () => {
+    const ctrl = makeCtrl();
+    registerEvidenceCamera(ctrl);
+    const r = await captureEvidencePhoto("sos-1", "front");
+    expect(ctrl.takePicture).toHaveBeenCalledWith("front");
+    expect(r?.sha256).toBe("b".repeat(64));
+    expect(r?.sizeBytes).toBe(5000);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "PHOTO_CAPTURED", incidentId: "sos-1" }));
+    expect(enqueueEvidenceUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "photo", contentType: "image/jpeg" })
+    );
   });
 
-  it("captures both front and rear photos upon SOS activation", async () => {
-    const photos = await startSosPhotoCapture("sos-inc-2");
-
-    expect(photos.length).toBe(2);
-    expect(photos[0].facing).toBe("front");
-    expect(photos[1].facing).toBe("back");
+  it("captures front and back and releases the camera", async () => {
+    const ctrl = makeCtrl();
+    registerEvidenceCamera(ctrl);
+    const rs = await startSosPhotoCapture("sos-2");
+    expect(rs.map((r) => r.facing)).toEqual(["front", "back"]);
+    expect(ctrl.release).toHaveBeenCalled();
   });
 
-  it("starts and stops video recording, generating duration and SHA-256 hash", async () => {
-    const videoUri = await startSosVideoRecording("sos-inc-3");
-    expect(videoUri).toContain("video_sos-inc-3");
-
-    const result = await stopSosVideoRecording();
-    expect(result).not.toBeNull();
-    expect(result?.incidentId).toBe("sos-inc-3");
-    expect(result?.durationSeconds).toBeGreaterThanOrEqual(1);
-    expect(result?.sha256).toBe("mocked-photo-sha256-hash-1234567890");
-
-    const queue = await getLocalEvidenceQueue();
-    const videoItem = queue.find((item) => item.mediaType === "video");
-    expect(videoItem).toBeDefined();
-    expect(videoItem?.incidentId).toBe("sos-inc-3");
+  it("logs EVIDENCE_UPLOAD_FAILED and never throws with no camera host", async () => {
+    expect(await captureEvidencePhoto("sos-3")).toBeNull();
+    expect(await startSosPhotoCapture("sos-3")).toEqual([]);
+    expect(await startSosVideoRecording("sos-3")).toBe(false);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "EVIDENCE_UPLOAD_FAILED" }));
   });
 
-  it("syncs captured photo evidence to cloud storage and updates uploadStatus to UPLOADED", async () => {
-    const photo = await captureEvidencePhoto("sos-inc-4", "front");
-    const evidence = await syncPhotoEvidenceToCloud(photo);
-
-    expect(evidence).not.toBeNull();
-    expect(evidence?.id).toBe("evi-photo-123");
-    expect(photo.uploadStatus).toBe("UPLOADED");
+  it("logs failure when camera permission is denied", async () => {
+    registerEvidenceCamera(makeCtrl());
+    (Camera.requestCameraPermissionsAsync as jest.Mock).mockResolvedValue({ granted: false });
+    expect(await captureEvidencePhoto("sos-4")).toBeNull();
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ type: "EVIDENCE_UPLOAD_FAILED", incidentId: "sos-4" }));
   });
 
-  it("handles offline state gracefully and retries pending uploads via syncPendingEvidenceQueue", async () => {
-    // 1. Simulate upload failure (offline)
-    (uploadEvidenceFile as jest.Mock).mockRejectedValueOnce(new Error("Network offline"));
-
-    const photo = await captureEvidencePhoto("sos-inc-5", "front");
-    const evidence = await syncPhotoEvidenceToCloud(photo);
-
-    expect(evidence).toBeNull();
-    expect(photo.uploadStatus).toBe("PENDING_UPLOAD");
-
-    // 2. Connectivity restored: retry syncing queue
-    (uploadEvidenceFile as jest.Mock).mockResolvedValue({
-      id: "evi-synced-after-retry",
-      incident_id: "sos-inc-5",
-      type: "image",
+  it("records video, queues each segment, logs start/stop events", async () => {
+    let resolveRec: (v: { uri: string }) => void = () => {};
+    const ctrl = makeCtrl({
+      recordVideo: jest
+        .fn()
+        .mockImplementationOnce(() => new Promise((r) => (resolveRec = r)))
+        .mockResolvedValue(null),
+      stopRecording: jest.fn().mockImplementation(() => resolveRec({ uri: "file:///v.mp4" })),
     });
-
-    await syncPendingEvidenceQueue();
-
-    const queue = await getLocalEvidenceQueue();
-    const record = queue.find((q) => q.incidentId === "sos-inc-5");
-    expect(record?.uploadStatus).toBe("UPLOADED");
+    registerEvidenceCamera(ctrl);
+    expect(await startSosVideoRecording("sos-5")).toBe(true);
+    const r = await stopSosVideoRecording();
+    expect(r?.sha256).toBe("b".repeat(64));
+    expect(enqueueEvidenceUpload).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "video", contentType: "video/mp4" })
+    );
+    const types = emit.mock.calls.map((c) => c[0].type);
+    expect(types).toEqual(expect.arrayContaining(["VIDEO_RECORDING_STARTED", "VIDEO_RECORDING_STOPPED"]));
   });
 });
