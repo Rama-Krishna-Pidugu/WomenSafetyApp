@@ -60,7 +60,21 @@ export type IncidentEventType =
   | "AUDIO_RECORDING_STARTED"
   | "AUDIO_RECORDING_STOPPED"
   | "VIDEO_RECORDING_STARTED"
-  | "VIDEO_RECORDING_STOPPED";
+  | "VIDEO_RECORDING_STOPPED"
+  | "CHAT_DISTRESS_DETECTED"
+  | "JOURNEY_OFF_ROUTE_DETECTED"
+  | "JOURNEY_MOVING_AWAY"
+  | "JOURNEY_STATIONARY"
+  | "JOURNEY_CHECKIN_PROMPTED"
+  | "JOURNEY_CHECKIN_OK"
+  | "JOURNEY_SNOOZED"
+  | "JOURNEY_GPS_LOST"
+  | "JOURNEY_BATTERY_LOW"
+  | "JOURNEY_ETA_OVERDUE"
+  | "JOURNEY_VOICE_DISTRESS"
+  | "JOURNEY_REROUTED"
+  | "JOURNEY_ESCALATED"
+  | "JOURNEY_SOS_ESCALATED";
 
 export type EventSource =
   | "SOS"
@@ -156,4 +170,18 @@ export const EVENT_DISPLAY_CONFIG: Record<string, EventDisplayConfig> = {
   EMERGENCY_SERVICE_CONTACTED: { title: "Helpline Contacted", tone: "emergency", iconName: "Phone" },
   INCIDENT_RESOLVED: { title: "Incident Resolved", tone: "success", iconName: "CheckCircle2" },
   INCIDENT_CLOSED: { title: "Incident Closed", tone: "neutral", iconName: "Archive" },
+  CHAT_DISTRESS_DETECTED: { title: "Distress Phrase in Chat (device only)", tone: "warning", iconName: "MessageSquare" },
+  JOURNEY_OFF_ROUTE_DETECTED: { title: "Off Planned Route", tone: "warning", iconName: "CornerUpRight" },
+  JOURNEY_MOVING_AWAY: { title: "Moving Away From Destination", tone: "warning", iconName: "Navigation" },
+  JOURNEY_STATIONARY: { title: "Stationary Away From Destination", tone: "warning", iconName: "PauseCircle" },
+  JOURNEY_CHECKIN_PROMPTED: { title: "Check-in Prompt Shown", tone: "brand", iconName: "Bell" },
+  JOURNEY_CHECKIN_OK: { title: "User Confirmed Safe", tone: "success", iconName: "CheckCircle" },
+  JOURNEY_SNOOZED: { title: "Check-in Snoozed", tone: "neutral", iconName: "Clock" },
+  JOURNEY_GPS_LOST: { title: "GPS Signal Lost During Journey", tone: "warning", iconName: "MapPinOff" },
+  JOURNEY_BATTERY_LOW: { title: "Battery Low During Journey", tone: "warning", iconName: "AlertCircle" },
+  JOURNEY_ETA_OVERDUE: { title: "Journey Overdue", tone: "warning", iconName: "Clock" },
+  JOURNEY_VOICE_DISTRESS: { title: "Voice Distress During Journey", tone: "emergency", iconName: "Mic" },
+  JOURNEY_REROUTED: { title: "Route Recalculated", tone: "brand", iconName: "Navigation" },
+  JOURNEY_ESCALATED: { title: "Journey Escalated", tone: "emergency", iconName: "AlertTriangle" },
+  JOURNEY_SOS_ESCALATED: { title: "Journey Escalated To SOS", tone: "emergency", iconName: "Siren" },
 };

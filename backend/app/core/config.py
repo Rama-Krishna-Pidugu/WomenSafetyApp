@@ -48,6 +48,14 @@ class Settings(BaseSettings):
     AWS_ACCESS_KEY_ID: Optional[str] = None
     AWS_SECRET_ACCESS_KEY: Optional[str] = None
     S3_PRESIGN_EXPIRES_SECONDS: int = 900
+    # Stable public origin used to build tracking links (e.g. https://api.example.com). Changeable
+    # via env without an app rebuild; falls back to the request origin when unset.
+    PUBLIC_BASE_URL: Optional[str] = None
+    # Gemini proxy (POST /ai/chat). The key stays server-side and is never logged or returned.
+    GEMINI_API_KEY: Optional[str] = None
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+    # Comma-separated Firebase UIDs treated as admins (in addition to the admin_users table).
+    ADMIN_UIDS: Optional[str] = None
     # Sentry Error Tracking
     SENTRY_DSN: Optional[str] = None
     SENTRY_TRACES_SAMPLE_RATE: float = 0.1
@@ -77,3 +85,38 @@ class Settings(BaseSettings):
         return value
 
 settings = Settings()
+
+
+# Safe Journey default thresholds (see docs/superpowers/specs/2026-10-09-safe-journey-design.md).
+# Each can be overridden server-wide with env JOURNEY_<KEY upper> (e.g. JOURNEY_CORRIDOR_M=150) and
+# per journey via the request's `thresholds` (validated and clamped in app/services/journey_service.py).
+JOURNEY_DEFAULTS = {
+    "corridor_m": 120,
+    "off_route_hold_s": 45,
+    "regress_m": 150,
+    "regress_window_s": 90,
+    "stationary_min": 5,
+    "stationary_far_m": 200,
+    "eta_grace_min": 10,
+    "prompt_timeout_s": 45,
+    "sos_countdown_s": 5,
+    "min_accuracy_m": 50,
+    "ping_interval_s": 15,
+    "watchdog_no_contact_min": 5,
+    "watchdog_overdue_min": 10,
+    "arrival_radius_m": 60,
+}
+
+
+def get_journey_defaults() -> dict:
+    """JOURNEY_DEFAULTS with optional env overrides."""
+    out = dict(JOURNEY_DEFAULTS)
+    for key in JOURNEY_DEFAULTS:
+        raw = os.environ.get(f"JOURNEY_{key.upper()}")
+        if raw is None or not raw.strip():
+            continue
+        try:
+            out[key] = int(float(raw))
+        except (TypeError, ValueError):
+            continue
+    return out

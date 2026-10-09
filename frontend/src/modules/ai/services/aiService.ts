@@ -206,7 +206,14 @@ export class AIService {
             },
           } : undefined;
           const systemPrompt = buildSystemPrompt(intent, locationCtx);
-          aiResponseText = await geminiService.generateResponse(userText, intent, systemPrompt);
+          aiResponseText = await geminiService.generateResponse(
+            userText,
+            intent,
+            systemPrompt,
+            locationCtx
+              ? { lat: locationCtx.gps.latitude, lng: locationCtx.gps.longitude, address: locationCtx.gps.address }
+              : undefined
+          );
         } catch (geminiErr) {
           logger.info('[AIService] Gemini unavailable, using domain safety guidance.');
         }

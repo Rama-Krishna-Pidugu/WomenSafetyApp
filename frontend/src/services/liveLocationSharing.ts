@@ -7,7 +7,7 @@
 
 import * as Location from "expo-location";
 import * as Battery from "expo-battery";
-import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getShareUrl } from "./trackingLinkService";
 import { getCachedProfile } from "./profileService";
 import { safetyCircleApi } from "../api/safetyCircleApi";
 import { emitIncidentEvent } from "./incidentSyncService";
@@ -106,12 +106,17 @@ export async function startLiveLocationSharing(
     watchSubscription = null;
   }
 
-  void emitIncidentEvent({
-    type: "LIVE_SHARING_STARTED",
-    incidentId: sessionId,
-    source: "LIVE_LOCATION",
-    data: { sessionId, isSos: !!options.isSos, trackingUrl: getTrackingShareLink(sessionId) },
-  });
+  // Resolve the stable share link in the background (3 s cap, offline fallback) so GPS start
+  // is never delayed by the network.
+  const shareLinkPromise = getTrackingShareLink(sessionId, options.isSos ? sessionId : undefined);
+  void shareLinkPromise.then((trackingUrl) =>
+    emitIncidentEvent({
+      type: "LIVE_SHARING_STARTED",
+      incidentId: sessionId,
+      source: "LIVE_LOCATION",
+      data: { sessionId, isSos: !!options.isSos, trackingUrl },
+    })
+  );
 
   // Request location permissions
   const { status } = await Location.requestForegroundPermissionsAsync();
@@ -163,7 +168,7 @@ export async function startLiveLocationSharing(
     }
   }, UPDATE_INTERVAL_MS);
 
-  return getTrackingShareLink(sessionId);
+  return shareLinkPromise;
 }
 
 /**
@@ -213,8 +218,8 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
 /**
  * Returns the shareable tracking link.
  */
-export function getTrackingShareLink(sessionId: string): string {
-  return getPublicTrackingUrl(sessionId);
+export async function getTrackingShareLink(sessionId: string, incidentId?: string): Promise<string> {
+  return getShareUrl(sessionId, { incidentId, timeoutMs: 3000 });
 }
 
 /**

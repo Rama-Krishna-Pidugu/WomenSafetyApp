@@ -1,20 +1,30 @@
 /**
- * Production-ready Google Gemini AI Service
- * Connects directly to Google Generative Language REST API when API key is provided,
- * with graceful fallback to intent-driven safety guidance.
- *
- * Security: NEVER logs or exposes API keys.
+ * AI chat service. Gemini is called ONLY through the backend proxy (POST /ai/chat); the API key
+ * lives server-side. On any failure/timeout the deterministic offline guidance below is used.
  */
 
 import { AISafetyIntent } from '../types/ai.types';
 import { logger } from '../../../utils/logger';
+import { apiClient } from '../../../api/apiClient';
+
+export const AI_CHAT_TIMEOUT_MS = 10000;
+
+export interface AIChatContext {
+  lat?: number;
+  lng?: number;
+  address?: string;
+}
+
+export interface AIChatHistoryItem {
+  role: 'user' | 'assistant';
+  text: string;
+}
 
 export class GeminiService {
   private static instance: GeminiService;
-  private apiKey: string | null = null;
 
   private constructor() {
-    logger.info('[GeminiService] Initialized.');
+    logger.info('[GeminiService] Initialized (backend proxy).');
   }
 
   public static getInstance(): GeminiService {
@@ -24,121 +34,50 @@ export class GeminiService {
     return GeminiService.instance;
   }
 
-  public setApiKey(key: string): void {
-    if (key && key.trim()) {
-      this.apiKey = key.trim();
-      logger.info('[GeminiService] Gemini API Key configured.');
-    }
-  }
-
-  private getApiKey(): string | null {
-    if (this.apiKey) return this.apiKey;
-    const envKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
-    if (envKey && typeof envKey === 'string' && envKey.trim().length > 0 && !envKey.startsWith('your-')) {
-      return envKey.trim();
-    }
-    return null;
-  }
-
+  /** The backend holds the key; the client can always attempt the call and falls back on failure. */
   public isConfigured(): boolean {
-    return Boolean(this.getApiKey());
+    return true;
   }
 
   /**
-   * Generate AI response using Google Gemini API or intelligent safety fallback
+   * Ask the backend AI proxy; fall back to deterministic safety guidance on any failure.
+   * `_systemPrompt` is accepted for interface compatibility (the backend owns the system prompt).
    */
   public async generateResponse(
     prompt: string,
     intent: AISafetyIntent,
-    systemPrompt?: string
+    _systemPrompt?: string,
+    context?: AIChatContext,
+    history?: AIChatHistoryItem[]
   ): Promise<string> {
-    const key = this.getApiKey();
-
-    if (!key) {
-      logger.info(`[GeminiService] No API key configured. Providing domain fallback for intent [${intent}].`);
-      return this.getIntentGuidance(prompt, intent);
-    }
-
     try {
-      logger.info(`[GeminiService] Requesting Gemini AI generation for intent [${intent}]...`);
+      const body: Record<string, unknown> = { message: prompt.slice(0, 2000) };
+      if (context && Object.values(context).some((v) => v !== undefined)) body.context = context;
+      if (history && history.length) body.history = history.slice(-10);
 
-      const fullPrompt = systemPrompt ? `${systemPrompt}\n\nUser: ${prompt}` : prompt;
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
-
-      // Primary: gemini-2.0-flash
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`;
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: fullPrompt }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 600,
-          },
-        }),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        // If 2.0-flash is unavailable, try gemini-1.5-flash
-        logger.warn(`[GeminiService] Primary model response status ${response.status}. Attempting fallback model...`);
-        const fallbackUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${key}`;
-        
-        const fbController = new AbortController();
-        const fbTimeoutId = setTimeout(() => fbController.abort(), 5000);
-        
-        const fbResponse = await fetch(fallbackUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 600 },
-          }),
-          signal: fbController.signal,
-        });
-        
-        clearTimeout(fbTimeoutId);
-
-        if (fbResponse.ok) {
-          const fbData = await fbResponse.json();
-          const text = fbData?.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text && text.trim()) {
-            return text.trim();
-          }
-        }
-
-        return this.getIntentGuidance(prompt, intent);
+      const response = await apiClient.post('/ai/chat', body, {
+        timeout: AI_CHAT_TIMEOUT_MS,
+        // Do not let the client's network retry multiply the wait.
+        _retryCount: 99,
+      } as any);
+      const reply = response?.data?.reply;
+      if (typeof reply === 'string' && reply.trim()) {
+        return reply.trim();
       }
-
-      const data = await response.json();
-      const replyText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-      if (replyText && replyText.trim()) {
-        return replyText.trim();
-      }
-
-      return this.getIntentGuidance(prompt, intent);
+      return this.fallbackOrThrow(prompt, intent);
     } catch (err: any) {
-      if (err.name === 'AbortError') {
-        logger.warn('[GeminiService] Gemini API call timed out (6s). Using fallback safety guidance.');
-      } else {
-        logger.error('[GeminiService] Gemini API request failed. Using fallback safety guidance:', err?.message || err);
-      }
-      return this.getIntentGuidance(prompt, intent);
+      logger.warn('[GeminiService] AI proxy unavailable, using fallback safety guidance:', err?.message || err);
+      return this.fallbackOrThrow(prompt, intent);
     }
+  }
+
+  /**
+   * Domain intents get deterministic guidance. For generic chat the canned text is not useful,
+   * so throw and let aiService use its richer offline fallback response.
+   */
+  private fallbackOrThrow(prompt: string, intent: AISafetyIntent): string {
+    if (intent === 'NORMAL_CHAT') throw new Error('AI proxy unavailable');
+    return this.getIntentGuidance(prompt, intent);
   }
 
   /**

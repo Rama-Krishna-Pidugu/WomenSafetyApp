@@ -35,7 +35,7 @@ import {
 import { contactStorageService } from "../services/contactStorageService";
 import { sendSilentSms } from "../services/sosNativeService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../services/liveLocationSharing";
-import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getShareUrl } from "../services/trackingLinkService";
 
 export type SafeRouteState = "search" | "results" | "loading" | "navigating";
 
@@ -333,7 +333,7 @@ export function SafeRouteScreen({
 
     const sessionId = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     setTrackingSessionId(sessionId);
-    await startLiveLocationSharing(sessionId);
+    const startedUrl = await startLiveLocationSharing(sessionId);
 
     if (!geofenceConfig.autoSendSms) {
       setSmsSentStatus("Live tracking active. Auto-SMS is turned off in Zone Settings.");
@@ -342,7 +342,7 @@ export function SafeRouteScreen({
 
     try {
       const contacts = await contactStorageService.getStoredEmergencyContacts();
-      const trackingUrl = getPublicTrackingUrl(sessionId);
+      const trackingUrl = startedUrl;
       const destinationClause = destinationName ? ` to ${destinationName}` : "";
       const smsMessage = `🛡️ Aegis Safety Live Tracking: I have started sharing my live location${destinationClause}. Track my real-time location live on map: ${trackingUrl}`;
 

@@ -7,8 +7,8 @@ touches user data. The HTML is a copy of ``web/track.html`` (a pytest guards aga
 """
 from pathlib import Path
 
-from fastapi import APIRouter
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 router = APIRouter(tags=["tracking"], include_in_schema=False)
 
@@ -34,3 +34,32 @@ async def track_page() -> HTMLResponse:
 @router.get("/track/{session_id}")
 async def track_page_by_id(session_id: str) -> HTMLResponse:  # noqa: ARG001 - id is read client-side from the path
     return _page()
+
+
+_NOT_FOUND_HTML = (
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>Link expired</title></head><body style=\"font-family:sans-serif;padding:2rem\">"
+    "<h1>This tracking link is not available</h1>"
+    "<p>It may have expired or the journey has ended.</p></body></html>"
+)
+
+
+@router.get("/t/{code}")
+async def short_link(code: str, request: Request):
+    """Public stable short link -> 302 to the live tracking page on the CURRENT base URL."""
+    from urllib.parse import quote
+
+    from app.core.logging import logger
+    from app.repositories.tracking_link_repository import TrackingLinkRepository
+    from app.services.base_url import resolve_base_url
+
+    try:
+        row = TrackingLinkRepository().resolve(code)
+    except Exception as err:  # noqa: BLE001 - store down: same page, no detail leaked
+        logger.error(f"short link lookup failed: {err}")
+        row = None
+    if not row:
+        return HTMLResponse(_NOT_FOUND_HTML, status_code=404, headers=_SECURITY_HEADERS)
+    target = f"{resolve_base_url(request)}/track.html?sessionId={quote(row['session_id'], safe='')}"
+    return RedirectResponse(target, status_code=302, headers=_SECURITY_HEADERS)

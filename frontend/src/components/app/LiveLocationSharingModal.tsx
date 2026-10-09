@@ -29,7 +29,7 @@ import { Badge } from "../ds/Badge";
 import { Card } from "../ds/Card";
 import { LiveTrackingMapView, LatLng, RoutePolyline } from "./LiveTrackingMapView";
 import { useEmergencyContacts } from "../../hooks/useEmergencyContacts";
-import { getPublicTrackingUrl } from "../../utils/trackingUrl";
+import { getShareUrl } from "../../services/trackingLinkService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../../services/liveLocationSharing";
 
 export interface LiveLocationSharingModalProps {
@@ -88,13 +88,12 @@ export function LiveLocationSharingModal({
 
   const handleStartSharing = async () => {
     try {
-      await startLiveLocationSharing(sessionId);
+      const trackingUrl = await startLiveLocationSharing(sessionId);
       setIsSharingActive(true);
       setStartTime(new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       onSharingStateChange?.(true);
 
       // Prompt native share immediately for convenience
-      const trackingUrl = getPublicTrackingUrl(sessionId);
       const destinationClause = destinationName ? ` to ${destinationName}` : "";
       await Share.share({
         message: `🛡️ Live Safety Tracking: Follow my journey live${destinationClause}: ${trackingUrl}`,
@@ -136,7 +135,7 @@ export function LiveLocationSharingModal({
   }, [isSharingActive, selectedDurationOption.minutes]);
 
   const handleNativeShare = async () => {
-    const trackingUrl = getPublicTrackingUrl(sessionId);
+    const trackingUrl = await getShareUrl(sessionId);
     const destinationClause = destinationName ? ` to ${destinationName}` : "";
     try {
       await Share.share({

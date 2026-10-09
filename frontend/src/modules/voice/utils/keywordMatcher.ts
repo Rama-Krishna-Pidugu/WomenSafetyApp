@@ -55,28 +55,42 @@ export const normalizeText = (text: string): string => {
 };
 
 /**
+ * Matches at or above this score are "high confidence" (exact phrase or whole-word
+ * containment) and may trigger on their own. Lower scores are fuzzy/partial matches that
+ * callers must confirm a second time.
+ */
+export const HIGH_CONFIDENCE_MATCH = 0.9;
+
+const containsWholePhrase = (input: string, target: string): boolean =>
+  ` ${input} `.includes(` ${target} `);
+
+/**
  * Unit-Testable Helper: Calculate match confidence score (0.0 to 1.0)
+ *  - 1.0  exact phrase
+ *  - 0.95 phrase appears in the input as whole words ("please help me now")
+ *  - <0.9 anything weaker (sub-word substrings, fragments, scrambled word overlap)
  */
 export const calculateMatchScore = (normalizedInput: string, normalizedTarget: string): number => {
   if (!normalizedInput || !normalizedTarget) return 0.0;
 
-  // Exact match
   if (normalizedInput === normalizedTarget) return 1.0;
 
-  // Input contains full target phrase
-  if (normalizedInput.includes(normalizedTarget)) return 0.95;
+  if (containsWholePhrase(normalizedInput, normalizedTarget)) return 0.95;
 
-  // Target phrase contains input (for short speech snippets)
-  if (normalizedTarget.includes(normalizedInput) && normalizedInput.length >= 3) return 0.85;
+  // Input is a whole-word fragment of the target phrase, e.g. "save" for "save me".
+  if (containsWholePhrase(normalizedTarget, normalizedInput) && normalizedInput.length >= 3) return 0.85;
 
-  // Word token overlap matching
+  // Sub-word substring match ("helpful" contains "help"): weak, needs confirmation.
+  if (normalizedInput.includes(normalizedTarget)) return 0.7;
+
+  // Word token overlap matching (never reaches HIGH_CONFIDENCE_MATCH)
   const inputWords = new Set(normalizedInput.split(' '));
   const targetWords = normalizedTarget.split(' ');
   const matchedCount = targetWords.filter(w => inputWords.has(w)).length;
 
   if (targetWords.length > 0 && matchedCount > 0) {
     const ratio = matchedCount / targetWords.length;
-    return Math.min(0.9, ratio * 0.9);
+    return Math.min(0.85, ratio * 0.85);
   }
 
   return 0.0;

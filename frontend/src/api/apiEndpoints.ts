@@ -26,6 +26,21 @@ export const API_ENDPOINTS = {
   // Notifications
   NOTIFICATIONS_SEND: '/api/v1/notifications/send',
 
+  // Safe Journey (docs/superpowers/specs/2026-10-09-safe-journey-design.md)
+  JOURNEYS: '/api/v1/journeys',
+  journeyById: (id: string) => `/api/v1/journeys/${encodeURIComponent(id)}`,
+  journeyPing: (id: string) => `/api/v1/journeys/${encodeURIComponent(id)}/ping`,
+  journeyEvents: (id: string) => `/api/v1/journeys/${encodeURIComponent(id)}/events`,
+  journeyEscalate: (id: string) => `/api/v1/journeys/${encodeURIComponent(id)}/escalate`,
+  journeyEnd: (id: string) => `/api/v1/journeys/${encodeURIComponent(id)}/end`,
+
+  // Behavior analysis — Module 18
+  BEHAVIOR_EVENTS: '/api/v1/behavior/events',
+
+  // Stable tracking links
+  TRACKING_LINKS: '/api/v1/tracking/links',
+  TRACKING_BASE_URL: '/api/v1/tracking/base-url',
+
   // Auth
   AUTH_VERIFY_TOKEN: '/api/v1/auth/verify-token',
 } as const;

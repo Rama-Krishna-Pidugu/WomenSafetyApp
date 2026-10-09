@@ -30,7 +30,7 @@ import { sendSilentSms, makeSilentCall } from "./sosNativeService";
 import { auth } from "./firebaseConfig";
 import { syncIncidentEvent } from "./incidentSyncService";
 import { API_BASE_URL } from "../api/config";
-import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getShareUrl } from "./trackingLinkService";
 import { getMyProfile, getCachedProfile } from "./profileService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "./liveLocationSharing";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
@@ -46,7 +46,7 @@ import { processUploadQueue } from "./evidenceUploadService";
 // Types
 // ──────────────────────────────────────────────────────────────
 
-export type SOSTriggerSource = "BUTTON" | "SHAKE";
+export type SOSTriggerSource = "BUTTON" | "SHAKE" | "VOICE" | "JOURNEY";
 
 export type SOSIncidentStatus = "active" | "resolved" | "cancelled";
 
@@ -415,7 +415,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   const mapsLink = location
     ? `https://maps.google.com/?q=${location.lat},${location.lon}`
     : "Location acquiring...";
-  const trackingLink = getPublicTrackingUrl(incidentId);
+  // Stable short link from the backend; 3 s cap then offline fallback so the SMS is never delayed.
+  const trackingLink = await getShareUrl(incidentId, { incidentId, timeoutMs: 3000 });
   const timeStr = new Date().toLocaleTimeString("en-IN", {
     hour: "2-digit",
     minute: "2-digit",

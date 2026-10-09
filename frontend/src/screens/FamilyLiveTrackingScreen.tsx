@@ -20,7 +20,7 @@ import { AppButton } from "../components/ds/AppButton";
 import { LiveTrackingMapView, LatLng } from "../components/app/LiveTrackingMapView";
 import { getLiveLocation, stopLiveLocationSharing } from "../services/liveLocationSharing";
 import { locationService } from "../modules/location/services/locationService";
-import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getShareUrl } from "../services/trackingLinkService";
 
 export function FamilyLiveTrackingScreen({
   sessionId = "trk_demo",
@@ -95,7 +95,7 @@ export function FamilyLiveTrackingScreen({
 
   const handleShareTrackingLink = async () => {
     try {
-      const trackingUrl = getPublicTrackingUrl(sessionId);
+      const trackingUrl = await getShareUrl(sessionId);
       await Share.share({
         message: `🛡️ Live Safety Tracking: ${userName} is currently traveling to ${destinationName}. Track live location on map: ${trackingUrl}`,
       });
