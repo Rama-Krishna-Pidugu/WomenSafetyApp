@@ -47,6 +47,6 @@ class DeviceService:
     def get_user_devices(self, user_id: str) -> List[Dict[str, Any]]:
         return self.device_repo.get_user_devices(user_id)
 
-    def deactivate_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+    def deactivate_device(self, device_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         logger.info(f"Deactivating device {device_id} (logout)")
-        return self.device_repo.deactivate_device(device_id)
+        return self.device_repo.deactivate_device(device_id, user_id)

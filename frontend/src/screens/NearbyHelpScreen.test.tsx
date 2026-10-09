@@ -2,6 +2,10 @@ import React from "react";
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react-native";
 import { NearbyHelpScreen } from "./NearbyHelpScreen";
 
+jest.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+
 jest.mock("../components/app/LiveTrackingMapView", () => {
   const React = require("react");
   const { View } = require("react-native");

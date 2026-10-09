@@ -10,13 +10,15 @@ from app.schemas.notification import (
 from app.services.notification.notification_service import NotificationService
 from app.repositories.notification_repository import NotificationRepository
 from app.db.session import get_db
+from app.core.security import get_current_firebase_uid
 
 router = APIRouter(prefix="/notifications", tags=["Notification Infrastructure"])
 
 @router.post("/send", status_code=status.HTTP_201_CREATED)
 async def send_single_notification(
     payload: NotificationSendRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _uid: str = Depends(get_current_firebase_uid),
 ):
     """
     Send push notification to a single FCM device token or user.
@@ -41,7 +43,8 @@ async def send_single_notification(
 @router.post("/send-multicast", status_code=status.HTTP_201_CREATED)
 async def send_multicast_notification(
     payload: MulticastNotificationRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _uid: str = Depends(get_current_firebase_uid),
 ):
     """
     Send multicast push notifications to multiple FCM device tokens.
@@ -61,7 +64,8 @@ async def send_multicast_notification(
 @router.get("/history", response_model=List[NotificationLogResponse])
 async def get_notification_history(
     limit: int = 50,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _uid: str = Depends(get_current_firebase_uid),
 ):
     """
     Retrieve history log of sent notifications.

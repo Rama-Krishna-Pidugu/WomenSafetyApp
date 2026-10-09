@@ -21,12 +21,11 @@ APP_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
 def _app_session_secret() -> bytes:
-    secret = (
-        getattr(settings, "APP_SESSION_SECRET", None)
-        or settings.SUPABASE_KEY
-        or settings.FIREBASE_PROJECT_ID
-        or "aegis-development-session-secret"
-    )
+    secret = settings.APP_SESSION_SECRET
+    if not secret:
+        if not settings.DEBUG:
+            raise RuntimeError("APP_SESSION_SECRET must be set when DEBUG is off")
+        secret = "aegis-development-session-secret"
     return secret.encode("utf-8")
 
 
@@ -100,9 +99,6 @@ async def get_current_firebase_identity(authorization: Optional[str] = Header(No
     Verifies the Firebase ID token from the `Authorization: Bearer <token>` header
     and returns the caller's real Firebase UID plus phone number (when available).
     """
-
-
-async def get_current_firebase_identity(authorization: Optional[str] = Header(None)) -> FirebaseIdentity:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
 
@@ -134,6 +130,9 @@ async def get_current_firebase_identity(authorization: Optional[str] = Header(No
                     logger.error(f"Dev-mode JWT decode fallback failed: {exc}")
             raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
     else:
+        if not settings.DEBUG:
+            logger.error("Firebase Admin SDK unavailable and DEBUG is off - rejecting token")
+            raise HTTPException(status_code=503, detail="Authentication service unavailable")
         logger.warning("Firebase Admin SDK unavailable - decoding JWT without signature verification (DEV MODE)")
         try:
             identity = _extract_identity_from_unverified_token(token)

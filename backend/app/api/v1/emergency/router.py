@@ -127,14 +127,18 @@ async def trigger_sos_incident(
     )
     # Notifies the user's Safety Circle (trusted contacts) - this is the new path; previously
     # nothing in this endpoint reached the Safety Circle at all.
-    notification_service.dispatch_safety_event(
-        user_id=payload.user_id,
-        event_type="SOS_ACTIVATED",
-        title="🚨 SOS Activated",
-        body=f"Your trusted contact triggered an SOS at Lat: {payload.latitude}, Lng: {payload.longitude}",
-        data={"latitude": payload.latitude, "longitude": payload.longitude},
-        severity="CRITICAL",
-    )
+    try:
+        notification_service.dispatch_safety_event(
+            user_id=payload.user_id,
+            event_type="SOS_ACTIVATED",
+            title="🚨 SOS Activated",
+            body=f"Your trusted contact triggered an SOS at Lat: {payload.latitude}, Lng: {payload.longitude}",
+            data={"latitude": payload.latitude, "longitude": payload.longitude},
+            severity="CRITICAL",
+        )
+    except Exception as err:
+        # A failed Safety Circle fan-out (e.g. Supabase unconfigured) must never fail the SOS itself.
+        logger.error(f"Safety Circle dispatch failed for SOS of user {payload.user_id}: {err}")
 
     return SOSIncidentResponse(
         id="sos-456",
@@ -148,7 +152,12 @@ async def trigger_sos_incident(
 
 
 @router.post("/incidents/sync", status_code=status.HTTP_200_OK)
-async def sync_incident_event(payload: IncidentSyncPayload):
+async def sync_incident_event(
+    payload: IncidentSyncPayload,
+    current_uid: str = Depends(get_current_firebase_uid),
+):
+    if payload.firebaseUid != current_uid:
+        raise HTTPException(status_code=403, detail="Cannot sync incidents for another user")
     event_id = str(uuid.uuid4())
     occurred_at_iso = datetime.fromtimestamp(payload.occurredAt / 1000, tz=timezone.utc).isoformat()
     started_at_iso = datetime.fromtimestamp(payload.startedAt / 1000, tz=timezone.utc).isoformat()
@@ -178,7 +187,10 @@ async def sync_incident_event(payload: IncidentSyncPayload):
 @router.get("/incidents/history", status_code=status.HTTP_200_OK)
 async def get_incident_history(
     firebaseUid: str = Query(..., description="Firebase UID of the requesting user"),
+    current_uid: str = Depends(get_current_firebase_uid),
 ):
+    if firebaseUid != current_uid:
+        raise HTTPException(status_code=403, detail="Cannot read incident history of another user")
     events = [e for e in _incident_events if e.get("firebaseUid") == firebaseUid]
     seen: Dict[str, Any] = {}
     for ev in events:

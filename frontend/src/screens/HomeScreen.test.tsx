@@ -42,8 +42,7 @@ describe("HomeScreen", () => {
     expect(screen.getByText("Safe Route")).toBeTruthy();
     expect(screen.getByText("Live Map")).toBeTruthy();
     expect(screen.getByText("Share Live")).toBeTruthy();
-    expect(screen.getByText("Nearby Police")).toBeTruthy();
-    expect(screen.getByText("Hospitals")).toBeTruthy();
+    expect(screen.getByText("Nearby Help")).toBeTruthy();
     expect(screen.getByText("AI Assistant")).toBeTruthy();
   });
 

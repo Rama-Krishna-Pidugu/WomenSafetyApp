@@ -38,8 +38,11 @@ async def deactivate_device(payload: DeviceDeactivateRequest, current_uid: str =
     Deactivate a device (e.g. on logout), stopping further push notifications to it.
     """
     try:
+        caller = UserRepository().get_by_firebase_uid(current_uid)
+        if not caller:
+            raise HTTPException(status_code=403, detail="Unknown caller")
         service = DeviceService()
-        device = service.deactivate_device(payload.device_id)
+        device = service.deactivate_device(payload.device_id, caller["id"])
         if not device:
             raise HTTPException(status_code=404, detail="Device not found")
         logger.info(f"Device deactivated successfully: {device['device_id']}")

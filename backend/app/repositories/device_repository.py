@@ -137,11 +137,14 @@ class DeviceRepository:
         result = client.table(TABLE).select("*").eq("user_id", user_id).execute()
         return result.data or []
 
-    def deactivate_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+    def deactivate_device(self, device_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         client = self._client()
-        result = client.table(TABLE).update(
+        query = client.table(TABLE).update(
             {"is_active": False, "updated_at": self._now()}
-        ).eq("device_id", device_id).execute()
+        ).eq("device_id", device_id)
+        if user_id:
+            query = query.eq("user_id", user_id)
+        result = query.execute()
         if not result.data:
             return None
         logger.info(f"Device {device_id} deactivated")

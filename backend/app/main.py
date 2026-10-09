@@ -14,7 +14,7 @@ from app.middleware import RequestLoggingMiddleware
 if settings.SENTRY_DSN:
     sentry_sdk.init(
         dsn=settings.SENTRY_DSN,
-        send_default_pii=True,
+        send_default_pii=False,
         traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
     )
     logger.info("Sentry SDK initialized successfully.")
@@ -54,11 +54,12 @@ app.add_middleware(
 
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 
-@app.get("/sentry-debug")
-async def trigger_error():
-    zero = int("0")
-    division_by_zero = 1 / zero
-    return {"result": division_by_zero}
+if settings.DEBUG:
+    @app.get("/sentry-debug")
+    async def trigger_error():
+        zero = int("0")
+        division_by_zero = 1 / zero
+        return {"result": division_by_zero}
 
 @app.get("/")
 async def root():

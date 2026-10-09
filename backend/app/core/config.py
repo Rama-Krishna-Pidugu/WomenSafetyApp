@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "Aegis AI Women Safety Backend"
     VERSION: str = "1.0.0"
     API_V1_STR: str = "/api/v1"
-    DEBUG: bool = True
+    DEBUG: bool = False
+    APP_SESSION_SECRET: Optional[str] = None
     
     # Firebase
     FIREBASE_PROJECT_ID: Optional[str] = "women-safety-3d446"
@@ -41,8 +42,8 @@ class Settings(BaseSettings):
     SUPABASE_URL: Optional[str] = None
     SUPABASE_KEY: Optional[str] = None
     # Sentry Error Tracking
-    SENTRY_DSN: Optional[str] = "https://beda47cfdbf07ea0d0b31194a15db38d@o4511977779036161.ingest.us.sentry.io/4511977828974592"
-    SENTRY_TRACES_SAMPLE_RATE: float = 1.0
+    SENTRY_DSN: Optional[str] = None
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.1
 
     model_config = {
         "env_file": ".env",
