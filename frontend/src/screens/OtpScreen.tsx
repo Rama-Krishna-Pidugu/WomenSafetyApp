@@ -5,7 +5,6 @@ import { getMyProfile, clearCurrentProfile } from "../services/profileService";
 import { AuroraHalo } from "../components/ds/Aurora";
 import { AppButton } from "../components/ds/AppButton";
 import { NavBar } from "../components/ds/NavBar";
-import { SuccessCheck } from "../components/ds/SuccessCheck";
 import { colors } from "../theme/tokens";
 import { useAuth } from "../context";
 
@@ -60,9 +59,8 @@ export function OtpScreen({
           : "";
 
   const [code, setCode] = useState(initial);
-  const [hasExistingProfile, setHasExistingProfile] = useState(false);
-  const [phase, setPhase] = useState<"idle" | "loading" | "error" | "success">(
-    state === "error" ? "error" : state === "loading" ? "loading" : state === "success" ? "success" : "idle",
+  const [phase, setPhase] = useState<"idle" | "loading" | "error">(
+    state === "error" ? "error" : state === "loading" ? "loading" : "idle",
   );
   const [seconds, setSeconds] = useState(28);
   const inputRef = useRef<TextInput>(null);
@@ -87,9 +85,7 @@ export function OtpScreen({
         clearCurrentProfile();
         const profile = await getMyProfile(true);
         const exists = !!profile;
-        setHasExistingProfile(exists);
-        setPhase("success");
-        setTimeout(() => onVerified?.(exists), 1400);
+        onVerified?.(exists);
       } else {
         setPhase("error");
         Alert.alert(
@@ -102,22 +98,6 @@ export function OtpScreen({
       Alert.alert("Verification failed", err.message || "Invalid verification code.");
     }
   };
-
-  if (phase === "success") {
-    return (
-      <SafeAreaView style={styles.screen}>
-        <View style={styles.successCenter}>
-          <SuccessCheck />
-          <Text style={styles.successTitle}>Number verified</Text>
-          <Text style={styles.successBody}>
-            {hasExistingProfile
-              ? "Welcome back! Profile found — taking you to Home..."
-              : "Let's finish setting up your safety profile."}
-          </Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
 
   return (
     <SafeAreaView style={styles.screen}>
@@ -203,16 +183,5 @@ const styles = StyleSheet.create({
   resendCount: { fontWeight: "500", color: colors.foreground },
   resendButton: { fontSize: 15, fontWeight: "600", color: colors.primary },
   footer: { paddingHorizontal: 32, paddingBottom: 16 },
-  successCenter: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 40 },
-  successTitle: {
-    marginTop: 32,
-    fontSize: 28,
-    lineHeight: 32,
-    fontWeight: "600",
-    letterSpacing: -0.84,
-    color: colors.foreground,
-    textAlign: "center",
-  },
-  successBody: { marginTop: 12, fontSize: 16, lineHeight: 26, color: colors.mutedForeground, textAlign: "center" },
 });
 

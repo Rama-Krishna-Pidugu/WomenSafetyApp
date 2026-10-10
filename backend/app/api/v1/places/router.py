@@ -23,15 +23,16 @@ async def nearby_safe_places(
     radius_m: int = Query(8000, ge=100, le=25000),
     kinds: Optional[str] = Query(
         None,
-        description="Comma separated: police,hospital,shelter,pharmacy,fire_station,atm,store",
+        description="Comma separated: police,hospital,shelter,pharmacy,fire_station,atm,store,ambulance,women_support,ngo,transport",
     ),
-    limit: int = Query(12, ge=1, le=40),
+    limit: int = Query(12, ge=1, le=200),
+    per_kind_cap: Optional[int] = Query(None, ge=1, le=40, description="Max places returned per kind"),
 ) -> NearbyPlacesResponse:
     """Real-time nearest safe facilities from OpenStreetMap (live query)."""
     selected: Optional[List[str]] = None
     if kinds:
         selected = [kind.strip() for kind in kinds.split(",") if kind.strip()]
-    return await find_nearby_places(lat, lng, radius_m, selected, limit)
+    return await find_nearby_places(lat, lng, radius_m, selected, limit, per_kind_cap)
 
 
 @router.get("/safe-routes", response_model=SafeRoutesResponse)

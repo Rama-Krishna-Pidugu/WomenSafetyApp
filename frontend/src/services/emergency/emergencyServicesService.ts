@@ -16,6 +16,7 @@ import {
   NormalizedEmergencyService,
 } from "./emergencyServiceTypes";
 import { OverpassService, RawOsmElement } from "./overpassService";
+import { reportApiFailure } from "../../utils/sentry";
 import { isOpenNow } from "./openingHours";
 
 const CACHE_STORAGE_KEY = "@aegis_emergency_services_cache_v1";
@@ -26,6 +27,40 @@ interface CacheEntry {
   longitude: number;
   timestamp: number;
   services: NormalizedEmergencyService[];
+}
+
+// lazy: keeps importers free of the auth stack at load time
+const apiClient = {
+  get: (...a: any[]) => require("../../api/apiClient").apiClient.get(...a),
+};
+
+const BACKEND_KIND_BY_CATEGORY: Record<EmergencyServiceCategory, string> = {
+  POLICE: "police",
+  HOSPITAL: "hospital",
+  AMBULANCE: "ambulance",
+  WOMEN_SUPPORT: "women_support",
+  NGO: "ngo",
+  PUBLIC_TRANSPORT: "transport",
+};
+const CATEGORY_BY_BACKEND_KIND = Object.fromEntries(
+  Object.entries(BACKEND_KIND_BY_CATEGORY).map(([cat, kind]) => [kind, cat]),
+) as Record<string, EmergencyServiceCategory>;
+// Order matters server-side: an element matching two kinds is filed under the first one.
+const BACKEND_KINDS = ["police", "hospital", "ambulance", "women_support", "ngo", "transport"].join(",");
+const BACKEND_TIMEOUT_MS = 25000;
+
+interface BackendPlace {
+  id: string;
+  kind: string;
+  name: string;
+  lat: number;
+  lng: number;
+  address?: string | null;
+  phone?: string | null;
+  opening_hours?: string | null;
+  website?: string | null;
+  operator?: string | null;
+  osm_id?: number | null;
 }
 
 /**
@@ -80,8 +115,16 @@ class EmergencyServicesServiceClass {
     }
 
     try {
-      const rawResults = await OverpassService.queryEmergencyPois(latitude, longitude, radiusMeters);
-      const normalized = this.normalizeOsmResults(rawResults, latitude, longitude);
+      // 1) Our backend: caches, races several map servers and has a second data source.
+      // 2) Direct Overpass from the phone, only if the backend is unreachable or has nothing.
+      let normalized = await this.fetchFromBackend(latitude, longitude, radiusMeters).catch((err) => {
+        console.warn("[EmergencyServicesService] Backend places lookup failed, trying Overpass directly:", err?.message ?? err);
+        return null;
+      });
+      if (!normalized) {
+        const rawResults = await OverpassService.queryEmergencyPois(latitude, longitude, radiusMeters);
+        normalized = this.normalizeOsmResults(rawResults, latitude, longitude);
+      }
       const entry = await this.setCachedResults(cacheKey, latitude, longitude, normalized);
       return {
         services: this.filterAndSort(normalized, latitude, longitude, category),
@@ -90,6 +133,7 @@ class EmergencyServicesServiceClass {
       };
     } catch (err) {
       console.warn("[EmergencyServicesService] Overpass query failed:", err);
+      reportApiFailure("http", err, { method: "POST", url: "overpass (OpenStreetMap)" });
       const fallback = await this.getCachedEntry(cacheKey, latitude, longitude, true);
       if (fallback) {
         return {
@@ -100,6 +144,51 @@ class EmergencyServicesServiceClass {
       }
       throw err;
     }
+  }
+
+  /** Returns null when the backend had no usable data (so the caller can fall back). */
+  private async fetchFromBackend(
+    latitude: number,
+    longitude: number,
+    radiusMeters: number,
+  ): Promise<NormalizedEmergencyService[] | null> {
+    const res = await apiClient.get("/api/v1/places/nearby", {
+      params: {
+        lat: latitude,
+        lng: longitude,
+        radius_m: Math.max(100, Math.min(25000, Math.round(radiusMeters))),
+        kinds: BACKEND_KINDS,
+        limit: 200,
+        per_kind_cap: 30,
+      },
+      timeout: BACKEND_TIMEOUT_MS,
+    });
+    const places: BackendPlace[] = res?.data?.places ?? [];
+    if (res?.data?.source === "unavailable" || places.length === 0) return null;
+
+    const out: NormalizedEmergencyService[] = [];
+    for (const p of places) {
+      const type = CATEGORY_BY_BACKEND_KIND[p.kind];
+      if (!type) continue;
+      out.push({
+        id: p.id,
+        name: p.name,
+        type,
+        latitude: p.lat,
+        longitude: p.lng,
+        address: p.address ?? undefined,
+        phone: p.phone ?? undefined,
+        distanceKm: calculateHaversineDistanceKm(latitude, longitude, p.lat, p.lng),
+        source: "openstreetmap",
+        metadata: {
+          osmId: p.osm_id ?? undefined,
+          operator: p.operator ?? undefined,
+          website: p.website ?? undefined,
+          openingHours: p.opening_hours ?? undefined,
+        },
+      });
+    }
+    return out;
   }
 
   public async getNearbyServices(options: EmergencySearchOptions): Promise<NormalizedEmergencyService[]> {

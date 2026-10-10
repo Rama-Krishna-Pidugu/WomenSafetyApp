@@ -38,7 +38,7 @@ PHOTON_MIN_KINDS = 3
 TOTAL_BUDGET_S = 12.0
 COOLDOWN_S = 60.0
 CACHE_TTL_S = 60.0
-MAX_KINDS = 8
+MAX_KINDS = 10
 
 # kind -> OSM tag filters matched by Overpass
 KIND_TAGS: Dict[str, Tuple[Tuple[str, str], ...]] = {
@@ -49,6 +49,15 @@ KIND_TAGS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "fire_station": (("amenity", "fire_station"),),
     "atm": (("amenity", "atm"),),
     "store": (("shop", "convenience"), ("shop", "supermarket")),
+    # Nearby Help categories
+    "ambulance": (("emergency", "ambulance_station"), ("amenity", "ambulance_station")),
+    "women_support": (
+        ("social_facility:for", "woman"),
+        ("social_facility:for", "women"),
+        ("social_facility:for", "girl"),
+    ),
+    "ngo": (("office", "ngo"), ("amenity", "community_centre"), ("amenity", "social_facility")),
+    "transport": (("railway", "station"), ("railway", "halt"), ("public_transport", "station"), ("highway", "bus_stop")),
 }
 
 # Overpass returns elements in arbitrary order; keep at most this many per kind
@@ -61,6 +70,10 @@ PER_KIND_CAPS: Dict[str, int] = {
     "fire_station": 3,
     "atm": 2,
     "store": 2,
+    "ambulance": 4,
+    "women_support": 6,
+    "ngo": 6,
+    "transport": 6,
 }
 
 DEFAULT_KINDS: Tuple[str, ...] = (
@@ -80,6 +93,10 @@ KIND_LABELS: Dict[str, str] = {
     "fire_station": "Fire Station",
     "atm": "ATM",
     "store": "24/7 Store",
+    "ambulance": "Ambulance Station",
+    "women_support": "Women's Help & Support Center",
+    "ngo": "Community Support NGO",
+    "transport": "Transit Station",
 }
 
 # kind -> search keywords for the Photon fallback, and OSM values Photon must
@@ -141,15 +158,16 @@ def _normalise_kinds(kinds: Optional[Sequence[str]]) -> List[str]:
     return requested[:MAX_KINDS]
 
 
-def _overpass_ql(kinds: Sequence[str], lat: float, lng: float, radius_m: int) -> str:
-    clauses: List[str] = []
-    for kind in kinds:
+def _overpass_ql(kinds: Sequence[str], lat: float, lng: float, radius_m: int, per_kind: int = 40) -> str:
+    """One `out` block per kind, so a dense kind (bus stops, ATMs) cannot crowd out police stations."""
+    blocks: List[str] = []
+    for i, kind in enumerate(kinds):
+        clauses = ""
         for key, value in KIND_TAGS[kind]:
-            clauses.append(f'node["{key}"="{value}"](around:{radius_m},{lat},{lng});')
-            clauses.append(f'way["{key}"="{value}"](around:{radius_m},{lat},{lng});')
-    return (
-        "[out:json][timeout:10];(" + "".join(clauses) + ");out center 150;"
-    )
+            clauses += f'node["{key}"="{value}"](around:{radius_m},{lat},{lng});'
+            clauses += f'way["{key}"="{value}"](around:{radius_m},{lat},{lng});'
+        blocks.append(f"({clauses})->.k{i};.k{i} out center {per_kind};")
+    return "[out:json][timeout:10];" + "".join(blocks)
 
 
 async def _first_success(
@@ -282,6 +300,9 @@ def _parse_overpass(
                 "phone": phone,
                 "open_24h": (tags.get("opening_hours") == "24/7") or None,
                 "emergency": (tags.get("emergency") in ("yes", "designated")) or None,
+                "opening_hours": tags.get("opening_hours"),
+                "website": tags.get("website") or tags.get("contact:website"),
+                "operator": tags.get("operator"),
                 "osm_id": element.get("id"),
             }
         )
@@ -412,16 +433,21 @@ async def find_nearby_places(
     radius_m: int = 8000,
     kinds: Optional[Sequence[str]] = None,
     limit: int = 12,
+    per_kind_cap: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Return real nearby safe facilities sorted by distance."""
+    """Return real nearby safe facilities sorted by distance.
+
+    ``per_kind_cap`` overrides the default per-kind cap (used by the Nearby Help screen, which
+    wants a full list for each category).
+    """
     selected_kinds = _normalise_kinds(kinds)
     per_kind = max(3, math.ceil(limit / max(1, len(selected_kinds))) + 2)
-    cache_key = f"{round(lat, 3)}:{round(lng, 3)}:{radius_m}:{','.join(selected_kinds)}:{limit}"
+    cache_key = f"{round(lat, 3)}:{round(lng, 3)}:{radius_m}:{','.join(selected_kinds)}:{limit}:{per_kind_cap}"
     cached = _cache_get(cache_key)
     if cached is not None:
         return dict(cached, source="cache")
 
-    overpass_task = asyncio.create_task(_overpass_fetch(_overpass_ql(selected_kinds, lat, lng, radius_m)))
+    overpass_task = asyncio.create_task(_overpass_fetch(_overpass_ql(selected_kinds, lat, lng, radius_m, per_kind_cap or 40)))
     photon_task = asyncio.create_task(_photon_fetch(selected_kinds, lat, lng, radius_m, per_kind))
     pending: Set[asyncio.Task] = {overpass_task, photon_task}
     elements: Optional[List[Dict[str, Any]]] = None
@@ -489,7 +515,7 @@ async def find_nearby_places(
             continue
         seen.add(key)
         kind_count = per_kind_counts.get(place["kind"], 0)
-        if kind_count >= PER_KIND_CAPS.get(place["kind"], 3):
+        if kind_count >= (per_kind_cap or PER_KIND_CAPS.get(place["kind"], 3)):
             continue
         per_kind_counts[place["kind"]] = kind_count + 1
         deduped.append(place)

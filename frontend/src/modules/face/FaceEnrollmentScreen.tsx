@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Alert, BackHandler, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ScanFace } from "lucide-react-native";
 
+import { useCameraPermissions } from "expo-camera";
+
 import { colors } from "../../theme/tokens";
 import { AppButton } from "../../components/ds/AppButton";
 
@@ -21,12 +23,38 @@ interface Props {
  */
 export function FaceEnrollmentScreen({ onEnrolled }: Props) {
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [requestingPermission, setRequestingPermission] = useState(false);
 
   // Compulsory step: swallow the Android hardware back button.
   useEffect(() => {
     const sub = BackHandler.addEventListener("hardwareBackPress", () => true);
     return () => sub.remove();
   }, []);
+
+  const handleStartEnrollment = async () => {
+    if (permission?.granted) {
+      setCameraOpen(true);
+      return;
+    }
+
+    try {
+      setRequestingPermission(true);
+      const res = await requestPermission();
+      if (res?.granted) {
+        setCameraOpen(true);
+      } else {
+        Alert.alert(
+          "Camera Permission Required",
+          "Camera access is required to take your photo and register your face for SOS verification. Please allow camera access.",
+        );
+      }
+    } catch (err) {
+      logger.error("[FaceEnrollment] Failed to request camera permission:", err);
+    } finally {
+      setRequestingPermission(false);
+    }
+  };
 
   const enroll = async (uri: string) => {
     try {
@@ -65,7 +93,11 @@ export function FaceEnrollmentScreen({ onEnrolled }: Props) {
 
       <FacePrivacyNotice />
 
-      <AppButton onPress={() => setCameraOpen(true)} style={styles.cta}>
+      <AppButton
+        onPress={handleStartEnrollment}
+        loading={requestingPermission}
+        style={styles.cta}
+      >
         I understand — register my face
       </AppButton>
     </ScrollView>

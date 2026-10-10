@@ -150,7 +150,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
   chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
   mapWrap: { flex: 1 },
-  overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background + 'cc' },
+  overlay: { ...(StyleSheet.absoluteFill as any), alignItems: 'center', justifyContent: 'center', backgroundColor: colors.background + 'cc' },
   overlayPassive: { position: 'absolute', left: 0, right: 0, top: 0, alignItems: 'center', backgroundColor: colors.background + 'e6' },
   sheet: { padding: 16, gap: 8, borderTopLeftRadius: 20, borderTopRightRadius: 20, backgroundColor: colors.background, borderTopWidth: 1, borderColor: colors.border },
   grabber: { alignSelf: 'center', width: 36, height: 4, borderRadius: 2, backgroundColor: colors.border },

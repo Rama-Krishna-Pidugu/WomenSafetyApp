@@ -17,6 +17,8 @@ import {
   X,
 } from "lucide-react-native";
 
+import { useCameraPermissions } from "expo-camera";
+
 import { colors, radii } from "../../theme/tokens";
 import { AppButton } from "../../components/ds/AppButton";
 import { Card } from "../../components/ds/Card";
@@ -30,14 +32,21 @@ import { logger } from '../../utils/logger';
 
 interface Props {
   onDone: () => void;
+  /**
+   * Adding a person is allowed only after the owner proves it's them. When the owner already has a
+   * registered face, the screen hands the "continue" step to this callback, which runs the face
+   * check and then calls `proceed`. Browsing the list never needs it.
+   */
+  onRequireVerify?: (proceed: () => void) => void;
 }
 
 type RegistrationStep = "list" | "camera";
 
-export function FaceRegistrationScreen({ onDone }: Props) {
+export function FaceRegistrationScreen({ onDone, onRequireVerify }: Props) {
   const [faces, setFaces] = useState<TrustedFace[]>([]);
   const [loading, setLoading] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [camPermission, requestCamPermission] = useCameraPermissions();
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [capturedImageUri, setCapturedImageUri] = useState<string | null>(null);
@@ -73,7 +82,27 @@ export function FaceRegistrationScreen({ onDone }: Props) {
     loadTrustedFaces();
   }, []);
 
+  const ownerHasFace = faces.some((f) => (f.relationship ?? "").trim().toLowerCase() === "self");
+
   const handleAddFace = () => {
+    if (ownerHasFace && onRequireVerify) {
+      onRequireVerify(() => void startAddFace());
+      return;
+    }
+    void startAddFace();
+  };
+
+  const startAddFace = async () => {
+    if (!camPermission?.granted) {
+      const res = await requestCamPermission();
+      if (!res?.granted) {
+        Alert.alert(
+          "Camera Permission Required",
+          "Camera access is required to take a picture of a trusted person.",
+        );
+        return;
+      }
+    }
     setCapturedImageUri(null);
     setName("");
     setRelationship("");
@@ -192,9 +221,11 @@ export function FaceRegistrationScreen({ onDone }: Props) {
   if (cameraOpen) {
     return (
       <FaceCamera
+        title="Add trusted person"
         onCapture={async (uri) => {
           handleCapture(uri);
         }}
+        onClose={() => setCameraOpen(false)}
       />
     );
   }

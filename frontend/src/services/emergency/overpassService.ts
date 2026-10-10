@@ -15,6 +15,7 @@ import { EmergencyServiceCategory } from "./emergencyServiceTypes";
 export const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 
@@ -47,7 +48,7 @@ const CATEGORY_FILTERS: Record<EmergencyServiceCategory, string[]> = {
   WOMEN_SUPPORT: [
     `nwr["social_facility:for"~"woman|women|girl"]${AREA};`,
     `nwr["social_facility"="shelter"]${AREA};`,
-    `nwr["name"~"women|mahila|nari|sakhi|one stop",i]["amenity"~"social_facility|community_centre|shelter|police"]${AREA};`,
+    `nwr["amenity"~"social_facility|community_centre|shelter|police"]["name"~"women|mahila|nari|sakhi|one stop",i]${AREA};`,
   ],
   NGO: [
     `nwr["office"="ngo"]${AREA};`,
@@ -124,7 +125,12 @@ async function postToMirror(endpoint: string, query: string): Promise<RawOsmElem
   try {
     const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+        // Overpass mirrors reject (406/429) anonymous clients; they ask for an identifying agent.
+        "User-Agent": "AegisWomenSafety/1.0",
+      },
       body: `data=${encodeURIComponent(query)}`,
       signal: controller.signal,
     });

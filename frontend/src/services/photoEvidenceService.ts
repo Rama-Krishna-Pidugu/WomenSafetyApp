@@ -117,6 +117,7 @@ export async function captureEvidencePhoto(
   facing: CameraFacing = "back"
 ): Promise<PhotoCaptureResult | null> {
   try {
+    if (verificationHold) return null; // camera is lent to face verification; not a failure
     if (!controller) {
       reportFailure(incidentId, "photo", "Camera host is not mounted", { facing });
       return null;
@@ -185,6 +186,12 @@ interface VideoSession {
   active: boolean;
   segments: VideoRecordingResult[];
   loop: Promise<void>;
+  /** True while the camera is handed over to the face-verification screen. */
+  paused: boolean;
+  /** Resolved by the loop once the segment is finalised and the camera is released. */
+  onPaused?: () => void;
+  /** Resolved to let the loop continue after a pause (or to let it exit on stop). */
+  resume?: () => void;
 }
 
 let videoSession: VideoSession | null = null;
@@ -243,8 +250,16 @@ async function videoLoop(session: VideoSession): Promise<void> {
       break;
     }
     index += 1;
+    if (session.active && session.paused) {
+      releaseCamera();
+      session.onPaused?.();
+      await new Promise<void>((resolve) => {
+        session.resume = resolve;
+      });
+    }
   }
   releaseCamera();
+  session.onPaused?.();
 }
 
 /** Starts rear-camera video recording. Resolves true if recording was started. Never throws. */
@@ -259,7 +274,7 @@ export async function startSosVideoRecording(incidentId: string): Promise<boolea
       reportFailure(incidentId, "video", "Camera permission denied");
       return false;
     }
-    const session: VideoSession = { incidentId, active: true, segments: [], loop: Promise.resolve() };
+    const session: VideoSession = { incidentId, active: true, segments: [], loop: Promise.resolve(), paused: false };
     videoSession = session;
     session.loop = videoLoop(session).catch((err) =>
       reportFailure(incidentId, "video", `Video loop crashed: ${String(err)}`)
@@ -277,16 +292,57 @@ export async function startSosVideoRecording(incidentId: string): Promise<boolea
   }
 }
 
+let verificationHold = false;
+
+/**
+ * Hands the (single) camera to the face-verification screen: ends the current video segment
+ * (it is still hashed and queued), releases the hardware and blocks further evidence captures
+ * until resumeEvidenceCameraAfterVerification(). Resolves once the camera is free. Never throws.
+ */
+export async function pauseEvidenceCameraForVerification(): Promise<void> {
+  verificationHold = true;
+  const session = videoSession;
+  if (!session?.active) {
+    releaseCamera();
+    return;
+  }
+  session.paused = true;
+  const paused = new Promise<void>((resolve) => {
+    session.onPaused = resolve;
+  });
+  try {
+    controller?.stopRecording();
+  } catch {
+    /* not recording */
+  }
+  await Promise.race([paused, new Promise<void>((r) => setTimeout(r, 5000))]);
+  releaseCamera();
+}
+
+/** Re-enables evidence capture; continues video recording if the SOS is still active. */
+export function resumeEvidenceCameraAfterVerification(): void {
+  verificationHold = false;
+  const session = videoSession;
+  if (session) {
+    session.paused = false;
+    session.resume?.();
+    session.resume = undefined;
+  }
+}
+
 export function isVideoRecordingActive(): boolean {
   return !!videoSession?.active;
 }
 
 /** Stops recording, waits for the last segment to be hashed/queued, returns the last segment. */
 export async function stopSosVideoRecording(): Promise<VideoRecordingResult | null> {
+  verificationHold = false; // the SOS is over; nothing is waiting on the camera any more
   const session = videoSession;
   if (!session) return null;
   session.active = false;
+  session.paused = false;
   videoSession = null;
+  session.resume?.();
   try {
     controller?.stopRecording();
   } catch {

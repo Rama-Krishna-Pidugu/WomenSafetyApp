@@ -13,6 +13,9 @@ class NearbyPlace(BaseModel):
     phone: Optional[str] = None
     open_24h: Optional[bool] = None
     emergency: Optional[bool] = None
+    opening_hours: Optional[str] = None
+    website: Optional[str] = None
+    operator: Optional[str] = None
 
 
 class NearbyPlacesResponse(BaseModel):

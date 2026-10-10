@@ -27,8 +27,7 @@ test("counts the resend timer down and offers a resend button at zero", async ()
   jest.useRealTimers();
 });
 
-test("verifies a correct autofilled code and calls onVerified after the success screen", async () => {
-  jest.useFakeTimers();
+test("verifies a correct autofilled code and calls onVerified immediately", async () => {
   const onVerified = jest.fn();
   const confirmation = { confirm: jest.fn().mockResolvedValue({ user: { uid: "test-user-id" } }) };
   await render(<OtpScreen state="autofill" onVerified={onVerified} confirmation={confirmation} />);
@@ -36,17 +35,7 @@ test("verifies a correct autofilled code and calls onVerified after the success 
   await act(async () => {
     fireEvent.press(screen.getByText("Verify"));
   });
-  await act(async () => {
-    jest.advanceTimersByTime(900);
-  });
-  expect(screen.getByText("Number verified")).toBeTruthy();
-  expect(onVerified).not.toHaveBeenCalled();
-
-  await act(async () => {
-    jest.advanceTimersByTime(1400);
-  });
   expect(onVerified).toHaveBeenCalledTimes(1);
-  jest.useRealTimers();
 });
 
 test("shows an error for a wrong code and clears it once the user edits the code", async () => {

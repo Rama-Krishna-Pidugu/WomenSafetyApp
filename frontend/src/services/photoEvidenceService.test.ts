@@ -12,6 +12,8 @@ import { emitIncidentEvent } from "./incidentSyncService";
 import { enqueueEvidenceUpload } from "./evidenceUploadService";
 import {
   captureEvidencePhoto,
+  pauseEvidenceCameraForVerification,
+  resumeEvidenceCameraAfterVerification,
   registerEvidenceCamera,
   startSosPhotoCapture,
   startSosVideoRecording,
@@ -91,5 +93,28 @@ describe("photoEvidenceService", () => {
     );
     const types = emit.mock.calls.map((c) => c[0].type);
     expect(types).toEqual(expect.arrayContaining(["VIDEO_RECORDING_STARTED", "VIDEO_RECORDING_STOPPED"]));
+  });
+
+  it("frees the camera for face verification mid-recording, then resumes the video", async () => {
+    let finishSegment: (v: { uri: string }) => void = () => undefined;
+    const recordVideo = jest
+      .fn()
+      .mockImplementationOnce(() => new Promise((res) => { finishSegment = res; }))
+      .mockImplementationOnce(() => new Promise((res) => { finishSegment = res; })); // second segment
+    const ctrl = makeCtrl({ recordVideo, stopRecording: jest.fn(() => finishSegment({ uri: "file:///seg1.mp4" })) });
+    registerEvidenceCamera(ctrl);
+    await startSosVideoRecording("sos-9");
+
+    await pauseEvidenceCameraForVerification();
+    expect(ctrl.stopRecording).toHaveBeenCalled();
+    expect(ctrl.release).toHaveBeenCalled();
+    expect(recordVideo).toHaveBeenCalledTimes(1); // not re-opened while verification holds the camera
+    expect(await captureEvidencePhoto("sos-9", "front")).toBeNull();
+    expect(ctrl.takePicture).not.toHaveBeenCalled();
+
+    resumeEvidenceCameraAfterVerification();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(recordVideo).toHaveBeenCalledTimes(2);
+    await stopSosVideoRecording();
   });
 });

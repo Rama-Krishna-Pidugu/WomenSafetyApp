@@ -65,7 +65,7 @@ export function EvidenceCameraHost() {
       takePicture: (facing) =>
         serial(async () => {
           if (!(await configure(facing, "picture"))) return null;
-          const pic = await camRef.current?.takePictureAsync({ quality: 0.7, skipProcessing: true });
+          const pic = await camRef.current?.takePictureAsync({ quality: 0.7, skipProcessing: true, shutterSound: false });
           return pic?.uri ? { uri: pic.uri } : null;
         }),
       recordVideo: (facing, maxDurationSec) =>

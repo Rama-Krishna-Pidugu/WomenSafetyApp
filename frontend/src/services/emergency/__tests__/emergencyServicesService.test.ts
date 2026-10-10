@@ -109,4 +109,38 @@ describe("emergencyServicesService (Module 13)", () => {
     expect(results[0].type).toBe("WOMEN_SUPPORT");
     expect(results[0].name).toBe("Women Support Center");
   });
+
+  describe("backend lookup", () => {
+    const { apiClient } = require("../../../api/apiClient");
+    afterEach(() => jest.restoreAllMocks());
+
+    it("uses the backend places API and maps kinds to categories", async () => {
+      const get = jest.spyOn(apiClient, "get").mockResolvedValue({
+        data: {
+          source: "overpass:overpass-api.de",
+          places: [
+            { id: "women_support:node:1", kind: "women_support", name: "Sakhi", lat: 12.98, lng: 77.6, opening_hours: "24/7", phone: "181" },
+            { id: "transport:node:2", kind: "transport", name: "Majestic", lat: 12.977, lng: 77.572 },
+          ],
+        },
+      });
+      const direct = jest.spyOn(OverpassService, "queryEmergencyPois");
+
+      const res = await emergencyServicesService.search({ latitude: 12.9716, longitude: 77.5946 });
+
+      expect(get).toHaveBeenCalledWith("/api/v1/places/nearby", expect.objectContaining({
+        params: expect.objectContaining({ kinds: expect.stringContaining("women_support"), per_kind_cap: 30 }),
+      }));
+      expect(direct).not.toHaveBeenCalled();
+      expect(res.services.map((x) => x.type).sort()).toEqual(["PUBLIC_TRANSPORT", "WOMEN_SUPPORT"]);
+      expect(res.services.find((x) => x.type === "WOMEN_SUPPORT")?.metadata?.openingHours).toBe("24/7");
+    });
+
+    it("falls back to Overpass when the backend has no data", async () => {
+      jest.spyOn(apiClient, "get").mockResolvedValue({ data: { source: "unavailable", places: [] } });
+      const direct = jest.spyOn(OverpassService, "queryEmergencyPois").mockResolvedValue([] as any);
+      await emergencyServicesService.search({ latitude: 12.9716, longitude: 77.5946 });
+      expect(direct).toHaveBeenCalled();
+    });
+  });
 });

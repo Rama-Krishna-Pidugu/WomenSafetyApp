@@ -30,6 +30,10 @@ import { SafetyModeScreen } from "../screens/SafetyModeScreens";
 import { HistoryScreen, IncidentDetailScreen } from "../screens/HistoryScreens";
 import { ProfileScreen, SettingsScreen, DataPrivacyScreen, ManageContactsScreen } from "../screens/ProfileScreens";
 import { EvidenceCameraHost } from "../components/app/EvidenceCameraHost";
+import {
+  pauseEvidenceCameraForVerification,
+  resumeEvidenceCameraAfterVerification,
+} from "../services/photoEvidenceService";
 import { SosCountdownHost } from "../modules/safetyMode/SosCountdownHost";
 import { requestSosCountdown } from "../modules/safetyMode/sosCountdownStore";
 import type { SOSTriggerSource } from "../services/sosOrchestratorService";
@@ -362,24 +366,7 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
         else if (action === "Report Area") navigation.navigate("Report");
         else if (action === "Contacts") navigation.navigate("Profile");
         else if (action === "Fake Call") navigation.navigate("FakeCall");
-        else if (action === "Register Face") {
-          // Adding a trusted person needs the owner's own face first (when an owner face exists).
-          void (async () => {
-            let hasSelf = false;
-            try {
-              const { faces } = await faceRepository.getTrustedFaces();
-              hasSelf = faces.some((f) => (f.relationship ?? "").trim().toLowerCase() === "self");
-            } catch {
-              hasSelf = true; // fail closed: verify
-            }
-            if (!hasSelf) {
-              navigation.navigate("FaceRegistration");
-              return;
-            }
-            setVerifiedAction(async () => navigation.navigate("FaceRegistration"));
-            navigation.navigate("PrivacyFaceGate");
-          })();
-        }
+        else if (action === "Register Face") navigation.navigate("FaceRegistration");
 
         else if (action === "Voice SOS") navigation.navigate("VoiceTriggerConfig");
       }}
@@ -532,7 +519,10 @@ function SosRouteScreen({ navigation, route }: P<"Sos">) {
       state={sosState}
       triggerSource={route.params?.triggerSource}
       onEnd={() => navigation.setParams({ state: "confirm" })}
-      onCancelConfirm={() => navigation.navigate("FaceVerification")}
+      onCancelConfirm={() => {
+        // One hardware camera: free it from evidence capture before the face check opens it.
+        void pauseEvidenceCameraForVerification().finally(() => navigation.navigate("FaceVerification"));
+      }}
       onDone={() => navigation.replace("Home")}
     />
   );
@@ -541,9 +531,22 @@ function SosRouteScreen({ navigation, route }: P<"Sos">) {
 function FaceVerificationRouteScreen({
   navigation,
 }: P<"FaceVerification">) {
+  const verified = useRef(false);
+  // Leaving without a successful check (back button / failure): the SOS is still running, so
+  // give the camera back to evidence capture. On success the SOS is ending and cancelSOS stops it.
+  useEffect(
+    () => () => {
+      if (!verified.current) resumeEvidenceCameraAfterVerification();
+    },
+    [],
+  );
   return (
     <FaceVerificationScreen
-      onVerified={() => navigation.replace("Home")}
+      onVerified={() => {
+        verified.current = true; // cancelSOS (via the cancelled Sos state) stops the recorders
+        // Back to the SOS screen in its "cancelled" state, which ends the incident (cancelSOS).
+        navigation.popTo("Sos", { state: "cancelled" });
+      }}
       onFailed={() => navigation.goBack()}
     />
   );
@@ -559,6 +562,11 @@ function FaceRegistrationRouteScreen({
   return (
     <FaceRegistrationScreen
       onDone={() => navigation.goBack()}
+      onRequireVerify={(proceed) => {
+        // Seeing the registered list is free; adding a person needs the owner's own face first.
+        setVerifiedAction(async () => proceed());
+        navigation.navigate("PrivacyFaceGate");
+      }}
     />
   );
 }
