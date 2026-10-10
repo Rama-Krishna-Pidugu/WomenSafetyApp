@@ -1,5 +1,17 @@
 jest.setTimeout(15000);
 
+// The real SDK needs the RNSentry native module, which does not exist under Jest.
+jest.mock("@sentry/react-native", () => ({
+  init: jest.fn(),
+  wrap: (component) => component,
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+  addBreadcrumb: jest.fn(),
+  reactNavigationIntegration: jest.fn(() => ({ registerNavigationContainer: jest.fn() })),
+  withScope: jest.fn((callback) => callback({ setExtras: jest.fn(), setTag: jest.fn() })),
+  ErrorBoundary: ({ children }) => children,
+}));
+
 jest.mock(
   "expo-contacts",
   () => ({

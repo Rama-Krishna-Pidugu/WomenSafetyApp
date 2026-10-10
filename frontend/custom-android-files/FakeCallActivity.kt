@@ -7,7 +7,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -24,9 +28,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -110,6 +112,8 @@ class FakeCallActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var timerRunnable: Runnable? = null
 
+    private var pulseRing: View? = null
+    private var pulseAnimator: ObjectAnimator? = null
     private lateinit var txtCallerName: TextView
     private lateinit var txtPhoneNumber: TextView
     private lateinit var txtCallStatus: TextView
@@ -150,99 +154,116 @@ class FakeCallActivity : Activity() {
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             )
         }
-        window.statusBarColor = Color.parseColor("#0F172A")
+        window.statusBarColor = Color.parseColor("#111827")
+    }
+
+    private fun circle(colorHex: String): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(colorHex))
+        }
+
+    private fun label(text: String, sizeSp: Float, colorHex: String, bottomDp: Int = 0): TextView =
+        TextView(this).apply {
+            this.text = text
+            textSize = sizeSp
+            setTextColor(Color.parseColor(colorHex))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { this.bottomMargin = dpToPx(bottomDp) }
+        }
+
+    /** Round call button with a caption underneath. */
+    private fun roundAction(
+        glyph: String,
+        caption: String,
+        colorHex: String,
+        glyphRotation: Float = 0f,
+        onClick: (TextView) -> Unit
+    ): LinearLayout {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val button = TextView(this).apply {
+            text = glyph
+            textSize = 28f
+            gravity = Gravity.CENTER
+            rotation = glyphRotation
+            setTextColor(Color.WHITE)
+            background = circle(colorHex)
+            elevation = dpToPx(6).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dpToPx(72), dpToPx(72)).apply {
+                bottomMargin = dpToPx(10)
+            }
+            isClickable = true
+            setOnClickListener { onClick(this) }
+        }
+        column.addView(button)
+        column.addView(label(caption, 13f, "#CBD5E1"))
+        return column
     }
 
     private fun buildUI(callerName: String, phoneNumber: String) {
+        // Subtle top-to-bottom gradient, like a stock dialer's incoming-call screen.
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F172A")) // Deep modern dark background
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(48, 96, 48, 96)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#111827"), Color.parseColor("#1F2A44"))
+            )
+            setPadding(dpToPx(24), dpToPx(72), dpToPx(24), dpToPx(56))
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Top Tag
-        val appTag = TextView(this).apply {
-            text = "🛡️ AEGIS SAFETY INCOMING CALL"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 48)
-        }
-        rootLayout.addView(appTag)
+        // Deliberately generic: a fake call must look real to anyone glancing at the screen.
+        rootLayout.addView(label("Incoming call", 14f, "#94A3B8", 40))
 
-        // Caller Avatar Circle
-        val avatarCircle = FrameLayout(this).apply {
-            val size = dpToPx(110)
-            layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
+        // Avatar with a soft pulsing ring while ringing.
+        val avatarSize = dpToPx(120)
+        val avatarHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dpToPx(180), dpToPx(180)).apply {
                 bottomMargin = dpToPx(24)
             }
-            setBackgroundColor(Color.parseColor("#1E293B"))
         }
-        val avatarText = TextView(this).apply {
-            text = callerName.take(1).uppercase()
-            setTextColor(Color.parseColor("#8B5CF6"))
-            textSize = 40f
+        pulseRing = View(this).apply {
+            background = circle("#33FFFFFF")
+            layoutParams = FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.CENTER)
+        }
+        avatarHolder.addView(pulseRing)
+        val palette = listOf("#6366F1", "#0EA5E9", "#14B8A6", "#F59E0B", "#EC4899", "#8B5CF6")
+        val avatarColor = palette[Math.abs(callerName.hashCode()) % palette.size]
+        val avatar = TextView(this).apply {
+            text = callerName.trim().take(1).uppercase()
+            textSize = 48f
             gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-        }
-        avatarCircle.addView(avatarText)
-        rootLayout.addView(avatarCircle)
-
-        // Caller Name
-        txtCallerName = TextView(this).apply {
-            text = callerName
             setTextColor(Color.WHITE)
-            textSize = 28f
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dpToPx(6) }
+            background = circle(avatarColor)
+            layoutParams = FrameLayout.LayoutParams(avatarSize, avatarSize, Gravity.CENTER)
         }
+        avatarHolder.addView(avatar)
+        rootLayout.addView(avatarHolder)
+        startPulse()
+
+        txtCallerName = label(callerName, 32f, "#FFFFFF", 6)
         rootLayout.addView(txtCallerName)
 
-        // Phone Number
-        txtPhoneNumber = TextView(this).apply {
-            text = phoneNumber
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 15f
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dpToPx(12) }
-        }
+        txtPhoneNumber = label(phoneNumber, 16f, "#94A3B8", 10)
         rootLayout.addView(txtPhoneNumber)
 
-        // Call Status
-        txtCallStatus = TextView(this).apply {
-            text = "Incoming Call..."
-            setTextColor(Color.parseColor("#C084FC"))
-            textSize = 16f
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dpToPx(48) }
-        }
+        txtCallStatus = label("Mobile", 15f, "#94A3B8")
         rootLayout.addView(txtCallStatus)
 
-        // Space weight
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
-        }
-        rootLayout.addView(spacer)
+        rootLayout.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 1f) })
 
-        // Incoming Call Action Buttons (Decline & Accept)
+        // Ringing: decline / accept
         incomingActionsLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -251,73 +272,81 @@ class FakeCallActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-
-        val btnDecline = Button(this).apply {
-            text = "✕ Decline"
-            setBackgroundColor(Color.parseColor("#EF4444"))
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            layoutParams = LinearLayout.LayoutParams(0, dpToPx(56), 1f).apply {
-                rightMargin = dpToPx(12)
-            }
-            setOnClickListener {
-                endCall()
-            }
-        }
-        incomingActionsLayout.addView(btnDecline)
-
-        val btnAccept = Button(this).apply {
-            text = "✓ Accept"
-            setBackgroundColor(Color.parseColor("#10B981"))
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            layoutParams = LinearLayout.LayoutParams(0, dpToPx(56), 1f).apply {
-                leftMargin = dpToPx(12)
-            }
-            setOnClickListener {
-                acceptCall()
-            }
-        }
-        incomingActionsLayout.addView(btnAccept)
+        incomingActionsLayout.addView(roundAction("✆", "Decline", "#EF4444", 135f) { endCall() })
+        incomingActionsLayout.addView(roundAction("✆", "Accept", "#22C55E") { acceptCall() })
         rootLayout.addView(incomingActionsLayout)
 
-        // Active Call Controls (End Call)
+        // In call: mute / keypad / speaker, then end
         activeActionsLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-
-        val btnEndCall = Button(this).apply {
-            text = "End Call"
-            setBackgroundColor(Color.parseColor("#EF4444"))
-            setTextColor(Color.WHITE)
-            textSize = 16f
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dpToPx(56)
-            )
-            setOnClickListener {
-                endCall()
-            }
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dpToPx(40) }
         }
-        activeActionsLayout.addView(btnEndCall)
+        fun toggle(glyph: String, caption: String) = roundAction(glyph, caption, "#334155") { v ->
+            val on = v.tag == true
+            v.tag = !on
+            v.background = circle(if (on) "#334155" else "#6366F1")
+        }
+        controls.addView(toggle("🎤", "Mute"))
+        controls.addView(toggle("⌨", "Keypad"))
+        controls.addView(toggle("🔊", "Speaker"))
+        activeActionsLayout.addView(controls)
+
+        val endRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        endRow.addView(roundAction("✆", "End", "#EF4444", 135f) { endCall() })
+        activeActionsLayout.addView(endRow)
         rootLayout.addView(activeActionsLayout)
 
         setContentView(rootLayout)
+    }
+
+    private fun startPulse() {
+        val ring = pulseRing ?: return
+        pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+            ring,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.45f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.45f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.9f, 0f)
+        ).apply {
+            duration = 1400
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
+    }
+
+    private fun stopPulse() {
+        pulseAnimator?.cancel()
+        pulseAnimator = null
+        pulseRing?.visibility = View.GONE
     }
 
     private fun acceptCall() {
         isCallActive = true
         stopRingtone()
         stopVibration()
+        stopPulse()
 
         txtCallStatus.text = "00:00"
-        txtCallStatus.setTextColor(Color.parseColor("#10B981"))
+        txtCallStatus.setTextColor(Color.parseColor("#22C55E"))
 
         incomingActionsLayout.visibility = View.GONE
         activeActionsLayout.visibility = View.VISIBLE
@@ -405,6 +434,7 @@ class FakeCallActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        pulseAnimator?.cancel()
         stopRingtone()
         stopVibration()
         timerRunnable?.let { handler.removeCallbacks(it) }

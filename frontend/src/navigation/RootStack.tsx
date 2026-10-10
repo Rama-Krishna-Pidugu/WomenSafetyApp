@@ -60,7 +60,8 @@ import { contactStorageService } from "../services/contactStorageService";
 import { API_BASE_URL } from "../api/config";
 import { getAuthHeader, setPhoneConfirmation, getPhoneConfirmation } from "../services/firebaseConfig";
 import { addEmergencyActionListener } from "../modules/EmergencyModule";
-import { FaceVerificationScreen, FaceRegistrationScreen } from "../modules/face";
+import { FaceVerificationScreen, FaceRegistrationScreen, FaceEnrollmentScreen } from "../modules/face";
+import { faceRepository } from "../modules/face/faceRepository";
 
 export type RootStackParamList = {
   Splash: undefined;
@@ -100,6 +101,7 @@ export type RootStackParamList = {
   AdminIncidents: undefined;
   FaceVerification: undefined;
   FaceRegistration: undefined;
+  FaceEnrollment: undefined;
   VoiceTriggerConfig: undefined;
   VoiceTraining: undefined;
   FamilyLiveTracking: {
@@ -112,6 +114,21 @@ export type RootStackParamList = {
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 type P<T extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, T>;
+
+/**
+ * Entry into the app proper. A user with no registered face must enrol one
+ * first so an SOS can only be switched off by them. If the check itself fails
+ * (offline) we let them through rather than lock them out of safety features.
+ */
+async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment") => void }) {
+  try {
+    const { faces } = await faceRepository.getTrustedFaces();
+    navigation.replace(faces.length === 0 ? "FaceEnrollment" : "Home");
+  } catch (err) {
+    console.warn("Face enrolment check failed, continuing to Home:", err);
+    navigation.replace("Home");
+  }
+}
 
 function SplashRouteScreen({ navigation }: P<"Splash">) {
   useEffect(() => {
@@ -149,7 +166,7 @@ function LoginRouteScreen({ navigation }: P<"Login">) {
       onLoggedIn={async () => {
         const profile = await getMyProfile(true);
         if (profile) {
-          navigation.replace("Home");
+          await enterApp(navigation);
         } else {
           navigation.replace("Setup");
         }
@@ -183,7 +200,7 @@ function OtpRouteScreen({ navigation, route }: P<"Otp">) {
       onBack={() => navigation.goBack()}
       onVerified={(hasProfile) => {
         if (hasProfile) {
-          navigation.replace("Home");
+          void enterApp(navigation);
         } else {
           navigation.replace("Setup");
         }
@@ -320,10 +337,10 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
 
 function PermissionsRouteScreen({ navigation }: P<"Permissions">) {
   const [index, setIndex] = useState(0);
-  const skipToHome = () => navigation.replace("Home");
+  const skipToHome = () => void enterApp(navigation);
   const next = () => {
     if (index >= PERMISSIONS.length - 1) {
-      navigation.replace("Home");
+      void enterApp(navigation);
       return;
     }
     setIndex((i) => i + 1);
@@ -464,6 +481,10 @@ function FaceVerificationRouteScreen({
       onFailed={() => navigation.goBack()}
     />
   );
+}
+
+function FaceEnrollmentRouteScreen({ navigation }: P<"FaceEnrollment">) {
+  return <FaceEnrollmentScreen onEnrolled={() => navigation.replace("Home")} />;
 }
 
 function FaceRegistrationRouteScreen({
@@ -656,6 +677,11 @@ function MobileApp() {
         <Stack.Screen name="FamilyLiveTracking" component={FamilyLiveTrackingRouteScreen} />
         <Stack.Screen name="FaceVerification" component={FaceVerificationRouteScreen} />
         <Stack.Screen name="FaceRegistration" component={FaceRegistrationRouteScreen} />
+        <Stack.Screen
+          name="FaceEnrollment"
+          component={FaceEnrollmentRouteScreen}
+          options={{ gestureEnabled: false }}
+        />
         <Stack.Screen name="NearbyHelp" component={NearbyHelpScreen} />
         <Stack.Screen name="Assistant" component={AssistantScreen} />
         <Stack.Screen name="Report" component={ReportRouteScreen} />

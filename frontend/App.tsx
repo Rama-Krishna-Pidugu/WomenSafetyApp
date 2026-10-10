@@ -1,4 +1,4 @@
-import { LogBox } from "react-native";
+import { LogBox, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import * as Sentry from "@sentry/react-native";
 import { RootStack } from "./src/navigation/RootStack";
@@ -27,8 +27,19 @@ Sentry.init({
   integrations: [sentryNavIntegration],
 });
 
+function CrashFallback() {
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
+      <Text style={{ fontSize: 18, fontWeight: "600", textAlign: "center" }}>
+        Something went wrong. Please close and reopen the app.
+      </Text>
+    </View>
+  );
+}
+
 function App() {
   return (
+    <Sentry.ErrorBoundary fallback={<CrashFallback />}>
     <SafeAreaProvider testID="app-root">
       <AuthProvider>
         <VoiceProvider>
@@ -47,6 +58,7 @@ function App() {
         </VoiceProvider>
       </AuthProvider>
     </SafeAreaProvider>
+    </Sentry.ErrorBoundary>
   );
 }
 

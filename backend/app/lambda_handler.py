@@ -25,7 +25,17 @@ if os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
             "Set them on the function configuration - never fall back to local SQLite in production."
         )
 
+import sentry_sdk
 from mangum import Mangum
 from app.main import app
 
-handler = Mangum(app)
+_mangum_handler = Mangum(app)
+
+
+def handler(event, context):
+    # Lambda freezes the process once we return, so Sentry's background
+    # transport never gets to send the event unless we flush explicitly.
+    try:
+        return _mangum_handler(event, context)
+    finally:
+        sentry_sdk.flush(timeout=2)

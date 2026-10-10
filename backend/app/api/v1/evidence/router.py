@@ -209,7 +209,7 @@ def presign_upload(
                 IncidentCreate(clientIncidentId=payload.incident_id, triggerSource="MANUAL_BUTTON"),
             )
         except Exception as err:
-            logger.warning(f"Could not register incident {payload.incident_id} for evidence: {err}")
+            logger.error(f"Could not register incident {payload.incident_id} for evidence: {err}")
             raise HTTPException(status_code=404, detail="Incident not found")
 
     evidence_id = str(uuid.uuid4())

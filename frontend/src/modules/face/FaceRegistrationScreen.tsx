@@ -23,8 +23,10 @@ import { Card } from "../../components/ds/Card";
 import { EmptyState } from "../../components/ds/EmptyState";
 
 import { FaceCamera } from "./FaceCamera";
+import { FacePrivacyNotice } from "./FacePrivacyNotice";
 import { faceRepository } from "./faceRepository";
 import type { TrustedFace } from "./face.types";
+import { logger } from '../../utils/logger';
 
 interface Props {
   onDone: () => void;
@@ -56,7 +58,7 @@ export function FaceRegistrationScreen({ onDone }: Props) {
         setFaces(response.faces);
       }
     } catch (error) {
-      console.error("[FaceRegistration] Failed to load trusted faces:", error);
+      logger.error("[FaceRegistration] Failed to load trusted faces:", error);
 
       Alert.alert(
         "Unable to load trusted faces",
@@ -124,7 +126,7 @@ export function FaceRegistrationScreen({ onDone }: Props) {
         `${trimmedName} has been added as a trusted person.`,
       );
     } catch (error: any) {
-      console.error("[FaceRegistration] Registration failed:", error);
+      logger.error("[FaceRegistration] Registration failed:", error);
 
       const errorMessage =
         error?.detail ||
@@ -141,6 +143,13 @@ export function FaceRegistrationScreen({ onDone }: Props) {
   };
 
   const handleDelete = (face: TrustedFace) => {
+    if (faces.length <= 1) {
+      Alert.alert(
+        "Can't remove your only face",
+        "At least one registered face is required so only you can switch off an SOS. Add another face first.",
+      );
+      return;
+    }
     Alert.alert(
       "Remove trusted face?",
       `Remove ${face.name} from your trusted faces?`,
@@ -162,7 +171,7 @@ export function FaceRegistrationScreen({ onDone }: Props) {
                 current.filter((item) => item.id !== face.id),
               );
             } catch (error) {
-              console.error(
+              logger.error(
                 "[FaceRegistration] Delete failed:",
                 error,
               );
@@ -212,6 +221,8 @@ export function FaceRegistrationScreen({ onDone }: Props) {
             </Text>
           </View>
         </View>
+
+        <FacePrivacyNotice compact />
 
         <AppButton
           onPress={handleAddFace}
@@ -327,7 +338,9 @@ export function FaceRegistrationScreen({ onDone }: Props) {
               </Pressable>
             </View>
 
-            <Text style={styles.inputLabel}>Name</Text>
+            <FacePrivacyNotice compact />
+
+            <Text style={[styles.inputLabel, { marginTop: 16 }]}>Name</Text>
 
             <TextInput
               value={name}

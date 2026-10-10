@@ -4,6 +4,7 @@
  */
 
 import { envConfig } from '../config/env.config';
+import { addSentryBreadcrumb, reportCaughtError } from './sentry';
 
 export class LoggerService {
   private isProduction: boolean;
@@ -19,6 +20,7 @@ export class LoggerService {
   }
 
   public warn(message: string, ...meta: any[]): void {
+    addSentryBreadcrumb(message, meta.length ? { meta } : undefined);
     if (!this.isProduction) {
       console.warn(`[WARN] ${new Date().toISOString()} - ${message}`, ...meta);
     }
@@ -27,6 +29,7 @@ export class LoggerService {
   public error(message: string, error?: unknown, ...meta: any[]): void {
     // Error logs are always retained for crash diagnostics
     console.error(`[ERROR] ${new Date().toISOString()} - ${message}`, error, ...meta);
+    reportCaughtError(message, error, meta);
   }
 
   public debug(message: string, ...meta: any[]): void {

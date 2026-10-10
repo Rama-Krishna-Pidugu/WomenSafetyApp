@@ -1,3 +1,4 @@
+import { logger } from '../utils/logger';
 /**
  * sosNativeService.ts
  *
@@ -66,7 +67,7 @@ export async function sendSilentSms(
   try {
     return await NativeModules.SOSModule.sendSilentSms(phoneNumbers, message);
   } catch (err) {
-    console.error("[sosNativeService] sendSilentSms failed:", err);
+    logger.error("[sosNativeService] sendSilentSms failed:", err);
     return false;
   }
 }
@@ -88,7 +89,7 @@ export async function makeSilentCall(phoneNumber: string): Promise<boolean> {
   try {
     return await NativeModules.SOSModule.makeSilentCall(phoneNumber);
   } catch (err) {
-    console.error("[sosNativeService] makeSilentCall failed:", err);
+    logger.error("[sosNativeService] makeSilentCall failed:", err);
     return false;
   }
 }
@@ -109,7 +110,7 @@ export async function startShakeDetection(): Promise<boolean> {
   try {
     return await NativeModules.ShakeModule.startShakeDetection();
   } catch (err) {
-    console.error("[sosNativeService] startShakeDetection failed:", err);
+    logger.error("[sosNativeService] startShakeDetection failed:", err);
     return false;
   }
 }
@@ -126,7 +127,7 @@ export async function stopShakeDetection(): Promise<boolean> {
   try {
     return await NativeModules.ShakeModule.stopShakeDetection();
   } catch (err) {
-    console.error("[sosNativeService] stopShakeDetection failed:", err);
+    logger.error("[sosNativeService] stopShakeDetection failed:", err);
     return false;
   }
 }

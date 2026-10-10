@@ -1,12 +1,12 @@
 import os
 
-import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
 from app.core.logging import logger
+from app.core.sentry_setup import init_sentry
 from app.core.firebase import initialize_firebase
 from app.db.base import Base
 from app.db.session import engine
@@ -14,13 +14,7 @@ from app.api import api_v1_router
 from app.api.tracking import router as tracking_router
 from app.middleware import RequestLoggingMiddleware
 
-if settings.SENTRY_DSN:
-    sentry_sdk.init(
-        dsn=settings.SENTRY_DSN,
-        send_default_pii=False,
-        traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
-    )
-    logger.info("Sentry SDK initialized successfully.")
+init_sentry()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

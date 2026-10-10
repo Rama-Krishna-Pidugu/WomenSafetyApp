@@ -4,6 +4,7 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PhoneContact } from "../../../data/mock";
+import { logger } from '../../../utils/logger';
 
 const CONTACTS_STORAGE_KEY = "@aegis_safety_circle";
 const LEGACY_CONTACTS_STORAGE_KEY = "@aegis_emergency_contacts";
@@ -22,7 +23,7 @@ export const contactStorageService = {
       await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, legacyJson);
       return legacyContacts;
     } catch (err) {
-      console.error("Failed to read emergency contacts from storage", err);
+      logger.error("Failed to read emergency contacts from storage", err);
       return [];
     }
   },
@@ -31,7 +32,7 @@ export const contactStorageService = {
     try {
       await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(contacts));
     } catch (err) {
-      console.error("Failed to save emergency contacts to storage", err);
+      logger.error("Failed to save emergency contacts to storage", err);
     }
   },
 
@@ -39,7 +40,7 @@ export const contactStorageService = {
     try {
       await AsyncStorage.removeItem(CONTACTS_STORAGE_KEY);
     } catch (err) {
-      console.error("Failed to clear emergency contacts from storage", err);
+      logger.error("Failed to clear emergency contacts from storage", err);
     }
   },
 };

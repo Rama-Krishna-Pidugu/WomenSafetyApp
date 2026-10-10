@@ -32,6 +32,7 @@ import {
 } from "../services/sosOrchestratorService";
 import { contactStorageService } from "../services/contactStorageService";
 import { locationService } from "../modules/location/services/locationService";
+import { logger } from '../utils/logger';
 
 // ──────────────────────────────────────────────────────────────
 // Types
@@ -194,7 +195,7 @@ export function SosScreen({
         if (!mounted) return;
         incidentIdRef.current = incidentId;
       } catch (err) {
-        console.error("[SosScreen] triggerSOS pipeline error:", err);
+        logger.error("[SosScreen] triggerSOS pipeline error:", err);
       }
     };
 

@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { logger } from '../../utils/logger';
 import {
   ActivityIndicator,
   StyleSheet,
@@ -71,7 +72,7 @@ export function FaceCamera({
 
       await onCapture(photo.uri);
     } catch (err) {
-      console.error("[FaceCamera]", err);
+      logger.error("[FaceCamera]", err);
 
       setError(
         err instanceof Error

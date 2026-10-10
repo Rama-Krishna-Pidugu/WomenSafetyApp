@@ -8,6 +8,7 @@ import {
 
 import { FaceCamera } from "./FaceCamera";
 import { faceRepository } from "./faceRepository";
+import { logger } from '../../utils/logger';
 
 export function FaceVerificationScreen({
   onVerified,
@@ -53,7 +54,7 @@ export function FaceVerificationScreen({
           "The captured face does not match a registered trusted face.",
       );
     } catch (error: any) {
-      console.error("[FaceVerification]", error);
+      logger.error("[FaceVerification]", error);
 
       const message = error?.message;
 

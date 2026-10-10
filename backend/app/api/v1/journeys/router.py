@@ -223,7 +223,7 @@ def ping(journey_id: str, payload: JourneyPing, uid: str = Depends(get_current_f
                     ),
                 )
             except Exception as err:  # noqa: BLE001 - breadcrumb is best effort
-                logger.warning(f"Journey {journey_id} breadcrumb failed: {err}")
+                logger.error(f"Journey {journey_id} breadcrumb failed: {err}")
     except HTTPException:
         raise
     except Exception as err:

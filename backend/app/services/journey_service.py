@@ -223,7 +223,7 @@ def mirror_to_timeline(
             ensure_incident=False,
         )
     except Exception as err:  # noqa: BLE001
-        logger.warning(f"Timeline mirror {event_type} for incident {incident_id} failed: {err}")
+        logger.error(f"Timeline mirror {event_type} for incident {incident_id} failed: {err}")
 
 
 def record_event(

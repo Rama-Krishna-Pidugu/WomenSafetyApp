@@ -81,31 +81,6 @@ const withSafetyAndroidManifest = (config) => {
           }
         });
       }
-
-      // Add SafetyTileService
-      const hasSafetyTileService = mainApplication.service?.some(
-        (service) => service.$['android:name'] === '.SafetyTileService'
-      );
-      
-      if (!hasSafetyTileService) {
-        if (!mainApplication.service) mainApplication.service = [];
-        mainApplication.service.push({
-          $: {
-            'android:name': '.SafetyTileService',
-            'android:label': 'Women Safety',
-            'android:icon': '@mipmap/ic_launcher',
-            'android:permission': 'android.permission.BIND_QUICK_SETTINGS_TILE',
-            'android:exported': 'true'
-          },
-          'intent-filter': [{
-            action: [{
-              $: {
-                'android:name': 'android.service.quicksettings.action.QS_TILE'
-              }
-            }]
-          }]
-        });
-      }
     }
 
     // Add permissions
@@ -164,7 +139,6 @@ const withSafetyAndroidFiles = (config) => {
         'SafetyForegroundModule.kt',
         'SafetyForegroundService.kt',
         'SafetyPackage.kt',
-        'SafetyTileService.kt',
         'SOSModule.kt',
         'ShakeModule.kt',
         'FakeCallActivity.kt',

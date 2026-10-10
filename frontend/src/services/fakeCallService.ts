@@ -6,6 +6,7 @@
 import { NativeModules, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { FakeCallConfig, CallerProfile } from "../types/fakeCall";
+import { logger } from '../utils/logger';
 
 const STORAGE_KEY_CONFIG = "@fake_call_instant_config";
 
@@ -62,7 +63,7 @@ export class FakeCallService {
         };
       }
     } catch (err) {
-      console.error("[FakeCallService] Failed to load fake call config", err);
+      logger.error("[FakeCallService] Failed to load fake call config", err);
     }
     return DEFAULT_FAKE_CALL_CONFIG;
   }
@@ -87,7 +88,7 @@ export class FakeCallService {
     try {
       await AsyncStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(normalizedConfig));
     } catch (err) {
-      console.error("[FakeCallService] Failed to save fake call config to AsyncStorage", err);
+      logger.error("[FakeCallService] Failed to save fake call config to AsyncStorage", err);
     }
 
     // 2. Sync to Android SharedPreferences for Quick Settings Tile & AlarmManager

@@ -8,6 +8,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { IncidentEventType, EventSource, IncidentEventRecord, EVENT_DISPLAY_CONFIG } from "../data/incidentEvents";
+import { logger } from '../utils/logger';
 
 const STORAGE_PENDING_EVENTS_KEY = "aegis_pending_timeline_events";
 const STORAGE_INCIDENTS_CACHE_KEY = "aegis_incidents_cache";
@@ -218,7 +219,7 @@ class IncidentSyncService {
       list.push(event);
       await AsyncStorage.setItem(STORAGE_PENDING_EVENTS_KEY, JSON.stringify(list));
     } catch (err) {
-      console.error("[IncidentSyncService] Error saving pending event:", err);
+      logger.error("[IncidentSyncService] Error saving pending event:", err);
     }
   }
 

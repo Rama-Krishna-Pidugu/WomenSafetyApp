@@ -6,7 +6,13 @@ Deployed from the same container image as the API with CMD override
 import json
 from typing import Any, Dict
 
+import sentry_sdk
+
 from app.core.logging import logger
+from app.core.sentry_setup import init_sentry
+
+# This entrypoint never imports app.main, so Sentry must be initialised here.
+init_sentry()
 
 
 def handler(event: Any = None, context: Any = None) -> Dict[str, Any]:
@@ -17,6 +23,12 @@ def handler(event: Any = None, context: Any = None) -> Dict[str, Any]:
         initialize_firebase()
     except Exception as err:  # noqa: BLE001 - pushes degrade to dev/mock mode, sweep still runs
         logger.warning(f"watchdog: firebase init failed: {err}")
-    summary = run_watchdog()
-    logger.info("watchdog summary " + json.dumps(summary))
-    return {"ok": True, **summary}
+    try:
+        summary = run_watchdog()
+        logger.info("watchdog summary " + json.dumps(summary))
+        return {"ok": True, **summary}
+    except Exception:
+        sentry_sdk.capture_exception()
+        raise
+    finally:
+        sentry_sdk.flush(timeout=2)

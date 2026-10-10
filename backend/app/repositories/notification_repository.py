@@ -38,7 +38,7 @@ class NotificationRepository:
                     data["recipient_phone"] = recipient_phone
                 supabase.table("notifications").insert(data).execute()
             except Exception as e:
-                logger.warning(f"Supabase notification insert failed: {e}")
+                logger.error(f"Supabase notification insert failed: {e}")
 
         log = NotificationLog(
             user_id=user_id,

@@ -10,6 +10,7 @@ import { handleApiError, FormattedApiError } from './apiErrorHandler';
 import { firebaseAuthService } from '../infrastructure/auth/firebaseAuthService';
 import { networkMonitor } from './networkMonitor';
 import { logger } from '../utils/logger';
+import { reportErrorToSentry } from '../utils/sentry';
 
 interface CustomAxiosRequestConfig extends InternalAxiosRequestConfig {
   metadata?: { startTime: number };
@@ -78,6 +79,18 @@ apiClient.interceptors.response.use(
     );
 
     const formattedError: FormattedApiError = handleApiError(error);
+
+    // Server faults (5xx) are bugs worth tracking; 4xx and offline/timeouts are expected on a mobile network.
+    const status: number | undefined = error?.response?.status;
+    if (status !== undefined && status >= 500) {
+      reportErrorToSentry(error, {
+        method: config.method,
+        url: fullUrl,
+        status,
+        durationMs: duration,
+        detail: error.response?.data,
+      });
+    }
 
     if (formattedError.isNetworkError) {
       networkMonitor.setOnlineStatus(false);

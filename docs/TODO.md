@@ -133,3 +133,14 @@ Spec/contract: `docs/superpowers/specs/2026-10-09-safe-journey-design.md`. Verif
 - [ ] Legacy `admin_users` rows need `firebase_uid` populated (or use `ADMIN_UIDS`)
 - [ ] Device tests: foreground-service voice, SMS, vibration, overlay, corridor tuning, map WebView, dark mode
 - [ ] Mobbin connector was unavailable; UI was built from the standard share-trip pattern
+
+---
+## Deployed (2026-10-10, ap-south-1, account 943553143794)
+- [x] ECR `aegis-backend:local-deploy-20261010001228` (build with `docker build --platform linux/amd64 --provenance=false --sbom=false -f Dockerfile.lambda`; Docker 29's default OCI index is rejected by Lambda). Added `backend/.dockerignore`
+- [x] Lambda `aegis-backend` updated to that image; env added: APP_SESSION_SECRET, GEMINI_API_KEY, GEMINI_MODEL, PUBLIC_BASE_URL, CORS_ORIGINS; DEBUG=False (kept existing Supabase / Firebase / S3 / Sentry vars)
+- [x] Lambda `aegis-journey-watchdog` (same image, CMD `app.workers.watchdog_lambda.handler`, 512 MB, 55 s) + EventBridge rule `aegis-journey-watchdog-every-minute` (rate(1 minute)); verified firing
+- [x] Live smoke: /health 200, /track.html 200 with security headers, protected routes 401, /sentry-debug 404
+- [ ] Set `ADMIN_UIDS` (your Firebase uid) on `aegis-backend` to use /admin/*
+- [ ] Rotate the Gemini key (it previously shipped in app builds) then update the Lambda env + backend/.env
+- [ ] Rebuild the app (new frontend/.env values are compiled in) before device testing
+- Rollback: `aws lambda update-function-code --function-name aegis-backend --region ap-south-1 --image-uri 943553143794.dkr.ecr.ap-south-1.amazonaws.com/aegis-backend:2a93ecba815b722cb19b4c0949611698515a87cc`

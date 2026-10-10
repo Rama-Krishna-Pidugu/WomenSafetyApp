@@ -5,6 +5,7 @@
 
 import { Platform, PermissionsAndroid } from 'react-native';
 import { AppError } from '../utils/errorHandler';
+import { logger } from '../utils/logger';
 
 export interface BLEPermissionResult {
   granted: boolean;
@@ -73,7 +74,7 @@ export const requestBLEPermissions = async (): Promise<BLEPermissionResult> => {
 
     return { granted: true, status: 'granted' };
   } catch (err) {
-    console.error('Error requesting native Bluetooth permissions', err);
+    logger.error('Error requesting native Bluetooth permissions', err);
     throw new AppError('Failed to verify native Bluetooth permissions on this device.', 'HARDWARE_ERROR');
   }
 };

@@ -159,7 +159,7 @@ class NotificationService:
         """Looks up the user's active device tokens from the database and dispatches the SOS alert to them."""
         tokens = self.device_repo.get_active_tokens(user_id)
         if not tokens:
-            logger.warning(f"No active device tokens found for user {user_id}; SOS alert not delivered via push")
+            logger.error(f"No active device tokens found for user {user_id}; SOS alert not delivered via push")
         return self.send_sos_alert(tokens=tokens, title=title, body=body, data=data)
 
     def send_guardian_alert(
@@ -389,4 +389,4 @@ class NotificationService:
                 ),
             )
         except Exception as err:
-            logger.warning(f"Could not append CONTACTS_NOTIFIED timeline event for incident {incident_id}: {err}")
+            logger.error(f"Could not append CONTACTS_NOTIFIED timeline event for incident {incident_id}: {err}")

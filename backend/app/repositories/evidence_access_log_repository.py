@@ -34,4 +34,4 @@ def log_access(
             }
         ).execute()
     except Exception as err:  # noqa: BLE001
-        logger.warning(f"evidence access log write failed ({action}): {err}")
+        logger.error(f"evidence access log write failed ({action}): {err}")
