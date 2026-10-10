@@ -9,6 +9,7 @@ import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { IncidentEventType, EventSource, IncidentEventRecord, EVENT_DISPLAY_CONFIG } from "../data/incidentEvents";
 import { logger } from '../utils/logger';
+import { gpsTrailService } from "./gpsTrailService";
 
 const STORAGE_PENDING_EVENTS_KEY = "aegis_pending_timeline_events";
 const STORAGE_INCIDENTS_CACHE_KEY = "aegis_incidents_cache";
@@ -240,7 +241,10 @@ class IncidentSyncService {
    */
   async syncPendingEvents(): Promise<number> {
     const list = await this.getPendingEvents();
-    if (list.length === 0) return 0;
+    if (list.length === 0) {
+      void gpsTrailService.flush().catch(() => undefined);
+      return 0;
+    }
 
     const remaining: PendingTimelineEvent[] = [];
     let syncedCount = 0;
@@ -265,6 +269,7 @@ class IncidentSyncService {
     }
 
     await AsyncStorage.setItem(STORAGE_PENDING_EVENTS_KEY, JSON.stringify(remaining));
+    void gpsTrailService.flush().catch(() => undefined);
     return syncedCount;
   }
 }

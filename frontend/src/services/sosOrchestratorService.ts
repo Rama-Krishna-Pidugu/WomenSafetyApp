@@ -29,6 +29,7 @@ import { contactStorageService } from "./contactStorageService";
 import { sendSilentSms, makeSilentCall } from "./sosNativeService";
 import { auth } from "./firebaseConfig";
 import { syncIncidentEvent } from "./incidentSyncService";
+import { gpsTrailService } from "./gpsTrailService";
 import { API_BASE_URL } from "../api/config";
 import { generateTrackingSessionId, getShareUrl } from "./trackingLinkService";
 import { getMyProfile, getCachedProfile } from "./profileService";
@@ -520,6 +521,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   if (await aborted()) return incidentId;
   let lastSmsTimestamp = Date.now();
   void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
+  gpsTrailService.start(incidentId);
 
   try {
     locationWatcher = await Location.watchPositionAsync(
@@ -536,6 +538,14 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
           accurate: true,
         };
         await cacheLocation(loc);
+        void gpsTrailService.recordPoint(incidentId, {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          speed: pos.coords.speed,
+          heading: pos.coords.heading,
+          timestamp: pos.timestamp,
+        });
         await patchIncident(incidentId, (inc) => ({ ...inc, location: loc }));
         await appendLog(incidentId, "LOCATION_UPDATE", {
           lat: loc.lat,
@@ -611,6 +621,7 @@ export async function cancelSOS(
   }
   // Stop 4.5s live location sharing stream
   void stopLiveLocationSharing(incidentId);
+  void gpsTrailService.stop(incidentId);
   // Module 18: incident is ending, clear the behavior-analysis buffer.
   behaviorAnalysisService.reset();
 

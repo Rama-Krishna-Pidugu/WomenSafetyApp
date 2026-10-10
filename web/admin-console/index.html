@@ -8,6 +8,7 @@
   <meta name="sentry-env" content="production">
   <title>Aegis Admin</title>
   <link rel="stylesheet" href="/admin-console/admin.css">
+  <link rel="stylesheet" href="/admin-console/admin-timeline.css">
 </head>
 <body>
   <header class="bar">
@@ -56,6 +57,7 @@
           <button id="refreshIncidents" class="ghost">Refresh</button>
         </div>
         <div class="tablewrap"><table id="incidentTable"></table></div>
+        <div id="timelinePanel" hidden></div>
         <div id="photoPanel" class="card" hidden>
           <div class="row between">
             <h2 id="photoTitle">Emergency photos</h2>
@@ -90,6 +92,7 @@
   </main>
 
   <script src="https://browser.sentry-cdn.com/8.55.0/bundle.min.js" crossorigin="anonymous"></script>
+  <script src="/admin-console/admin-timeline.js"></script>
   <script src="/admin-console/admin.js"></script>
 </body>
 </html>

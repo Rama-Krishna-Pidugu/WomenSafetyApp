@@ -228,9 +228,18 @@
       var rows = (data.incidents || []).map(function (i) {
         var btn = el("button", "Photos", "ghost small");
         btn.addEventListener("click", function () { openPhotos(i.id); });
+        var tl = el("button", "Timeline", "ghost small");
+        tl.addEventListener("click", function () {
+          if (window.AegisAdminTimeline) {
+            window.AegisAdminTimeline.open(i.id, api, { el: el, clear: clear, fmt: fmt, pill: pill });
+          }
+        });
+        var actions = el("div");
+        actions.appendChild(tl);
+        actions.appendChild(btn);
         var kind = i.status === "active" ? "bad" : i.status === "resolved" ? "ok" : "";
         return [i.id.slice(0, 8), pill(i.status, kind), i.severity, fmt(i.started_at),
-          i.lat != null ? i.lat + ", " + i.lng : "—", btn];
+          i.lat != null ? i.lat + ", " + i.lng : "—", actions];
       });
       table($("incidentTable"), ["Incident", "Status", "Severity", "Started", "Location", ""], rows);
     }));

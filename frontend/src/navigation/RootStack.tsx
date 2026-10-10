@@ -67,6 +67,7 @@ import { SafetyPhotoNotice } from "../modules/privacy/SafetyPhotoNotice";
 import { setVerifiedAction, runVerifiedAction, cancelVerifiedAction } from "../modules/privacy/verifiedAction";
 import { FaceVerificationScreen, FaceRegistrationScreen, FaceEnrollmentScreen } from "../modules/face";
 import { faceRepository } from "../modules/face/faceRepository";
+import { IncidentTimelineScreen, type IncidentTimelineParams } from "../modules/timeline";
 
 export type RootStackParamList = {
   Splash: undefined;
@@ -95,6 +96,7 @@ export type RootStackParamList = {
   DataPrivacy: undefined;
   ActivityLog: undefined;
   MyRecordings: undefined;
+  IncidentTimeline: IncidentTimelineParams;
   PrivacyFaceGate: undefined;
   ManageContacts: undefined;
   SafetyCircle: undefined;
@@ -433,6 +435,17 @@ function IncidentDetailRouteScreen({ route, navigation }: P<"IncidentDetail">) {
     <IncidentDetailScreen
       incidentId={incidentId}
       onBack={() => navigation.goBack()}
+      onOpenTimeline={() => navigation.navigate("IncidentTimeline", { incidentId })}
+    />
+  );
+}
+
+function IncidentTimelineRouteScreen({ route, navigation }: P<"IncidentTimeline">) {
+  return (
+    <IncidentTimelineScreen
+      incidentId={route.params.incidentId}
+      onBack={() => navigation.goBack()}
+      onOpenRecordings={() => navigation.navigate("MyRecordings")}
     />
   );
 }
@@ -747,6 +760,7 @@ function MobileApp() {
         <Stack.Screen name="DataPrivacy" component={DataPrivacyRouteScreen} />
         <Stack.Screen name="ActivityLog" component={ActivityLogRouteScreen} />
         <Stack.Screen name="MyRecordings" component={MyRecordingsRouteScreen} />
+        <Stack.Screen name="IncidentTimeline" component={IncidentTimelineRouteScreen} />
         <Stack.Screen name="PrivacyFaceGate" component={PrivacyFaceGateRouteScreen} />
         <Stack.Screen name="ManageContacts" component={ManageContactsRouteScreen} />
         <Stack.Screen name="SafetyCircle" component={SafetyCircleRouteScreen} />

@@ -5,11 +5,11 @@ import { render, waitFor } from "@testing-library/react-native";
 import { FaceVerificationScreen } from "./FaceVerificationScreen";
 import { faceRepository } from "./faceRepository";
 
-let capture: ((uri: string) => Promise<void>) | undefined;
+let mockCapture: ((uri: string) => Promise<void>) | undefined;
 
 jest.mock("./FaceCamera", () => ({
   FaceCamera: ({ onCapture }: { onCapture: (uri: string) => Promise<void> }) => {
-    capture = onCapture;
+    mockCapture = onCapture;
     return null;
   },
 }));
@@ -29,8 +29,8 @@ async function run(props: React.ComponentProps<typeof FaceVerificationScreen>) {
   const alert = jest.spyOn(Alert, "alert").mockImplementation((_t, _m, buttons) => {
     buttons?.[0]?.onPress?.();
   });
-  render(<FaceVerificationScreen {...props} />);
-  await capture!("file://face.jpg");
+  await render(<FaceVerificationScreen {...props} />);
+  await mockCapture!("file://face.jpg");
   return alert;
 }
 

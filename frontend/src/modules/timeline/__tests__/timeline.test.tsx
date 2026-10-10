@@ -58,7 +58,9 @@ describe('timelineModel', () => {
   it('formats helpers', () => {
     expect(formatDuration(125)).toBe('2 min');
     expect(formatDuration(30)).toBe('30 sec');
-    expect(dayLabel('2030-01-01T10:00:00Z', new Date('2030-01-01T20:00:00Z'))).toBe('Today');
+    const noon = new Date(2030, 0, 1, 12);
+    expect(dayLabel(noon.toISOString(), new Date(2030, 0, 1, 20))).toBe('Today');
+    expect(dayLabel(noon.toISOString(), new Date(2030, 0, 2, 9))).toBe('Yesterday');
     expect(distanceMeters(POINTS)).toBeGreaterThan(1000);
   });
 });
@@ -74,9 +76,17 @@ describe('timelineApi', () => {
 
 describe('IncidentTimelineScreen', () => {
   it('shows loading, then summary, events and trail', async () => {
-    mockOk();
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (open = r));
+    get.mockImplementation(async (url: string) => {
+      await gate;
+      if (url.endsWith('/timeline')) return { data: EVENTS };
+      if (url.endsWith('/summary')) return { data: SUMMARY };
+      return { data: POINTS };
+    });
     await render(<IncidentTimelineScreen incidentId="i1" />);
     expect(screen.getByText('Loading the timeline...')).toBeTruthy();
+    await act(async () => open());
     await waitFor(() => expect(screen.getByText('SOS activated')).toBeTruthy());
     expect(screen.getByText('Contacts notified')).toBeTruthy();
     expect(screen.getByText('Emergency call placed')).toBeTruthy();

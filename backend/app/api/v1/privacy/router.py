@@ -24,6 +24,8 @@ EVENT_TITLES = {
     "EVIDENCE_DELETED_BY_USER": "You deleted a recording",
     "JOURNEY_ESCALATED": "Your safe journey was escalated",
     "FACE_ENROLLED": "You registered your face",
+    "ADMIN_TIMELINE_VIEWED": "Safety team viewed the timeline of your emergency",
+    "ADMIN_INCIDENT_RESPONSE": "Safety team updated the response to your emergency",
 }
 _SAFE_DATA_KEYS = ("incident_id", "journey_id", "kind", "stage", "route", "status", "minutes", "why")
 

@@ -295,10 +295,12 @@ export function IncidentDetailScreen({
   incidentId,
   id,
   onBack,
+  onOpenTimeline,
 }: {
   incidentId?: string;
   id?: string;
   onBack?: () => void;
+  onOpenTimeline?: () => void;
 }) {
   const [incident, setIncident] = useState<SOSIncident | null | undefined>(undefined);
   const [timelineEvents, setTimelineEvents] = useState<IncidentEventRecord[]>([]);
@@ -374,6 +376,12 @@ export function IncidentDetailScreen({
             </View>
           </View>
         </View>
+
+        {onOpenTimeline && (
+          <AppButton variant="secondary" onPress={onOpenTimeline} style={{ marginBottom: 12 }}>
+            View full timeline
+          </AppButton>
+        )}
 
         <Text style={styles.sectionHeading}>TIMELINE</Text>
         <Card style={styles.sectionCard}>
