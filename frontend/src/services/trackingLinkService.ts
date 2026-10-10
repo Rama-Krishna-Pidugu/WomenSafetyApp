@@ -8,6 +8,7 @@
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Crypto from "expo-crypto";
 import { apiClient } from "../api/apiClient";
 import { getPublicTrackingUrl } from "../utils/trackingUrl";
 
@@ -86,4 +87,16 @@ export async function getShareUrl(sessionId: string, opts: ShareUrlOptions = {})
     console.warn("[trackingLinkService] link request failed, using offline fallback:", err?.message || err);
   }
   return getOfflineShareUrl(sessionId);
+}
+
+/** Unguessable session id (>= 16 chars): it is the only secret protecting the public RTDB read. */
+export function generateTrackingSessionId(prefix = "trk"): string {
+  let rand = "";
+  try {
+    const bytes = Crypto.getRandomValues(new Uint8Array(12));
+    rand = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    rand = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 8)).join("");
+  }
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }

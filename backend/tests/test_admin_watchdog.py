@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.core.security import get_current_firebase_uid
+from app.core.security import AdminSession, get_admin_session, get_current_firebase_uid
 from app.main import app
 from app.repositories.journey_repository import JourneyRepository
 from app.services import journey_service as js
@@ -18,12 +18,16 @@ ADMIN, USER = "uid-admin", "uid-user"
 T0 = datetime(2030, 1, 1, 12, 0, tzinfo=timezone.utc)
 
 
+def as_admin_session(uid):
+    app.dependency_overrides[get_admin_session] = lambda: AdminSession(uid, 2**31)
+
+
 @pytest.fixture
 def env(monkeypatch):
     db = FakeSupabase()
     monkeypatch.setattr("app.repositories.incident_repository.get_supabase", lambda: db)
     monkeypatch.setattr(settings, "ADMIN_UIDS", f"other, {ADMIN}")
-    app.dependency_overrides[get_current_firebase_uid] = lambda: ADMIN
+    as_admin_session(ADMIN)
     yield db
     app.dependency_overrides.clear()
 
@@ -47,7 +51,7 @@ def seed(db):
 
 
 def test_non_admin_forbidden_and_logged(env):
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER
+    as_admin_session(USER)
     for path in ("overview", "incidents", "users", "logs", "hotspots", "health"):
         assert client.get(f"/api/v1/admin/{path}").status_code == 403
     assert any(l["event"] == "ADMIN_DENIED" and l["module"] == 20 for l in env.tables["system_logs"])
@@ -56,7 +60,7 @@ def test_non_admin_forbidden_and_logged(env):
 def test_admin_via_admin_users_table(env, monkeypatch):
     monkeypatch.setattr(settings, "ADMIN_UIDS", "")
     env.tables["admin_users"] = [{"id": "a1", "firebase_uid": USER, "is_active": True}]
-    app.dependency_overrides[get_current_firebase_uid] = lambda: USER
+    as_admin_session(USER)
     assert client.get("/api/v1/admin/hotspots").status_code == 200
     env.tables["admin_users"][0]["is_active"] = False
     assert client.get("/api/v1/admin/hotspots").status_code == 403

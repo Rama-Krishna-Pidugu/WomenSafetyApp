@@ -35,7 +35,7 @@ import {
 import { contactStorageService } from "../services/contactStorageService";
 import { sendSilentSms } from "../services/sosNativeService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../services/liveLocationSharing";
-import { getShareUrl } from "../services/trackingLinkService";
+import { generateTrackingSessionId, getShareUrl } from "../services/trackingLinkService";
 
 export type SafeRouteState = "search" | "results" | "loading" | "navigating";
 
@@ -331,7 +331,7 @@ export function SafeRouteScreen({
     setScreenState("navigating");
     if (externalStartNav) externalStartNav();
 
-    const sessionId = `trk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const sessionId = generateTrackingSessionId();
     setTrackingSessionId(sessionId);
     const startedUrl = await startLiveLocationSharing(sessionId);
 

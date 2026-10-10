@@ -1,4 +1,5 @@
-"""Administrative API (module 20). Admin = uid in env ADMIN_UIDS or an active admin_users row.
+"""Administrative API (module 20). Admin = uid in env ADMIN_UIDS or an active admin_users row,
+proven by a short-lived admin-scoped token from POST /admin/auth/login (see auth.py).
 
 Response shapes match what frontend/src/data/admin.ts already expects (``{overview}``, ``{users}``,
 ``{health}``, ``{hotspots}``, analytics object). Every call writes a system_logs row (actor = uid).
@@ -14,11 +15,12 @@ from pydantic import BaseModel
 from app.api.v1.incidents.errors import to_http_error
 from app.core.config import settings
 from app.core.logging import logger
-from app.core.security import get_current_firebase_uid
+from app.api.v1.admin.auth import admin_uids, auth_router, is_admin_uid, require_admin  # noqa: F401
 from app.repositories.incident_repository import get_client
 from app.services.system_log import MODULE_ADMIN, client_ip, log_event
 
 router = APIRouter(prefix="/admin", tags=["Admin Module"])
+router.include_router(auth_router)
 
 INCIDENT_STATUS_OUT = {
     "CREATED": "active", "ACTIVE": "active", "ESCALATED": "active",
@@ -28,34 +30,6 @@ INCIDENT_STATUS_IN = {
     "active": ["CREATED", "ACTIVE", "ESCALATED"], "resolved": ["RESOLVED", "CLOSED"],
     "cancelled": ["CANCELLED"], "under_review": [],
 }
-
-
-def admin_uids() -> Set[str]:
-    return {u.strip() for u in (settings.ADMIN_UIDS or "").split(",") if u.strip()}
-
-
-def is_admin_uid(uid: str) -> bool:
-    if uid in admin_uids():
-        return True
-    try:
-        rows = (
-            get_client().table("admin_users").select("id").eq("firebase_uid", uid).eq("is_active", True)
-            .limit(1).execute().data
-        )
-        return bool(rows)
-    except Exception:  # noqa: BLE001 - table/column missing or store down => not an admin
-        return False
-
-
-def require_admin(request: Request, uid: str = Depends(get_current_firebase_uid)) -> str:
-    """Admin guard + audit log of every admin call."""
-    ip = client_ip(request)
-    route = f"{request.method} {request.url.path}"
-    if not is_admin_uid(uid):
-        log_event(MODULE_ADMIN, "ADMIN_DENIED", user_id=uid, actor=uid, level="WARN", ip=ip, data={"route": route})
-        raise HTTPException(status_code=403, detail="Admin access required")
-    log_event(MODULE_ADMIN, "ADMIN_REQUEST", actor=uid, ip=ip, data={"route": route})
-    return uid
 
 
 def _iso_ago(**kw) -> str:
@@ -74,12 +48,28 @@ def _count(table: str, *, build=None) -> int:
         return 0
 
 
+def _mask_phone(phone: Optional[str]) -> Optional[str]:
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return f"••••{digits[-2:]}" if len(digits) >= 2 else None
+
+
+def _coarse(value: Any, active: bool) -> Any:
+    """Exact coordinates only while an incident is live (needed to dispatch help); ~1 km otherwise."""
+    if value is None or active:
+        return value
+    try:
+        return round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+
+
 def _profile(row: Dict[str, Any], admins: Set[str]) -> Dict[str, Any]:
     return {
         "id": str(row["id"]),
         "full_name": row.get("full_name"),
-        "phone": row.get("phone"),
-        "blood_group": row.get("blood_group"),
+        # Data minimisation: the safety team does not need a user's number or medical details.
+        "phone": _mask_phone(row.get("phone")),
+        "blood_group": None,
         "is_admin": row.get("firebase_uid") in admins,
         "status": "suspended" if row.get("is_active") is False else "active",
         "created_at": row.get("created_at"),
@@ -88,15 +78,16 @@ def _profile(row: Dict[str, Any], admins: Set[str]) -> Dict[str, Any]:
 
 
 def _incident(row: Dict[str, Any]) -> Dict[str, Any]:
+    live = INCIDENT_STATUS_OUT.get(row.get("status", ""), "active") == "active"
     return {
         "id": row["id"],
         "user_id": row.get("user_id"),
         "type": "sos",
         "status": INCIDENT_STATUS_OUT.get(row.get("status", ""), "active"),
         "severity": row.get("danger_score") or 0,
-        "lat": row.get("latitude"),
-        "lng": row.get("longitude"),
-        "address": row.get("destination_name"),
+        "lat": _coarse(row.get("latitude"), live),
+        "lng": _coarse(row.get("longitude"), live),
+        "address": row.get("destination_name") if live else None,
         "started_at": row.get("started_at"),
         "resolved_at": row.get("ended_at"),
         "response_time_seconds": None,
@@ -156,6 +147,43 @@ def incidents(
     except Exception as err:
         raise to_http_error(err, "list incidents")
     return {"incidents": [_incident(r) for r in rows]}
+
+
+@router.get("/incidents/{incident_id}/photos")
+def incident_photos(
+    incident_id: str,
+    request: Request,
+    admin_uid: str = Depends(require_admin),
+):
+    """PHOTOS ONLY, and only while the system-opened emergency window for this incident is open."""
+    from app.repositories.evidence_repository import EvidenceRepository
+    from app.services import admin_access
+    from app.services.evidence.s3_service import StorageNotConfigured, get_evidence_storage
+
+    try:
+        grant = admin_access.find_open_grant(incident_id)
+    except Exception as err:
+        raise to_http_error(err, "check photo access")
+    if not grant:
+        log_event(MODULE_ADMIN, "ADMIN_PHOTO_DENIED", actor=admin_uid, level="WARN", ip=client_ip(request),
+                  data={"incident_id": incident_id})
+        raise HTTPException(status_code=403, detail="No active emergency photo window for this incident")
+    try:
+        storage = get_evidence_storage()
+    except StorageNotConfigured:
+        raise HTTPException(status_code=503, detail="Evidence storage not configured")
+    try:
+        rows = EvidenceRepository().list_photos_for_incident(incident_id)
+    except Exception as err:
+        raise to_http_error(err, "list incident photos")
+    photos = [
+        {"id": str(r["id"]), "taken_at": r.get("created_at"), "url": storage.presign_get(r["object_key"])}
+        for r in rows
+    ]
+    # Recorded against the data subject so they see it in their own activity log.
+    log_event(MODULE_ADMIN, "ADMIN_PHOTO_VIEWED", user_id=grant["user_id"], actor=admin_uid, ip=client_ip(request),
+              data={"incident_id": incident_id, "count": len(photos)})
+    return {"incident_id": incident_id, "expires_at": grant["expires_at"], "photos": photos}
 
 
 @router.get("/incidents/analytics")
@@ -250,6 +278,9 @@ def logs(
         rows = q.order("created_at", desc=True).limit(limit).execute().data or []
     except Exception as err:
         raise to_http_error(err, "list logs")
+    for r in rows:  # client IPs are only operationally relevant for sign-in / admin events
+        if r.get("module") not in (1, MODULE_ADMIN):
+            r.pop("ip", None)
     return {"logs": rows, "next_before": rows[-1]["created_at"] if len(rows) == limit else None}
 
 

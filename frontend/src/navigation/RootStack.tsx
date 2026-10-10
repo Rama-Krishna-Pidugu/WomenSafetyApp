@@ -363,13 +363,10 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
         else if (action === "AI Assistant") navigation.navigate("Assistant");
         else if (action === "Report Area") navigation.navigate("Report");
         else if (action === "Contacts") navigation.navigate("Profile");
-        else if (action === "Fake Call") navigation.navigate("IncomingCall");
+        else if (action === "Fake Call") navigation.navigate("FakeCall");
         else if (action === "Register Face") navigation.navigate("FaceRegistration");
 
         else if (action === "Voice SOS") navigation.navigate("VoiceTriggerConfig");
-      }}
-      onQuickActionLongPress={(action: string) => {
-        if (action === "Fake Call") navigation.navigate("FakeCall");
       }}
       onTab={(t: TabKey) => {
         if (t === "safety") navigation.navigate("Safety");
@@ -648,7 +645,9 @@ function MobileApp() {
       <EvidenceCameraHost />
       <SosCountdownHost
         onFire={(source) => {
-          if (navigationRef.isReady()) navigationRef.navigate("Sos", { state: "active", triggerSource: source });
+          if (!navigationRef.isReady()) return false;
+          navigationRef.navigate("Sos", { state: "active", triggerSource: source });
+          return true;
         }}
       />
       <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>

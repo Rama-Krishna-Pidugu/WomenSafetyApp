@@ -15,6 +15,13 @@ jest.mock("../services/fakeCallService", () => ({
       enabled: true,
     }),
     saveConfig: jest.fn().mockResolvedValue(undefined),
+    getReadiness: jest.fn().mockResolvedValue({
+      notifications: true,
+      fullScreenIntent: true,
+      overlay: true,
+      batteryUnrestricted: true,
+    }),
+    openPermissionSettings: jest.fn().mockResolvedValue(undefined),
     scheduleFakeCall: jest.fn().mockResolvedValue(undefined),
     triggerImmediateFakeCall: jest.fn().mockResolvedValue(undefined),
   },

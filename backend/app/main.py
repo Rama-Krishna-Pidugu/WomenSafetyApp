@@ -12,6 +12,7 @@ from app.db.base import Base
 from app.db.session import engine
 from app.api import api_v1_router
 from app.api.tracking import router as tracking_router
+from app.api.admin_web import router as admin_web_router
 from app.middleware import RequestLoggingMiddleware
 
 init_sentry()
@@ -70,6 +71,7 @@ app.add_middleware(
 
 app.include_router(api_v1_router, prefix=settings.API_V1_STR)
 app.include_router(tracking_router)
+app.include_router(admin_web_router)
 
 if settings.DEBUG:
     @app.get("/sentry-debug")

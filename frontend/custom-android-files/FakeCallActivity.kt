@@ -41,8 +41,43 @@ class FakeCallActivity : Activity() {
         const val EXTRA_PHONE_NUMBER = "extra_phone_number"
         const val EXTRA_RINGTONE = "extra_ringtone"
         const val EXTRA_VIBRATE = "extra_vibrate"
-        private const val CHANNEL_ID = "fake_call_channel_v1"
+        private const val CHANNEL_ID = "fake_call_channel_v2"
+        private const val NOTIFICATION_ID = 4402
 
+        fun buildIntent(
+            context: Context,
+            callerName: String,
+            phoneNumber: String,
+            ringtone: String,
+            vibrate: Boolean
+        ): Intent = Intent(context, FakeCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_PHONE_NUMBER, phoneNumber)
+            putExtra(EXTRA_RINGTONE, ringtone)
+            putExtra(EXTRA_VIBRATE, vibrate)
+        }
+
+        /** Builds the call intent from the settings saved by the Fake Call screen. */
+        fun buildIntentFromPrefs(context: Context): Intent {
+            val prefs = FakeCallScheduler.getPrefs(context)
+            return buildIntent(
+                context,
+                prefs.getString(FakeCallScheduler.KEY_CALLER_NAME, "Mom") ?: "Mom",
+                prefs.getString(FakeCallScheduler.KEY_PHONE_NUMBER, "+91 98765 43210") ?: "+91 98765 43210",
+                prefs.getString(FakeCallScheduler.KEY_RINGTONE, "Marimba") ?: "Marimba",
+                prefs.getBoolean(FakeCallScheduler.KEY_VIBRATE, true)
+            )
+        }
+
+        /**
+         * Show the call from the background (alarm / receiver). Android 10+ silently blocks
+         * background activity starts without throwing, so a try/catch fallback is not enough:
+         * always post the full-screen call notification (works on the lock screen and with the
+         * app closed) and also attempt a direct launch for when that is permitted.
+         */
         fun start(
             context: Context,
             callerName: String,
@@ -50,22 +85,20 @@ class FakeCallActivity : Activity() {
             ringtone: String,
             vibrate: Boolean
         ) {
-            val intent = Intent(context, FakeCallActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_CALLER_NAME, callerName)
-                putExtra(EXTRA_PHONE_NUMBER, phoneNumber)
-                putExtra(EXTRA_RINGTONE, ringtone)
-                putExtra(EXTRA_VIBRATE, vibrate)
-            }
+            val intent = buildIntent(context, callerName, phoneNumber, ringtone, vibrate)
+
+            postFullScreenNotification(context, intent, callerName)
 
             try {
                 context.startActivity(intent)
             } catch (e: Exception) {
-                Log.w(TAG, "[FakeCall] Direct activity start failed, posting full-screen notification fallback: ${e.message}")
-                postFullScreenNotification(context, intent, callerName)
+                Log.w(TAG, "[FakeCall] Direct activity start failed (notification already posted): ${e.message}")
             }
+        }
+
+        fun cancelNotification(context: Context) {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)
+                ?.cancel(NOTIFICATION_ID)
         }
 
         private fun postFullScreenNotification(context: Context, fullScreenIntent: Intent, callerName: String) {
@@ -80,7 +113,9 @@ class FakeCallActivity : Activity() {
                 ).apply {
                     description = "Incoming Fake Call Notifications"
                     enableLights(true)
-                    enableVibration(true)
+                    enableVibration(false)
+                    setSound(null, null)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 }
                 notificationManager.createNotificationChannel(channel)
             }
@@ -99,9 +134,12 @@ class FakeCallActivity : Activity() {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setFullScreenIntent(pendingIntent, true)
+                .setContentIntent(pendingIntent)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
                 .setAutoCancel(true)
 
-            notificationManager.notify(4402, builder.build())
+            notificationManager.notify(NOTIFICATION_ID, builder.build())
         }
     }
 
@@ -123,6 +161,7 @@ class FakeCallActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(TAG, "[FakeCall] FakeCallActivity onCreate")
+        cancelNotification(applicationContext)
 
         setupWindowFlags()
 
@@ -376,15 +415,22 @@ class FakeCallActivity : Activity() {
         if (ringtoneName.equals("Silent", ignoreCase = true)) return
 
         try {
-            val alertUri: Uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            // Each named tone maps to a distinct system sound so the setting is audible.
+            val type = when (ringtoneName.lowercase()) {
+                "marimba" -> RingtoneManager.TYPE_NOTIFICATION
+                "digital" -> RingtoneManager.TYPE_ALARM
+                else -> RingtoneManager.TYPE_RINGTONE // "Classic" and anything unknown
+            }
+            val alertUri: Uri = RingtoneManager.getDefaultUri(type)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
 
             ringtonePlayer = RingtoneManager.getRingtone(applicationContext, alertUri)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                ringtonePlayer?.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
+            ringtonePlayer?.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ringtonePlayer?.isLooping = true
             }
             ringtonePlayer?.play()
         } catch (e: Exception) {

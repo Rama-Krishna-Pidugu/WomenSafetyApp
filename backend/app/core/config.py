@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # Sentry Error Tracking
     SENTRY_DSN: Optional[str] = None
     SENTRY_TRACES_SAMPLE_RATE: float = 0.1
+    # Browser-side Sentry project for the web admin console (public by design; errors only).
+    ADMIN_WEB_SENTRY_DSN: Optional[str] = None
+    ADMIN_WEB_ENV: str = "production"
 
     model_config = {
         "env_file": ".env",

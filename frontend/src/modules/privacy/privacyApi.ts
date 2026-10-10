@@ -1,0 +1,67 @@
+/** Client for the user-facing privacy endpoints (/me/*) and the caller's own evidence. */
+import { apiClient } from '../../api/apiClient';
+
+export interface ActivityRow {
+  id?: string;
+  at: string;
+  module?: number;
+  module_label: string;
+  title: string;
+  by: 'you' | 'system' | 'safety_team';
+  level?: string;
+}
+
+export interface PrivacyGrant {
+  incident_id: string;
+  scope: string;
+  expires_at: string;
+  reason?: string;
+}
+
+export interface PrivacyStatus {
+  admin_access: PrivacyGrant[];
+  promises: string[];
+}
+
+export interface MyEvidence {
+  id: string;
+  incident_id: string;
+  kind: 'photo' | 'video' | 'audio';
+  status: string;
+  created_at?: string | null;
+  download_url?: string | null;
+  duration_sec?: number | null;
+}
+
+export const privacyApi = {
+  async activity(opts: { module?: number; before?: string; limit?: number } = {}): Promise<ActivityRow[]> {
+    const res = await apiClient.get('/api/v1/me/activity', {
+      params: { module: opts.module, before: opts.before, limit: opts.limit ?? 50 },
+    });
+    return res.data?.activity ?? [];
+  },
+
+  async status(): Promise<PrivacyStatus> {
+    const res = await apiClient.get('/api/v1/me/privacy');
+    return { admin_access: res.data?.admin_access ?? [], promises: res.data?.promises ?? [] };
+  },
+
+  async revoke(incidentId: string): Promise<void> {
+    await apiClient.post(`/api/v1/me/privacy/revoke/${encodeURIComponent(incidentId)}`);
+  },
+
+  async myEvidence(opts: { limit?: number; offset?: number } = {}): Promise<MyEvidence[]> {
+    const res = await apiClient.get('/api/v1/evidence/mine', {
+      params: { limit: opts.limit ?? 50, offset: opts.offset ?? 0 },
+    });
+    return res.data ?? [];
+  },
+
+  async deleteEvidence(id: string): Promise<void> {
+    await apiClient.delete(`/api/v1/evidence/${encodeURIComponent(id)}`);
+  },
+
+  async deleteIncidentEvidence(incidentId: string): Promise<void> {
+    await apiClient.delete('/api/v1/evidence', { params: { incident_id: incidentId } });
+  },
+};

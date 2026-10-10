@@ -69,6 +69,7 @@ class SafetyForegroundService : Service() {
 
         @Volatile
         var emergencyTriggered: Boolean = false
+        @Volatile var lastEmergencyAt: Long = 0L
             private set
 
         @Volatile
@@ -467,8 +468,9 @@ class SafetyForegroundService : Service() {
         }
 
         val matchedKeyword = checkEmergencyKeyword(cleanTranscript, currentLanguage)
-        if (matchedKeyword != null && !emergencyTriggered) {
+        if (matchedKeyword != null && (!emergencyTriggered || System.currentTimeMillis() - lastEmergencyAt > 30_000L)) {
             emergencyTriggered = true
+            lastEmergencyAt = System.currentTimeMillis()
             Log.i(TAG, "[SafetyForegroundService] KEYWORD_NO_NOTIFICATION_SOUND")
             Log.w(TAG, "[SafetyForegroundService] Keyword matched: \"$matchedKeyword\" | Emergency dispatch started (first trigger)")
             try {
@@ -486,12 +488,17 @@ class SafetyForegroundService : Service() {
     }
 
     private fun checkEmergencyKeyword(text: String, language: String): String? {
-        val normalized = text.lowercase(Locale.ROOT).replace(Regex("[.,/#!$%^&*;:{}=\\-_`~()?'\"“„]"), "").trim()
+        val normalized = text.lowercase(Locale.ROOT)
+            .replace(Regex("[.,/#!$%^&*;:{}=\\-_`~()?'\"“„।]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        // Whole-word/phrase matching only: "helpful" or "dangerous" must not trigger.
+        val padded = " $normalized "
         val keywords = EMERGENCY_KEYWORDS[language] ?: EMERGENCY_KEYWORDS["en-US"] ?: emptyList()
 
         for (kw in keywords) {
             val normKw = kw.lowercase(Locale.ROOT)
-            if (normalized == normKw || normalized.contains(normKw)) {
+            if (padded.contains(" $normKw ")) {
                 return kw
             }
         }
@@ -499,7 +506,7 @@ class SafetyForegroundService : Service() {
             val enKeywords = EMERGENCY_KEYWORDS["en-US"] ?: emptyList()
             for (kw in enKeywords) {
                 val normKw = kw.lowercase(Locale.ROOT)
-                if (normalized == normKw || normalized.contains(normKw)) {
+                if (padded.contains(" $normKw ")) {
                     return kw
                 }
             }

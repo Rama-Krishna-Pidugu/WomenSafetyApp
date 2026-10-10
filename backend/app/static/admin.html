@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="sentry-dsn" content="__SENTRY_DSN__">
+  <meta name="sentry-env" content="__SENTRY_ENV__">
+  <title>Aegis Admin</title>
+  <link rel="stylesheet" href="/admin-console/admin.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="dot"></span> Aegis Admin</div>
+    <div id="who" class="who" hidden>
+      <span id="healthPill" class="pill">…</span>
+      <span id="sessionInfo" class="muted" aria-live="polite"></span>
+      <button id="logout" class="ghost">Sign out</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="login" class="card narrow">
+      <h1>Safety team sign-in</h1>
+      <p class="muted">Use your Aegis admin account. Access is limited and every action is logged.</p>
+      <form id="loginForm" autocomplete="off">
+        <label>Email or phone<input id="identifier" required autocomplete="username"></label>
+        <label>Password<input id="password" type="password" required autocomplete="current-password"></label>
+        <button type="submit" id="loginBtn">Sign in</button>
+        <p id="loginError" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="app" hidden>
+      <div class="notice">
+        <strong>Privacy by design.</strong>
+        You cannot see faces, video or audio. Photos open only during a system-triggered emergency window
+        (15&nbsp;minutes, one incident) and every view is shown to the user in their own activity log.
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="overview" role="tab">Overview</button>
+        <button class="tab" data-tab="incidents" role="tab">Incidents</button>
+        <button class="tab" data-tab="users" role="tab">Users</button>
+        <button class="tab" data-tab="logs" role="tab">Logs</button>
+      </nav>
+
+      <div id="view-overview" class="view"><div id="tiles" class="tiles"></div></div>
+
+      <div id="view-incidents" class="view" hidden>
+        <div class="row">
+          <select id="incidentStatus" aria-label="Filter by status">
+            <option value="">All</option><option value="active">Active</option>
+            <option value="resolved">Resolved</option><option value="cancelled">Cancelled</option>
+          </select>
+          <button id="refreshIncidents" class="ghost">Refresh</button>
+        </div>
+        <div class="tablewrap"><table id="incidentTable"></table></div>
+        <div id="photoPanel" class="card" hidden>
+          <div class="row between">
+            <h2 id="photoTitle">Emergency photos</h2>
+            <button id="closePhotos" class="ghost">Close</button>
+          </div>
+          <p id="photoMsg" class="muted"></p>
+          <div id="photoGrid" class="grid"></div>
+        </div>
+      </div>
+
+      <div id="view-users" class="view" hidden>
+        <div class="row">
+          <input id="userSearch" placeholder="Search by name" aria-label="Search users">
+          <button id="searchUsers" class="ghost">Search</button>
+        </div>
+        <div class="tablewrap"><table id="userTable"></table></div>
+      </div>
+
+      <div id="view-logs" class="view" hidden>
+        <div class="row">
+          <select id="logModule" aria-label="Module"><option value="">All modules</option></select>
+          <select id="logLevel" aria-label="Level">
+            <option value="">All levels</option><option>INFO</option><option>WARN</option><option>ERROR</option>
+          </select>
+          <button id="refreshLogs" class="ghost">Refresh</button>
+        </div>
+        <div class="tablewrap"><table id="logTable"></table></div>
+      </div>
+
+      <p id="appError" class="error" role="alert"></p>
+    </section>
+  </main>
+
+  <script src="https://browser.sentry-cdn.com/8.55.0/bundle.min.js" crossorigin="anonymous"></script>
+  <script src="/admin-console/admin.js"></script>
+</body>
+</html>

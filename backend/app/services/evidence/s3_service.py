@@ -30,6 +30,10 @@ class EvidenceStorage(Protocol):
 
     def presign_get(self, object_key: str) -> str: ...
 
+    def delete_object(self, object_key: str) -> None:
+        """Permanently remove the object. Missing objects are not an error."""
+        ...
+
 
 def sha256_hex_to_b64(sha256_hex: str) -> str:
     return base64.b64encode(bytes.fromhex(sha256_hex)).decode("ascii")
@@ -97,6 +101,9 @@ class S3EvidenceStorage:
             ExpiresIn=self.expires_in,
             HttpMethod="GET",
         )
+
+    def delete_object(self, object_key: str) -> None:
+        self._s3.delete_object(Bucket=self.bucket, Key=object_key)
 
 
 _storage: Optional[S3EvidenceStorage] = None

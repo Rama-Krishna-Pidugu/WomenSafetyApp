@@ -16,8 +16,9 @@ from app.core.logging import logger
 from app.core.security import get_current_firebase_uid
 from app.repositories.evidence_access_log_repository import log_access
 from app.repositories.evidence_repository import EvidenceRepository
-from app.repositories.incident_repository import IncidentRepository
+from app.repositories.incident_repository import IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, TimelineEventCreate
+from app.services import admin_access
 from app.services.system_log import MODULE_EVIDENCE, client_ip, log_event
 from app.services.evidence.s3_service import (
     EvidenceStorage,
@@ -344,6 +345,31 @@ def list_evidence(
         raise to_http_error(err, "list evidence")
 
 
+@router.get("/mine", response_model=List[EvidenceRecord])
+def list_my_evidence(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    """The caller's own evidence across all incidents, newest first."""
+    try:
+        rows = (
+            get_client()
+            .table("incident_evidence")
+            .select("*")
+            .eq("user_id", uid)
+            .order("created_at", desc=True)
+            .range(offset, offset + limit - 1)
+            .execute()
+            .data
+            or []
+        )
+        return [_record(r, storage) for r in rows]
+    except Exception as err:
+        raise to_http_error(err, "list my evidence")
+
+
 @router.get("/{evidence_id}", response_model=EvidenceRecord)
 def get_evidence(
     evidence_id: str,
@@ -359,3 +385,55 @@ def get_evidence(
         raise
     except Exception as err:
         raise to_http_error(err, "fetch evidence")
+
+
+def _delete_owned(uid: str, row: Dict[str, Any], storage: EvidenceStorage, request: Request, why: str) -> None:
+    """Remove the object from S3, then the row, then close any admin window on that incident."""
+    try:
+        storage.delete_object(row["object_key"])
+    except Exception as err:  # noqa: BLE001 - keep the row if the bytes could not be removed
+        logger.error(f"S3 delete failed for evidence {row['id']}: {err}")
+        raise HTTPException(status_code=502, detail="Could not delete the file from storage. Try again.")
+    EvidenceRepository().delete(uid, str(row["id"]))
+    admin_access.revoke_for_incident(row["incident_id"], user_id=uid, by=uid, why=why)
+    log_access(request, user_id=uid, action="delete", evidence_id=str(row["id"]), incident_id=row["incident_id"])
+    log_event(MODULE_EVIDENCE, "EVIDENCE_DELETED_BY_USER", user_id=uid, actor=uid, ip=client_ip(request),
+              data={"evidence_id": str(row["id"]), "kind": row["kind"], "incident_id": row["incident_id"]})
+
+
+@router.delete("/{evidence_id}")
+def delete_evidence(
+    evidence_id: str,
+    request: Request,
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    """The owner can delete any of their photos / video / audio, at any time."""
+    try:
+        row = _get_owned(uid, evidence_id)
+        _delete_owned(uid, row, storage, request, "evidence deleted by owner")
+        return {"deleted": True, "evidence_id": evidence_id}
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise to_http_error(err, "delete evidence")
+
+
+@router.delete("")
+def delete_incident_evidence(
+    request: Request,
+    incident_id: str = Query(..., min_length=1),
+    uid: str = Depends(get_current_firebase_uid),
+    storage: EvidenceStorage = Depends(storage_dep),
+):
+    """Delete everything captured for one incident."""
+    try:
+        rows = EvidenceRepository().list_for_incident(uid, incident_id)
+        for row in rows:
+            _delete_owned(uid, row, storage, request, "incident evidence deleted by owner")
+        admin_access.revoke_for_incident(incident_id, user_id=uid, by=uid, why="incident evidence deleted by owner")
+        return {"deleted": len(rows), "incident_id": incident_id}
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise to_http_error(err, "delete incident evidence")

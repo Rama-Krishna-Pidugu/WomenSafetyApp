@@ -1,6 +1,14 @@
 package com.nameisrk.aegiswomensafety
 
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -112,6 +120,41 @@ class FakeCallModule(reactContext: ReactApplicationContext) : ReactContextBaseJa
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("TRIGGER_ERROR", e.message)
+        }
+    }
+
+    /** Which permissions that make the call reliable with the app closed are granted. */
+    @ReactMethod
+    fun getReadiness(promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val map = Arguments.createMap().apply {
+                putBoolean("notifications", NotificationManagerCompat.from(ctx).areNotificationsEnabled())
+                putBoolean(
+                    "fullScreenIntent",
+                    Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
+                )
+                putBoolean("overlay", Settings.canDrawOverlays(ctx))
+                putBoolean("batteryUnrestricted", pm.isIgnoringBatteryOptimizations(ctx.packageName))
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("READINESS_ERROR", e.message)
+        }
+    }
+
+    /** kind: notifications | fullScreenIntent | overlay | battery */
+    @ReactMethod
+    fun openPermissionSettings(kind: String, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val intent = FakeCallScheduler.settingsIntent(ctx, kind)
+            ctx.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("OPEN_SETTINGS_ERROR", e.message)
         }
     }
 }

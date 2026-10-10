@@ -6,7 +6,7 @@ import json
 import time
 from dataclasses import dataclass
 from typing import Optional
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from app.core.config import settings
 from app.core.firebase import HAS_FIREBASE, get_firebase_app
 from app.core.logging import logger
@@ -64,6 +64,58 @@ def _extract_uid_from_app_session_token(token: str) -> str:
     return firebase_uid
 
 
+ADMIN_SESSION_PREFIX = "aegis_admin."
+ADMIN_SESSION_TTL_SECONDS = 30 * 60
+
+
+def _admin_signature(payload_b64: str) -> str:
+    # Domain-separated from app session tokens so one can never be replayed as the other.
+    return hmac.new(_app_session_secret(), b"admin:" + payload_b64.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def create_admin_session_token(firebase_uid: str) -> tuple:
+    """Short-lived admin-scoped token. Returns (token, expires_at_epoch). No refresh."""
+    expires_at = int(time.time()) + ADMIN_SESSION_TTL_SECONDS
+    payload = {"uid": firebase_uid, "exp": expires_at, "scope": "admin"}
+    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).rstrip(b"=").decode("ascii")
+    return f"{ADMIN_SESSION_PREFIX}{payload_b64}.{_admin_signature(payload_b64)}", expires_at
+
+
+def verify_admin_session_token(token: str) -> tuple:
+    """Returns (uid, expires_at_epoch) or raises ValueError."""
+    if not token.startswith(ADMIN_SESSION_PREFIX):
+        raise ValueError("Not an admin session token")
+    payload_b64, separator, signature = token.removeprefix(ADMIN_SESSION_PREFIX).partition(".")
+    if not separator or not payload_b64 or not signature:
+        raise ValueError("Malformed admin session token")
+    if not hmac.compare_digest(signature, _admin_signature(payload_b64)):
+        raise ValueError("Invalid admin session token signature")
+    payload = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)).decode("utf-8"))
+    uid, exp = payload.get("uid"), payload.get("exp")
+    if payload.get("scope") != "admin" or not uid or not isinstance(exp, int) or exp <= int(time.time()):
+        raise ValueError("Expired or wrongly scoped admin session token")
+    return uid, exp
+
+
+class AdminSession:
+    def __init__(self, uid: str, expires_at: int):
+        self.uid = uid
+        self.expires_at = expires_at
+
+
+async def get_admin_session(authorization: Optional[str] = Header(None)) -> AdminSession:
+    """Accepts ONLY an admin-scoped session token (never app-user or Firebase tokens)."""
+    token = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
+    try:
+        uid, exp = verify_admin_session_token(token)
+    except Exception as exc:
+        logger.warning(f"Admin session token verification failed: {exc}")
+        raise HTTPException(status_code=401, detail="Invalid or expired authentication token") from exc
+    return AdminSession(uid, exp)
+
+
 def _decode_jwt_payload_unverified(token: str) -> dict:
     try:
         parts = token.split(".")
@@ -94,7 +146,18 @@ class FirebaseIdentity:
     phone_number: Optional[str] = None
 
 
-async def get_current_firebase_identity(authorization: Optional[str] = Header(None)) -> FirebaseIdentity:
+async def get_current_firebase_identity(
+    request: Request = None,  # type: ignore[assignment]  # injected by FastAPI; None when called directly
+    authorization: Optional[str] = Header(None),
+) -> FirebaseIdentity:
+    """Verify the bearer token, and remember the caller on the request for the audit log."""
+    identity = await _verify_identity(authorization)
+    if request is not None:
+        request.state.uid = identity.uid
+    return identity
+
+
+async def _verify_identity(authorization: Optional[str]) -> FirebaseIdentity:
     """
     Verifies the Firebase ID token from the `Authorization: Bearer <token>` header
     and returns the caller's real Firebase UID plus phone number (when available).
@@ -105,6 +168,10 @@ async def get_current_firebase_identity(authorization: Optional[str] = Header(No
     token = authorization.removeprefix("Bearer ").strip()
     if not token:
         raise HTTPException(status_code=401, detail="Missing bearer token")
+
+    if token.startswith(ADMIN_SESSION_PREFIX):
+        # Admin tokens are valid on /admin routes only; never as a user identity (also blocks the DEBUG JWT fallback).
+        raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
 
     if token.startswith(APP_SESSION_PREFIX):
         try:

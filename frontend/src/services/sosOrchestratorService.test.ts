@@ -1,5 +1,6 @@
 jest.mock("./trackingLinkService", () => ({
   getShareUrl: jest.fn(async (id: string) => `https://stable.example/t/${id}`),
+  generateTrackingSessionId: jest.fn((p = "trk") => `${p}_test_0123456789abcdef0123`),
 }));
 jest.mock("./incidentSyncService", () => ({
   syncIncidentEvent: jest.fn().mockResolvedValue(undefined),

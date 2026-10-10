@@ -9,6 +9,7 @@ from app.api.v1.incidents.errors import to_http_error
 from app.core.logging import logger
 from app.core.security import get_current_firebase_uid
 from app.repositories.incident_repository import IncidentRepository
+from app.services import admin_access
 from app.repositories.journey_repository import JourneyRepository, now_iso
 from app.repositories.tracking_link_repository import TrackingLinkRepository
 from app.schemas.incident import IncidentLocationCreate
@@ -298,7 +299,16 @@ def escalate(
     )
     log_event(MODULE_JOURNEY, "JOURNEY_ESCALATED", user_id=uid, level="WARN", ip=client_ip(request),
               data={"journey_id": journey_id, "stage": payload.stage})
-    return {"notified": notified}
+    photo_window = None
+    if payload.stage == 3:
+        # AI/monitor decided this journey is now an SOS: alert admins and open the 15-minute,
+        # photos-only window for this incident (user is told, every view is logged to them).
+        incident_id = payload.incident_id or journey.get("incident_id") or journey_id
+        grant = admin_access.open_photo_window(
+            incident_id=incident_id, user_id=uid, reason=f"Journey escalated to SOS: {payload.reason[:200]}"
+        )
+        photo_window = {"incident_id": incident_id, "expires_at": (grant or {}).get("expires_at")}
+    return {"notified": notified, "photo_window": photo_window}
 
 
 @router.post("/{journey_id}/end")

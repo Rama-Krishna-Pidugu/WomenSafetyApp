@@ -42,9 +42,52 @@ class FakeCallTileService : TileService() {
         tile.updateTile()
     }
 
+    private fun openSettings(kind: String) {
+        val intent = FakeCallScheduler.settingsIntent(this, kind)
+        if (Build.VERSION.SDK_INT >= 34) {
+            val pi = android.app.PendingIntent.getActivity(
+                this, 4404, intent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pi)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(intent)
+        }
+    }
+
+    /** Asks for a missing permission right when the tile is used; "Not now" still places the call. */
+    private fun askForPermission(missing: List<String>) {
+        val first = missing.first()
+        val names = missing.joinToString(", ") { FakeCallScheduler.permissionLabel(it) }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Allow permission for Fake Call")
+            .setMessage(
+                "To show the call on your lock screen even when the app is closed, allow: $names. " +
+                    "Without it the call may not appear."
+            )
+            .setPositiveButton("Allow") { _, _ -> openSettings(first) }
+            .setNegativeButton("Not now") { _, _ -> placeCall() }
+            .create()
+        showDialog(dialog)
+    }
+
     override fun onClick() {
         super.onClick()
         Log.d(TAG, "[FakeCall] Quick Settings Tile clicked")
+
+        // Cancelling a pending call never needs permissions; only ask when about to place one.
+        if (!FakeCallScheduler.isScheduled(this)) {
+            val missing = FakeCallScheduler.missingCriticalPermissions(this)
+            if (missing.isNotEmpty()) {
+                askForPermission(missing)
+                return
+            }
+        }
+        placeCall()
+    }
+
+    private fun placeCall() {
 
         val isScheduled = FakeCallScheduler.isScheduled(this)
 
@@ -62,8 +105,20 @@ class FakeCallTileService : TileService() {
             Log.d(TAG, "[FakeCall] Tile triggering with caller=$callerName, delaySeconds=$delaySeconds")
 
             if (delaySeconds <= 0) {
-                Toast.makeText(this, "🛡️ Incoming Fake Call from $callerName...", Toast.LENGTH_SHORT).show()
-                FakeCallScheduler.schedule(this, 0)
+                // A tile click may start an activity from the background, so launch the call
+                // screen directly and collapse the shade: no alarm, no delay.
+                FakeCallScheduler.cancel(this)
+                val callIntent = FakeCallActivity.buildIntentFromPrefs(this)
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val pi = android.app.PendingIntent.getActivity(
+                        this, 4403, callIntent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                    )
+                    startActivityAndCollapse(pi)
+                } else {
+                    @Suppress("DEPRECATION")
+                    startActivityAndCollapse(callIntent)
+                }
             } else {
                 FakeCallScheduler.schedule(this, delaySeconds)
                 val delayText = if (delaySeconds >= 60) "${delaySeconds / 60}m" else "${delaySeconds}s"

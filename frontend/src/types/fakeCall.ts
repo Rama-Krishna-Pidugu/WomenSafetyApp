@@ -27,6 +27,13 @@ export interface FakeCallConfig {
   enabled?: boolean;
 }
 
+export interface FakeCallReadiness {
+  notifications: boolean;
+  fullScreenIntent: boolean;
+  overlay: boolean;
+  batteryUnrestricted: boolean;
+}
+
 export interface FakeCallState {
   isCallActive: boolean;
   isRinging: boolean;

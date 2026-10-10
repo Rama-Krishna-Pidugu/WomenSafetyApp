@@ -5,7 +5,7 @@
 
 import { NativeModules, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { FakeCallConfig, CallerProfile } from "../types/fakeCall";
+import { FakeCallConfig, CallerProfile, FakeCallReadiness } from "../types/fakeCall";
 import { logger } from '../utils/logger';
 
 const STORAGE_KEY_CONFIG = "@fake_call_instant_config";
@@ -153,6 +153,33 @@ export class FakeCallService {
         return;
       } catch (err) {
         console.warn("[FakeCallService] Native immediate trigger error:", err);
+      }
+    }
+  }
+
+  /**
+   * Which Android permissions that let the call appear with the app closed are granted.
+   * Non-Android platforms report everything as ready.
+   */
+  public async getReadiness(): Promise<FakeCallReadiness> {
+    const mod = getNativeModule();
+    if (Platform.OS === "android" && mod?.getReadiness) {
+      try {
+        return await mod.getReadiness();
+      } catch (err) {
+        console.warn("[FakeCallService] Readiness check failed:", err);
+      }
+    }
+    return { notifications: true, fullScreenIntent: true, overlay: true, batteryUnrestricted: true };
+  }
+
+  public async openPermissionSettings(kind: keyof FakeCallReadiness): Promise<void> {
+    const mod = getNativeModule();
+    if (Platform.OS === "android" && mod?.openPermissionSettings) {
+      try {
+        await mod.openPermissionSettings(kind === "batteryUnrestricted" ? "battery" : kind);
+      } catch (err) {
+        console.warn("[FakeCallService] Could not open settings:", err);
       }
     }
   }

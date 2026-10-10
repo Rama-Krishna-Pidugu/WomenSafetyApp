@@ -15,7 +15,7 @@ import {
   fireSosCountdown,
 } from './sosCountdownStore';
 
-export function SosCountdownHost({ onFire }: { onFire: (source: SOSTriggerSource) => void }) {
+export function SosCountdownHost({ onFire }: { onFire: (source: SOSTriggerSource) => boolean | void }) {
   const [s, setS] = useState<SosCountdownState>(getSosCountdownState());
 
   useEffect(() => {

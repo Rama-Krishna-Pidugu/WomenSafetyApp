@@ -18,7 +18,8 @@ export interface SosCountdownState {
 }
 
 type Listener = (s: SosCountdownState) => void;
-type FireHandler = (source: SOSTriggerSource) => void;
+/** Return false when the SOS screen could not be opened (e.g. navigator not ready): the store then triggers directly. */
+type FireHandler = (source: SOSTriggerSource) => boolean | void;
 
 const HIDDEN: SosCountdownState = { visible: false, source: 'VOICE', durationSecs: 5, reason: '' };
 
@@ -95,8 +96,13 @@ export async function fireSosCountdown(): Promise<void> {
     /* ignore */
   }
   if (fireHandler) {
-    fireHandler(source);
-    return;
+    let handled: boolean | void = false;
+    try {
+      handled = fireHandler(source);
+    } catch {
+      handled = false;
+    }
+    if (handled !== false) return;
   }
   // Lazy require: keeps the heavy SOS pipeline out of screens that only request a countdown.
   // eslint-disable-next-line @typescript-eslint/no-var-requires

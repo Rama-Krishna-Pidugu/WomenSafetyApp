@@ -86,10 +86,10 @@ export class GeminiService {
   public getIntentGuidance(prompt: string, intent: AISafetyIntent): string {
     switch (intent) {
       case 'POLICE_LOOKUP':
-        return '🚨 **Nearby Police Assistance**: The nearest station is Central Police Station (0.8 km away, 24/7 Desk). Dial **112** or **100** immediately for emergency dispatch.';
+        return '🚨 **Nearby Police Assistance**: Dial **112** or **100** for emergency dispatch, or use Nearby Help in the app to find the closest station.';
 
       case 'HOSPITAL_LOOKUP':
-        return '🏥 **Nearby Hospital & Medical Aid**: General City Hospital is 1.2 km away. Emergency Medical Services can be reached directly at **108** or **102**.';
+        return '🏥 **Nearby Hospital & Medical Aid**: Emergency Medical Services can be reached directly at **108** or **102**. Use Nearby Help in the app to find the closest hospital.';
 
       case 'FIRST_AID':
         return '🩹 **First Aid Guidance**:\n1. Ensure you are in a safe, sheltered position.\n2. Apply firm pressure with a clean cloth to any active bleeding.\n3. Keep calm and take deep breaths while help is en route.';
@@ -98,10 +98,10 @@ export class GeminiService {
         return "⚖️ **Legal Assistance & Women's Rights**:\n- **Zero FIR**: You can file an FIR at any police station regardless of jurisdiction.\n- **NCW Helpline**: Call **7827170170** for 24/7 legal support & emergency intervention.";
 
       case 'EMERGENCY':
-        return '🚨 **EMERGENCY CONFIRMED**:\n1. Stay in a populated, well-lit area.\n2. Live GPS coordinates shared with emergency contacts.\n3. Help is on the way. Hold tight.';
+        return '🚨 **EMERGENCY CONFIRMED**:\n1. Stay in a populated, well-lit area.\n2. Nothing has been sent automatically: tap Start SOS to alert your contacts, or call **112**.';
 
       case 'SAFETY_GUIDANCE':
-        return '🛡️ **Safety Guidance**: Main 100 Ft Road is bright and monitored. Stay on well-lit main roads until your destination, and start Safety Mode to monitor your route.';
+        return '🛡️ **Safety Guidance**: Stay on well-lit, busy roads until you reach your destination, and start Safety Mode to monitor your route.';
 
       case 'EMOTIONAL_SUPPORT':
         return '💙 **I am right here with you**: Take a slow, deep breath. Count 5 things you see around you. You are not alone, and help is available whenever you need it.';

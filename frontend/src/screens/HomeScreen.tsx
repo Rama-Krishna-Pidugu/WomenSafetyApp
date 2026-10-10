@@ -116,7 +116,6 @@ export function HomeScreen({
   onSafetyMode,
   onAssistant,
   onQuickAction,
-  onQuickActionLongPress,
   onTab,
   locationPermissionGranted = true,
   notificationPermissionGranted = true,
@@ -127,7 +126,6 @@ export function HomeScreen({
   onSafetyMode?: () => void;
   onAssistant?: () => void;
   onQuickAction?: (actionLabel: string) => void;
-  onQuickActionLongPress?: (actionLabel: string) => void;
   onTab?: (t: TabKey) => void;
   locationPermissionGranted?: boolean;
   notificationPermissionGranted?: boolean;
@@ -328,8 +326,6 @@ export function HomeScreen({
               <Pressable
                 key={label}
                 onPress={() => onQuickAction?.(label)}
-                onLongPress={() => onQuickActionLongPress?.(label)}
-                delayLongPress={300}
                 style={styles.actionItem}
               >
                 <Icon size={22} color={colors.primary} strokeWidth={1.8} />

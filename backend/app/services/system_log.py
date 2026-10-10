@@ -14,6 +14,9 @@ TABLE = "system_logs"
 
 # Module numbers used in system_logs.module
 MODULE_AUTH = 1
+MODULE_CONTACTS = 2
+MODULE_SOS = 3
+MODULE_GPS = 4
 MODULE_TRACKING = 8
 MODULE_AI = 9
 MODULE_EVIDENCE = 17
@@ -21,6 +24,31 @@ MODULE_BEHAVIOR = 18
 MODULE_JOURNEY = 19
 MODULE_ADMIN = 20
 MODULE_WATCHDOG = 21
+MODULE_REPORTS = 12
+MODULE_SAFETY_CIRCLE = 13
+MODULE_NOTIFICATIONS = 14
+MODULE_FACE = 22
+MODULE_PROFILE = 23
+MODULE_PRIVACY = 24
+
+# First path segment under /api/v1 -> module number (used by the request audit middleware).
+PATH_MODULES = {
+    "auth": MODULE_AUTH, "emergency": MODULE_CONTACTS, "guardians": MODULE_CONTACTS,
+    "incidents": MODULE_SOS, "gps": MODULE_GPS, "places": MODULE_GPS, "tracking": MODULE_TRACKING,
+    "ai": MODULE_AI, "evidence": MODULE_EVIDENCE, "behavior": MODULE_BEHAVIOR,
+    "journeys": MODULE_JOURNEY, "admin": MODULE_ADMIN, "reports": MODULE_REPORTS,
+    "safety-circle": MODULE_SAFETY_CIRCLE, "notifications": MODULE_NOTIFICATIONS,
+    "devices": MODULE_NOTIFICATIONS, "face": MODULE_FACE, "users": MODULE_PROFILE, "me": MODULE_PRIVACY,
+}
+
+MODULE_LABELS = {
+    MODULE_AUTH: "Account & sign-in", MODULE_CONTACTS: "Emergency contacts", MODULE_SOS: "SOS",
+    MODULE_GPS: "Location & routes", MODULE_TRACKING: "Live sharing", MODULE_AI: "Assistant",
+    MODULE_REPORTS: "Area reports", MODULE_SAFETY_CIRCLE: "Safety circle", MODULE_NOTIFICATIONS: "Notifications",
+    MODULE_EVIDENCE: "Photos, video & audio", MODULE_BEHAVIOR: "Safety monitoring", MODULE_JOURNEY: "Safe journey",
+    MODULE_ADMIN: "Safety team access", MODULE_WATCHDOG: "Safe journey", MODULE_FACE: "Face verification",
+    MODULE_PROFILE: "Profile", MODULE_PRIVACY: "Privacy",
+}
 
 
 def client_ip(request: Optional[Request]) -> Optional[str]:

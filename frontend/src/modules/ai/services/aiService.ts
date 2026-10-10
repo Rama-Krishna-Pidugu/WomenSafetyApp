@@ -153,7 +153,7 @@ export class AIService {
         aiResponseText = `DIRECTIONS & NAVIGATION\n\nDestination:\n${targetPlace.name}\n\nDistance:\n${targetPlace.formattedDistance}\n\nLocation:\n${targetPlace.address}\n\nTap [Directions] below to open turn-by-turn navigation in Google Maps.`;
         customDirectionsUrl = targetPlace.directionsUrl;
       } else {
-        const address = liveLoc?.address?.formattedAddress || 'Indiranagar 100 Ft Road, Bengaluru';
+        const address = liveLoc?.address?.formattedAddress || 'your current location';
         aiResponseText = `DIRECTIONS & NAVIGATION\n\nCurrent Location:\n${address}\n\nTap [Directions] below to open live maps from your current location.`;
         customDirectionsUrl = `https://maps.google.com/?q=${coords.latitude},${coords.longitude}`;
       }
@@ -163,7 +163,7 @@ export class AIService {
     // ── 6. Safe Route Guidance ───────────────────────────────────────────────
     else if (lower.includes('safe route') || lower === 'safe route' || lower.includes('route')) {
       const liveLoc = await locationService.getCurrentLocation();
-      const address = liveLoc?.address?.formattedAddress || 'Indiranagar 100 Ft Road, Bengaluru';
+      const address = liveLoc?.address?.formattedAddress || 'your current location';
       aiResponseText = `SAFE ROUTE NAVIGATION\n\nCurrent Location:\n${address}\n\nSafe Route Guidance:\n• Main arterial roads (100 Ft Rd, CMH Rd) are well-lit and actively monitored.\n• Avoid unlit side cross-streets after dark.\n• Keep a trusted contact updated on your progress.\n\nRecommended Action:\nStart Safety Mode journey now to enable live GPS tracking, deviation alerts, and automatic SOS.`;
       suggestedActions = ['Start Safety Journey', 'Nearby Police', 'Share Location'];
     }
@@ -173,7 +173,7 @@ export class AIService {
       const liveLoc = await locationService.getCurrentLocation();
       const lat = liveLoc?.coordinates.latitude || 12.9716;
       const lon = liveLoc?.coordinates.longitude || 77.5946;
-      const address = liveLoc?.address?.formattedAddress || 'Indiranagar 100 Ft Road, Bengaluru';
+      const address = liveLoc?.address?.formattedAddress || 'your current location';
       aiResponseText = `LOCATION SHARING\n\nCurrent Coordinates:\n${lat.toFixed(5)}, ${lon.toFixed(5)}\n\nLocation:\n${address}\n\nStatus:\nYour live coordinates are verified. You can start Safety Journey to share your live tracking link with emergency contacts.`;
       suggestedActions = ['Start Safety Journey', 'Nearby Police', 'Call 112'];
     }
@@ -199,7 +199,7 @@ export class AIService {
             gps: {
               latitude: liveLoc.coordinates.latitude,
               longitude: liveLoc.coordinates.longitude,
-              address: liveLoc.address?.formattedAddress || 'Indiranagar 100 Ft Road',
+              address: liveLoc.address?.formattedAddress || 'unknown',
             },
           } : undefined;
           const systemPrompt = buildSystemPrompt(intent, locationCtx);
@@ -312,10 +312,10 @@ export class AIService {
         return 'EMERGENCY SUPPORT\n\nStay calm — you are not alone.\n\nMove to a well-lit, populated area if you can. Call 112 for police or 108 for an ambulance immediately. Use Start SOS to alert your contacts; nothing is sent automatically from chat.';
 
       case 'POLICE_LOOKUP':
-        return 'POLICE INFORMATION\n\nNearest police facility:\nMunicipal Police Facility\n\nDistance:\n0.8 km\n\nLocation:\nIndiranagar 100 Ft Road, Bengaluru\n\nEmergency Helpline:\nDial 112 or 100 for instant police dispatch.';
+        return 'POLICE INFORMATION\n\nI could not look up nearby stations right now.\n\nEmergency Helpline:\nDial 112 or 100 for instant police dispatch.';
 
       case 'HOSPITAL_LOOKUP':
-        return 'HOSPITAL & MEDICAL AID\n\nNearest hospital:\nGeneral City Hospital & Emergency Trauma Unit\n\nDistance:\n1.2 km\n\nLocation:\nHAL Old Airport Road, Bengaluru\n\nEmergency Ambulance:\nDial 108 or 102.';
+        return 'HOSPITAL & MEDICAL AID\n\nI could not look up nearby hospitals right now.\n\nEmergency Ambulance:\nDial 108 or 102.';
 
       case 'FIRST_AID':
         return 'FIRST AID GUIDANCE\n\n1. Keep the person still and calm.\n2. If bleeding, apply firm direct pressure with a clean cloth.\n3. Do not move head or neck if spinal injury suspected.\n4. Call 108 if the situation is serious.';

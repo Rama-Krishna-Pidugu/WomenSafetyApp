@@ -30,7 +30,7 @@ import { sendSilentSms, makeSilentCall } from "./sosNativeService";
 import { auth } from "./firebaseConfig";
 import { syncIncidentEvent } from "./incidentSyncService";
 import { API_BASE_URL } from "../api/config";
-import { getShareUrl } from "./trackingLinkService";
+import { generateTrackingSessionId, getShareUrl } from "./trackingLinkService";
 import { getMyProfile, getCachedProfile } from "./profileService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "./liveLocationSharing";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
@@ -100,8 +100,7 @@ let locationWatcher: Location.LocationSubscription | null = null;
 
 function generateIncidentId(): string {
   // >= 16 chars and unguessable: this id doubles as the public RTDB tracking session id.
-  const rand = Array.from({ length: 3 }, () => Math.random().toString(36).slice(2, 8)).join("");
-  return `sos-${Date.now()}-${rand}`;
+  return generateTrackingSessionId("sos");
 }
 
 async function getCachedLocation(): Promise<SOSLocation | null> {
@@ -433,6 +432,9 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     `Coords: ${location ? `${location.lat.toFixed(5)}, ${location.lon.toFixed(5)}` : "Acquiring..."}\n` +
     `Please call me or dispatch emergency services immediately.`;
 
+  // The user may have cancelled while location / link were resolving: do not alert contacts then.
+  if (activeIncidentId !== incidentId) return incidentId;
+
   // ── Step 5: Send silent SMS to all contacts ─────────────────
   if (phones.length > 0) {
     const smsSent = await sendSilentSms(phones, message);
@@ -454,6 +456,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   if (phones.length > 0) {
     // Short delay so SMS is dispatched before we lock the phone in a call
     await new Promise((r) => setTimeout(r, 800));
+    if (activeIncidentId !== incidentId) return incidentId;
     const callPlaced = await makeSilentCall(phones[0]);
     await appendLog(incidentId, "CALL_PLACED", {
       number: phones[0],
@@ -462,6 +465,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   }
 
   // ── Step 7: Show persistent notification ───────────────────
+  if (activeIncidentId !== incidentId) return incidentId;
   await setupNotificationChannel();
   await showSOSActiveNotification(incidentId);
 
@@ -503,6 +507,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   }
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
+  if (activeIncidentId !== incidentId) return incidentId;
   let lastSmsTimestamp = Date.now();
   void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
 
@@ -559,6 +564,13 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
           });
       }
     );
+    if (activeIncidentId !== incidentId) {
+      // Cancelled while the watcher was being created: cancelSOS ran before it existed.
+      locationWatcher?.remove();
+      locationWatcher = null;
+      void stopLiveLocationSharing(incidentId);
+      return incidentId;
+    }
     await appendLog(incidentId, "LIVE_TRACKING_STARTED", {});
   } catch (err) {
     await appendLog(incidentId, "LIVE_TRACKING_FAILED", {
@@ -583,6 +595,10 @@ export async function cancelSOS(
   incidentId: string,
   status: "resolved" | "cancelled" = "resolved"
 ): Promise<void> {
+  // Clear first so an in-flight triggerSOS notices the cancel and stops its remaining steps.
+  if (activeIncidentId === incidentId) {
+    activeIncidentId = null;
+  }
   // Stop 4.5s live location sharing stream
   void stopLiveLocationSharing(incidentId);
   // Module 18: incident is ending, clear the behavior-analysis buffer.

@@ -56,6 +56,8 @@ class JourneyEscalate(BaseModel):
     reason: str = Field(..., min_length=1, max_length=300)
     lat: Optional[float] = Field(None, ge=-90, le=90)
     lng: Optional[float] = Field(None, ge=-180, le=180)
+    # Incident id the app uses for the photos it captures during this escalation.
+    incident_id: Optional[str] = Field(None, min_length=1, max_length=128)
 
 
 class JourneyEnd(BaseModel):

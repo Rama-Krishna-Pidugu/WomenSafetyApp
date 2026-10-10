@@ -6,6 +6,7 @@ from app.core.security import get_current_firebase_uid
 
 from app.schemas.places import NearbyPlacesResponse, SafeRoutesResponse
 from app.services.places_service import find_nearby_places
+from app.services.place_search_service import search_places
 from app.services.safe_route_service import get_safe_routes
 
 router = APIRouter(
@@ -51,3 +52,14 @@ async def safe_route_suggestions(
         max_routes=max_routes,
         destination_name=destination_name,
     )
+
+
+@router.get("/search")
+async def search_destination(
+    q: str = Query(..., min_length=2, max_length=120),
+    lat: Optional[float] = Query(None, ge=-90, le=90),
+    lng: Optional[float] = Query(None, ge=-180, le=180),
+    limit: int = Query(8, ge=1, le=15),
+) -> dict:
+    """Destination search for Safe Journey (geocoding, biased towards the user's position)."""
+    return {"places": await search_places(q, lat, lng, limit)}

@@ -29,7 +29,7 @@ import { Badge } from "../ds/Badge";
 import { Card } from "../ds/Card";
 import { LiveTrackingMapView, LatLng, RoutePolyline } from "./LiveTrackingMapView";
 import { useEmergencyContacts } from "../../hooks/useEmergencyContacts";
-import { getShareUrl } from "../../services/trackingLinkService";
+import { generateTrackingSessionId, getShareUrl } from "../../services/trackingLinkService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../../services/liveLocationSharing";
 
 export interface LiveLocationSharingModalProps {
@@ -70,7 +70,7 @@ export function LiveLocationSharingModal({
   );
   // A real, unique session id if the caller didn't supply one — never a shared "demo"
   // channel that every caller without a sessionId would otherwise collide on.
-  const [fallbackSessionId] = useState(() => `trk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const [fallbackSessionId] = useState(() => generateTrackingSessionId());
   const sessionId = sessionIdProp ?? fallbackSessionId;
   const [startTime, setStartTime] = useState<string | null>(
     isAlreadySharing ? new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null
