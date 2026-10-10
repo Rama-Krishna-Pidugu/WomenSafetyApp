@@ -30,6 +30,40 @@ YUNET_MODEL_PATH = (
 
 FACE_MATCH_THRESHOLD = 0.40
 
+# Image quality gates (applied on the image downscaled to at most 1024 px).
+MIN_FACE_PX = 80  # shortest side of the detected face box
+MIN_SHARPNESS = 30.0  # variance of the Laplacian of the 112x112 grey face crop
+MIN_BRIGHTNESS = 45.0  # mean grey level of the face crop (0-255)
+MAX_BRIGHTNESS = 215.0
+SECOND_FACE_RATIO = 0.35  # a second face this big (area vs the largest) means "more than one person"
+
+
+class FaceQualityError(ValueError):
+    """The photo is unusable for matching; the message is shown to the user as is."""
+
+
+def assess_quality(face_sizes: list[tuple[float, float]], sharpness: float, brightness: float) -> None:
+    """Raise FaceQualityError with user guidance unless the largest face is usable.
+
+    face_sizes: (width, height) of every detected face box, any order.
+    """
+    areas = sorted((w * h for w, h in face_sizes), reverse=True)
+    if not areas:
+        raise FaceQualityError(
+            "No face detected in the photo. Please ensure your face is well-lit, centered, and facing the camera directly."
+        )
+    if len(areas) > 1 and areas[1] >= SECOND_FACE_RATIO * areas[0]:
+        raise FaceQualityError("More than one face is visible. Please make sure only one person is in the photo.")
+    largest = max(face_sizes, key=lambda s: s[0] * s[1])
+    if min(largest) < MIN_FACE_PX:
+        raise FaceQualityError("Your face is too small or too far away. Move closer so your face fills the frame.")
+    if brightness < MIN_BRIGHTNESS:
+        raise FaceQualityError("The photo is too dark. Move to a brighter place and try again.")
+    if brightness > MAX_BRIGHTNESS:
+        raise FaceQualityError("The photo is too bright or washed out. Avoid strong light directly on your face.")
+    if sharpness < MIN_SHARPNESS:
+        raise FaceQualityError("The photo is blurry. Hold the phone steady and try again.")
+
 
 class FaceService:
     """
@@ -109,11 +143,11 @@ class FaceService:
     def _detect_face(
         self,
         image: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, list]:
         """
         Detect the most prominent face in an image.
         Supports multi-orientation rotation fallback for mobile camera photos.
-        Returns (aligned_image, best_face_data).
+        Returns (image, best_face_data, all_faces_found_in_that_orientation).
         """
         if self.detector is None or self.recognizer is None:
             raise ValueError("Face recognition engine is not initialized on the server.")
@@ -136,6 +170,7 @@ class FaceService:
         best_face = None
         best_image = image
         best_score = -1.0
+        best_all: list = []
 
         for current_img, _ in orientations:
             cur_h, cur_w = current_img.shape[:2]
@@ -153,15 +188,29 @@ class FaceService:
                     best_score = score
                     best_face = candidate
                     best_image = current_img
+                    best_all = list(faces)
                 # If high-confidence face found, break early
                 break
 
         if best_face is None:
-            raise ValueError(
+            raise FaceQualityError(
                 "No face detected in the photo. Please ensure your face is well-lit, centered, and facing the camera directly."
             )
 
-        return best_image, best_face
+        return best_image, best_face, best_all
+
+    @staticmethod
+    def _check_quality(image: np.ndarray, face: np.ndarray, all_faces: list) -> None:
+        x, y, w, h = [int(v) for v in face[:4]]
+        ih, iw = image.shape[:2]
+        x0, y0 = max(x, 0), max(y, 0)
+        crop = image[y0:min(y + h, ih), x0:min(x + w, iw)]
+        if crop.size == 0:
+            raise FaceQualityError("No face detected in the photo. Please face the camera directly.")
+        grey = cv2.cvtColor(cv2.resize(crop, (112, 112), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        sharpness = float(cv2.Laplacian(grey, cv2.CV_64F).var())
+        brightness = float(grey.mean())
+        assess_quality([(float(f[2]), float(f[3])) for f in all_faces], sharpness, brightness)
 
     # -----------------------------------------------------------------------
     # Embedding generation
@@ -179,7 +228,9 @@ class FaceService:
 
         image = self._decode_image(image_bytes)
 
-        image, face = self._detect_face(image)
+        image, face, all_faces = self._detect_face(image)
+
+        self._check_quality(image, face, all_faces)
 
         # OpenCV performs the required face alignment internally.
         aligned_face = self.recognizer.alignCrop(

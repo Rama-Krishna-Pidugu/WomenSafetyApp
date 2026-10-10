@@ -17,6 +17,7 @@ MODULE_AUTH = 1
 MODULE_CONTACTS = 2
 MODULE_SOS = 3
 MODULE_GPS = 4
+MODULE_RISK = 11
 MODULE_TRACKING = 8
 MODULE_AI = 9
 MODULE_EVIDENCE = 17
@@ -38,7 +39,7 @@ PATH_MODULES = {
     "ai": MODULE_AI, "evidence": MODULE_EVIDENCE, "behavior": MODULE_BEHAVIOR,
     "journeys": MODULE_JOURNEY, "admin": MODULE_ADMIN, "reports": MODULE_REPORTS,
     "safety-circle": MODULE_SAFETY_CIRCLE, "notifications": MODULE_NOTIFICATIONS,
-    "devices": MODULE_NOTIFICATIONS, "face": MODULE_FACE, "users": MODULE_PROFILE, "me": MODULE_PRIVACY,
+    "devices": MODULE_NOTIFICATIONS, "face": MODULE_FACE, "users": MODULE_PROFILE, "me": MODULE_PRIVACY, "risk": MODULE_RISK,
 }
 
 MODULE_LABELS = {
@@ -47,7 +48,7 @@ MODULE_LABELS = {
     MODULE_REPORTS: "Area reports", MODULE_SAFETY_CIRCLE: "Safety circle", MODULE_NOTIFICATIONS: "Notifications",
     MODULE_EVIDENCE: "Photos, video & audio", MODULE_BEHAVIOR: "Safety monitoring", MODULE_JOURNEY: "Safe journey",
     MODULE_ADMIN: "Safety team access", MODULE_WATCHDOG: "Safe journey", MODULE_FACE: "Face verification",
-    MODULE_PROFILE: "Profile", MODULE_PRIVACY: "Privacy",
+    MODULE_PROFILE: "Profile", MODULE_PRIVACY: "Privacy", MODULE_RISK: "Risk zones",
 }
 
 

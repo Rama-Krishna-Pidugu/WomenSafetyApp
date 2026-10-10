@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.v1.incidents.errors import to_http_error
 from app.core.config import settings
@@ -223,25 +223,32 @@ def incident_analytics(_admin: str = Depends(require_admin)):
 @router.get("/users")
 def users(
     q: Optional[str] = Query(None, max_length=100),
-    limit: int = Query(50, ge=1, le=200),
+    status: Optional[str] = Query(None, pattern="^(active|suspended)$"),
+    limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0, le=100000),
     _admin: str = Depends(require_admin),
 ):
     try:
-        query = get_client().table("users").select("*")
-        if q:
+        query = get_client().table("users").select("*", count="exact")
+        if q and q.strip():
             needle = q.strip().replace("%", "").replace(",", " ")
             query = query.ilike("full_name", f"%{needle}%")
-        rows = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute().data or []
+        if status:
+            query = query.eq("is_active", status == "active")
+        res = query.order("created_at", desc=True).range(offset, offset + limit - 1).execute()
+        rows = res.data or []
+        total = int(res.count) if res.count is not None else offset + len(rows)
     except Exception as err:
         raise to_http_error(err, "list users")
     admins = admin_uids()
-    return {"users": [_profile(r, admins) for r in rows]}
+    return {"users": [_profile(r, admins) for r in rows], "total": total, "limit": limit, "offset": offset,
+            "has_more": offset + len(rows) < total}
 
 
 class UserPatch(BaseModel):
     status: Optional[str] = None
     is_admin: Optional[bool] = None
+    reason: Optional[str] = Field(None, max_length=300)
 
 
 @router.patch("/users/{user_id}")
@@ -250,6 +257,9 @@ def patch_user(user_id: str, patch: UserPatch, request: Request, admin_uid: str 
         raise HTTPException(status_code=422, detail="is_admin is managed via ADMIN_UIDS / admin_users, not this API")
     if patch.status not in ("active", "suspended"):
         raise HTTPException(status_code=422, detail="status must be 'active' or 'suspended'")
+    reason = (patch.reason or "").strip()
+    if patch.status == "suspended" and len(reason) < 3:
+        raise HTTPException(status_code=422, detail="A reason is required to suspend an account")
     try:
         client = get_client()
         rows = client.table("users").select("*").eq("id", user_id).limit(1).execute().data
@@ -269,7 +279,7 @@ def patch_user(user_id: str, patch: UserPatch, request: Request, admin_uid: str 
         raise to_http_error(err, "update user")
     log_event(MODULE_ADMIN, "ADMIN_USER_STATUS_CHANGED", user_id=rows[0].get("firebase_uid"), actor=admin_uid,
               ip=client_ip(request),
-              data={"target_user_id": user_id, "status": patch.status})
+              data={"target_user_id": user_id, "status": patch.status, "reason": reason or None})
     return {"user": _profile(row, admin_uids())}
 
 
@@ -337,3 +347,8 @@ def health(_admin: str = Depends(require_admin)):
         pass
     ok = all(m["value"] for m in metrics if m["service"] == "database" and m["metric"] == "up")
     return {"health": metrics, "status": "ok" if ok else "degraded"}
+
+
+from app.api.v1.admin.analytics import router as _analytics_router  # noqa: E402  (needs require_admin above)
+
+router.include_router(_analytics_router)

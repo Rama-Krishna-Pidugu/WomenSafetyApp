@@ -1,6 +1,10 @@
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react-native";
 import { ProfileScreen, SettingsScreen, DataPrivacyScreen } from "./ProfileScreens";
 
+jest.mock("../modules/privacy/safetyPhotoCapture", () => ({
+  getCaptureState: () => ({ active: false, incidentId: null }),
+  stopSafetyPhotoCapture: jest.fn(),
+}));
 jest.mock("../services/profileService", () => ({
   getMyProfile: jest.fn().mockResolvedValue({
     id: "user-1",

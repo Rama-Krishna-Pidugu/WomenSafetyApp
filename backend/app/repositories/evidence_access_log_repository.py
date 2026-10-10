@@ -35,3 +35,25 @@ def log_access(
         ).execute()
     except Exception as err:  # noqa: BLE001
         logger.error(f"evidence access log write failed ({action}): {err}")
+
+
+def list_for_evidence(user_id: str, evidence_id: str, limit: int = 200):
+    """Owner's view of who/what touched one item. IP addresses and user agents are never returned."""
+    from app.repositories.incident_repository import get_client
+
+    rows = (
+        get_client()
+        .table(TABLE)
+        .select("*")
+        .eq("evidence_id", evidence_id)
+        .eq("user_id", user_id)
+        .order("created_at", desc=True)
+        .limit(limit)
+        .execute()
+        .data
+        or []
+    )
+    return [
+        {"id": str(r.get("id")), "evidence_id": evidence_id, "action": r.get("action"), "accessed_at": r.get("created_at")}
+        for r in rows
+    ]

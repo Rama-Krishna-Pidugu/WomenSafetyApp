@@ -40,3 +40,10 @@ export interface EmergencySearchOptions {
   category?: EmergencyServiceCategory;
   forceRefresh?: boolean;
 }
+
+export interface EmergencySearchResult {
+  services: NormalizedEmergencyService[];
+  /** True when the network failed and these are older cached results. */
+  stale: boolean;
+  fetchedAt: number;
+}

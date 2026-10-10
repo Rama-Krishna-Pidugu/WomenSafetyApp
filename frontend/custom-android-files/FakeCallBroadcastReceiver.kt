@@ -18,6 +18,7 @@ class FakeCallBroadcastReceiver : BroadcastReceiver() {
             val phoneNumber = prefs.getString(FakeCallScheduler.KEY_PHONE_NUMBER, "+91 98765 43210") ?: "+91 98765 43210"
             val ringtone = prefs.getString(FakeCallScheduler.KEY_RINGTONE, "Marimba") ?: "Marimba"
             val vibrate = prefs.getBoolean(FakeCallScheduler.KEY_VIBRATE, true)
+            val autoPlayVoice = prefs.getBoolean(FakeCallScheduler.KEY_AUTO_PLAY_VOICE, true)
 
             // Reset scheduled state
             prefs.edit()
@@ -32,7 +33,8 @@ class FakeCallBroadcastReceiver : BroadcastReceiver() {
                 callerName = callerName,
                 phoneNumber = phoneNumber,
                 ringtone = ringtone,
-                vibrate = vibrate
+                vibrate = vibrate,
+                autoPlayVoice = autoPlayVoice
             )
         }
     }

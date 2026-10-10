@@ -9,7 +9,7 @@ export function SafetyPhotoNotice() {
   const s = useSyncExternalStore(subscribeCapture, getCaptureState, getCaptureState);
   if (!s.active) return null;
   return (
-    <View style={styles.wrap} accessibilityRole="alert">
+    <View style={styles.wrap} accessibilityRole="alert" testID="safety-photo-notice">
       <Camera size={18} color={colors.warningForeground} />
       <Text style={styles.text}>
         Safety photos are being captured and shared with the safety team for 15 minutes

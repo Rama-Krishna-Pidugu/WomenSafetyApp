@@ -5,16 +5,18 @@
  *
  * Provides normalized, distance-sorted POI queries for:
  * Police, Hospitals, Ambulance, Women Support, NGOs, and Public Transport.
- * Features Haversine distance calculations, caching, and clean fallback.
+ * Features Haversine distance calculations, a 10 minute cache, and stale-cache fallback.
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   EmergencySearchOptions,
+  EmergencySearchResult,
   EmergencyServiceCategory,
   NormalizedEmergencyService,
 } from "./emergencyServiceTypes";
 import { OverpassService, RawOsmElement } from "./overpassService";
+import { isOpenNow } from "./openingHours";
 
 const CACHE_STORAGE_KEY = "@aegis_emergency_services_cache_v1";
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -56,44 +58,52 @@ class EmergencyServicesServiceClass {
   }
 
   /**
-   * Main entry point to locate nearby emergency services.
+   * Main entry point to locate nearby emergency services. Resolves with the
+   * services plus whether they are stale cache (network failed) and when they
+   * were fetched; rejects only when the network failed AND nothing is cached.
    */
-  public async getNearbyServices(
-    options: EmergencySearchOptions
-  ): Promise<NormalizedEmergencyService[]> {
+  public async search(options: EmergencySearchOptions): Promise<EmergencySearchResult> {
     const { latitude, longitude, radiusMeters = 5000, category, forceRefresh = false } = options;
 
-    const cacheKey = `${latitude.toFixed(2)}_${longitude.toFixed(2)}_${category || "ALL"}`;
+    // One cache entry per place+radius holds every category; category is a view filter.
+    const cacheKey = `${latitude.toFixed(2)}_${longitude.toFixed(2)}_${radiusMeters}`;
 
-    // 1. Check cache if not forcing refresh
     if (!forceRefresh) {
-      const cached = await this.getCachedResults(cacheKey, latitude, longitude);
-      if (cached && cached.length > 0) {
-        return this.filterAndSort(cached, latitude, longitude, category);
+      const cached = await this.getCachedEntry(cacheKey, latitude, longitude);
+      if (cached) {
+        return {
+          services: this.filterAndSort(cached.services, latitude, longitude, category),
+          stale: false,
+          fetchedAt: cached.timestamp,
+        };
       }
     }
 
     try {
-      // 2. Fetch from Overpass API
-      const rawResults = await OverpassService.queryEmergencyPois(
-        latitude,
-        longitude,
-        radiusMeters,
-        category
-      );
-
-      if (rawResults.length > 0) {
-        const normalized = this.normalizeOsmResults(rawResults, latitude, longitude);
-        await this.setCachedResults(cacheKey, latitude, longitude, normalized);
-        return this.filterAndSort(normalized, latitude, longitude, category);
-      }
+      const rawResults = await OverpassService.queryEmergencyPois(latitude, longitude, radiusMeters);
+      const normalized = this.normalizeOsmResults(rawResults, latitude, longitude);
+      const entry = await this.setCachedResults(cacheKey, latitude, longitude, normalized);
+      return {
+        services: this.filterAndSort(normalized, latitude, longitude, category),
+        stale: false,
+        fetchedAt: entry.timestamp,
+      };
     } catch (err) {
       console.warn("[EmergencyServicesService] Overpass query failed:", err);
+      const fallback = await this.getCachedEntry(cacheKey, latitude, longitude, true);
+      if (fallback) {
+        return {
+          services: this.filterAndSort(fallback.services, latitude, longitude, category),
+          stale: true,
+          fetchedAt: fallback.timestamp,
+        };
+      }
+      throw err;
     }
+  }
 
-    // 3. Fallback to cached or local offline knowledge
-    const fallback = await this.getCachedResults(cacheKey, latitude, longitude, true);
-    return this.filterAndSort(fallback || [], latitude, longitude, category);
+  public async getNearbyServices(options: EmergencySearchOptions): Promise<NormalizedEmergencyService[]> {
+    return (await this.search(options)).services;
   }
 
   private normalizeOsmResults(
@@ -144,7 +154,6 @@ class EmergencyServicesServiceClass {
         address,
         phone,
         distanceKm,
-        isOpen: tags.opening_hours === "24/7" ? true : undefined,
         source: "openstreetmap",
         metadata: {
           osmId: element.id,
@@ -176,6 +185,7 @@ class EmergencyServicesServiceClass {
       .map((s) => ({
         ...s,
         distanceKm: calculateHaversineDistanceKm(userLat, userLon, s.latitude, s.longitude),
+        isOpen: isOpenNow(s.metadata?.openingHours),
       }))
       .sort((a, b) => a.distanceKm - b.distanceKm);
   }
@@ -199,39 +209,31 @@ class EmergencyServicesServiceClass {
     }
   }
 
-  private async getCachedResults(
+  private async getCachedEntry(
     cacheKey: string,
     userLat: number,
     userLon: number,
     allowExpired = false
-  ): Promise<NormalizedEmergencyService[] | null> {
-    const memory = this.memoryCache.get(cacheKey);
+  ): Promise<CacheEntry | null> {
     const now = Date.now();
+    const usable = (entry: CacheEntry) =>
+      calculateHaversineDistanceKm(userLat, userLon, entry.latitude, entry.longitude) < 0.5 &&
+      (allowExpired || now - entry.timestamp < CACHE_TTL_MS);
 
-    if (memory) {
-      const distanceMovedKm = calculateHaversineDistanceKm(
-        userLat,
-        userLon,
-        memory.latitude,
-        memory.longitude
-      );
-      if (distanceMovedKm < 0.5 && (allowExpired || now - memory.timestamp < CACHE_TTL_MS)) {
-        return memory.services;
-      }
-    }
+    const memory = this.memoryCache.get(cacheKey);
+    if (memory && usable(memory)) return memory;
 
     try {
       const raw = await AsyncStorage.getItem(`${CACHE_STORAGE_KEY}_${cacheKey}`);
       if (!raw) return null;
       const parsed: CacheEntry = JSON.parse(raw);
-      if (allowExpired || now - parsed.timestamp < CACHE_TTL_MS) {
+      if (usable(parsed)) {
         this.memoryCache.set(cacheKey, parsed);
-        return parsed.services;
+        return parsed;
       }
     } catch {
       // Non-fatal cache read error
     }
-
     return null;
   }
 
@@ -240,22 +242,15 @@ class EmergencyServicesServiceClass {
     latitude: number,
     longitude: number,
     services: NormalizedEmergencyService[]
-  ): Promise<void> {
-    const entry: CacheEntry = {
-      latitude,
-      longitude,
-      timestamp: Date.now(),
-      services,
-    };
+  ): Promise<CacheEntry> {
+    const entry: CacheEntry = { latitude, longitude, timestamp: Date.now(), services };
     this.memoryCache.set(cacheKey, entry);
     try {
-      await AsyncStorage.setItem(
-        `${CACHE_STORAGE_KEY}_${cacheKey}`,
-        JSON.stringify(entry)
-      );
+      await AsyncStorage.setItem(`${CACHE_STORAGE_KEY}_${cacheKey}`, JSON.stringify(entry));
     } catch {
       // Non-fatal cache write error
     }
+    return entry;
   }
 }
 

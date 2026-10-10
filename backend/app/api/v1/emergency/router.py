@@ -9,19 +9,24 @@ from app.schemas.emergency import (
     EmergencyContactCreate,
     EmergencyContactUpdate,
     EmergencyContactResponse,
+    ContactReorderRequest,
+    HelplineResponse,
     SOSIncidentCreate,
     SOSIncidentResponse,
     IncidentSyncPayload,
 )
 from app.services.notification.notification_service import NotificationService
-from app.repositories.emergency_contact_repository import EmergencyContactRepository
+from app.services.emergency_contacts import ContactError, EmergencyContactService
+from app.services.helplines import HELPLINES
 from app.repositories.user_repository import UserRepository
 from app.core.security import get_current_firebase_uid
 from app.db.session import get_db
 from app.core.logging import logger
 from app.api.v1.incidents.errors import to_http_error
-from app.repositories.incident_repository import IncidentRepository
+from app.repositories.incident_repository import IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, IncidentStatusUpdate, TimelineEventCreate
+from app.services import sos_scoring
+from app.services.system_log import MODULE_SOS, log_event
 
 router = APIRouter(prefix="/emergency", tags=["Emergency Service & SOS"])
 
@@ -32,39 +37,52 @@ def _resolve_caller_user_id(current_uid: str) -> str:
     return caller["id"]
 
 
+def _fail(err: Exception, action: str) -> HTTPException:
+    if isinstance(err, ContactError):
+        return HTTPException(status_code=err.status_code, detail=err.message)
+    if isinstance(err, RuntimeError):
+        logger.error(f"Contacts store unavailable: {err}")
+        return HTTPException(status_code=503, detail="Service temporarily unavailable")
+    logger.error(f"Error trying to {action}: {err}")
+    return HTTPException(status_code=500, detail=f"Failed to {action}")
+
+
+@router.get("/helplines", response_model=List[HelplineResponse])
+async def list_helplines():
+    """Built-in national helpline directory; static, needs no account."""
+    return HELPLINES
+
+
 @router.post("/contacts", response_model=EmergencyContactResponse, status_code=status.HTTP_201_CREATED)
 async def add_emergency_contact(payload: EmergencyContactCreate, current_uid: str = Depends(get_current_firebase_uid)):
     user_id = _resolve_caller_user_id(current_uid)
     try:
-        contact = EmergencyContactRepository().create(
-            user_id=user_id,
-            name=payload.name,
-            phone=payload.phone,
-            relationship=payload.relationship,
-            priority=payload.priority,
-            is_active=payload.is_active,
-            notification_enabled=payload.notification_enabled,
-            live_location_enabled=payload.live_location_enabled,
-            sms_enabled=payload.sms_enabled,
-        )
-        logger.info(f"Emergency contact added successfully for user_id={user_id}")
-        return contact
-    except HTTPException:
-        raise
+        return EmergencyContactService().add(user_id, current_uid, payload)
     except Exception as err:
-        logger.error(f"Error adding emergency contact: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to add emergency contact: {str(err)}")
+        raise _fail(err, "add emergency contact")
 
 
 @router.get("/contacts/user/{user_id}", response_model=List[EmergencyContactResponse])
-async def get_user_emergency_contacts(user_id: str, current_uid: str = Depends(get_current_firebase_uid)):
+async def get_user_emergency_contacts(
+    user_id: str,
+    group: Optional[str] = Query(None, description="FAMILY, FRIENDS, COLLEAGUES or OTHER"),
+    current_uid: str = Depends(get_current_firebase_uid),
+):
     if _resolve_caller_user_id(current_uid) != user_id:
         raise HTTPException(status_code=403, detail="Cannot access another user's emergency contacts")
     try:
-        return EmergencyContactRepository().list_by_user(user_id)
+        return EmergencyContactService().list(user_id, group)
     except Exception as err:
-        logger.error(f"Error fetching emergency contacts for user {user_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch emergency contacts: {str(err)}")
+        raise _fail(err, "fetch emergency contacts")
+
+
+@router.patch("/contacts/reorder", response_model=List[EmergencyContactResponse])
+async def reorder_emergency_contacts(payload: ContactReorderRequest, current_uid: str = Depends(get_current_firebase_uid)):
+    user_id = _resolve_caller_user_id(current_uid)
+    try:
+        return EmergencyContactService().reorder(user_id, current_uid, payload.ordered_ids)
+    except Exception as err:
+        raise _fail(err, "reorder emergency contacts")
 
 
 @router.patch("/contacts/{contact_id}", response_model=EmergencyContactResponse)
@@ -75,41 +93,20 @@ async def update_emergency_contact(
 ):
     user_id = _resolve_caller_user_id(current_uid)
     try:
-        contact = EmergencyContactRepository().update(
-            contact_id,
-            user_id,
-            name=payload.name,
-            phone=payload.phone,
-            relationship=payload.relationship,
-            priority=payload.priority,
-            is_active=payload.is_active,
-            notification_enabled=payload.notification_enabled,
-            live_location_enabled=payload.live_location_enabled,
-            sms_enabled=payload.sms_enabled,
-        )
-        if not contact:
-            raise HTTPException(status_code=404, detail="Contact not found")
-        return contact
-    except HTTPException:
-        raise
+        return EmergencyContactService().update(user_id, current_uid, contact_id, payload)
     except Exception as err:
-        logger.error(f"Error updating emergency contact {contact_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to update emergency contact: {str(err)}")
+        raise _fail(err, "update emergency contact")
 
 
 @router.delete("/contacts/{contact_id}")
 async def delete_emergency_contact(contact_id: str, current_uid: str = Depends(get_current_firebase_uid)):
     user_id = _resolve_caller_user_id(current_uid)
     try:
-        deleted = EmergencyContactRepository().delete(contact_id, user_id)
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Contact not found")
+        EmergencyContactService().delete(user_id, current_uid, contact_id)
         return {"deleted": True}
-    except HTTPException:
-        raise
     except Exception as err:
-        logger.error(f"Error deleting emergency contact {contact_id}: {err}")
-        raise HTTPException(status_code=500, detail=f"Failed to delete emergency contact: {str(err)}")
+        raise _fail(err, "delete emergency contact")
+
 
 @router.post("/sos/trigger", response_model=SOSIncidentResponse, status_code=status.HTTP_201_CREATED)
 def trigger_sos_incident(
@@ -123,19 +120,30 @@ def trigger_sos_incident(
     # 1) Persist a real incident (owned by the Firebase UID from the token). A storage failure must
     #    not stop the alerts below from going out, so the error is raised after dispatch.
     incident = None
+    danger = {"score": 0, "factors": []}
     persist_error: Optional[Exception] = None
     try:
         repo = IncidentRepository()
+        existing = repo.get_incident_by_id(payload.client_incident_id, current_uid) if payload.client_incident_id else None
+        danger = sos_scoring.compute_danger_score(
+            get_client(), current_uid, payload.trigger_type, payload.latitude, payload.longitude,
+            payload.utc_offset_minutes or 0,
+        )
         incident = repo.create_incident(
             current_uid,
             IncidentCreate(
-                clientIncidentId=str(uuid.uuid4()),
+                clientIncidentId=payload.client_incident_id or str(uuid.uuid4()),
                 triggerSource=payload.trigger_type,
                 latitude=payload.latitude,
                 longitude=payload.longitude,
                 notes=payload.notes,
+                dangerScore=danger["score"],
             ),
         )
+        if existing is not None or incident.get("dangerScore") != danger["score"]:
+            # The app's sync call may have created the row first (score 0): store the real score.
+            sos_scoring.apply_score(get_client(), incident["id"], danger["score"])
+            incident["dangerScore"] = danger["score"]
         for event_type, title in (("SOS_TRIGGERED", "SOS triggered"), ("SOS_ACTIVATED", "SOS activated")):
             repo.add_timeline_event(
                 incident["id"],
@@ -150,10 +158,14 @@ def trigger_sos_incident(
                         "triggerType": payload.trigger_type,
                         "latitude": payload.latitude,
                         "longitude": payload.longitude,
+                        "dangerScore": danger["score"],
+                        "dangerFactors": danger["factors"],
                     },
                 ),
                 ensure_incident=False,
             )
+        log_event(MODULE_SOS, "SOS_TRIGGER", user_id=current_uid, actor=current_uid, level="WARN",
+                  data={"trigger": payload.trigger_type, "danger_score": danger["score"], "incident_id": incident["id"]})
     except Exception as err:
         persist_error = err
 
@@ -165,15 +177,19 @@ def trigger_sos_incident(
         body=f"Emergency SOS triggered at Lat: {payload.latitude}, Lng: {payload.longitude}"
     )
     # Notifies the user's Safety Circle (trusted contacts).
+    circle_sms = None
     try:
-        notification_service.dispatch_safety_event(
+        dispatched = notification_service.dispatch_safety_event(
             user_id=payload.user_id,
             event_type="SOS_ACTIVATED",
             title="🚨 SOS Activated",
             body=f"Your trusted contact triggered an SOS at Lat: {payload.latitude}, Lng: {payload.longitude}",
             data={"latitude": payload.latitude, "longitude": payload.longitude},
             severity="CRITICAL",
+            incident_id=incident["id"] if incident else None,
+            sms_skip_phones=payload.device_sms_phones,
         )
+        circle_sms = (dispatched or {}).get("sms") if isinstance(dispatched, dict) else None
     except Exception as err:
         # A failed Safety Circle fan-out (e.g. Supabase unconfigured) must never fail the SOS itself.
         logger.error(f"Safety Circle dispatch failed for SOS of user {payload.user_id}: {err}")
@@ -187,6 +203,8 @@ def trigger_sos_incident(
         status=incident["status"],
         trigger_type=incident["triggerSource"],
         danger_score=incident["dangerScore"],
+        danger_factors=danger["factors"],
+        circle_sms=circle_sms,
         latitude=payload.latitude,
         longitude=payload.longitude,
         started_at=str(incident["startedAt"]) if incident.get("startedAt") else None,
@@ -220,13 +238,17 @@ def sync_incident_event(
     try:
         incident = repo.get_incident_by_id(payload.clientIncidentId, current_uid)
         if incident is None:
+            lat = payload.location.lat if payload.location else None
+            lon = payload.location.lon if payload.location else None
+            score = sos_scoring.compute_danger_score(get_client(), current_uid, payload.source, lat, lon)["score"]
             incident = repo.create_incident(
                 current_uid,
                 IncidentCreate(
                     clientIncidentId=payload.clientIncidentId,
                     triggerSource=payload.source,
-                    latitude=payload.location.lat if payload.location else None,
-                    longitude=payload.location.lon if payload.location else None,
+                    latitude=lat,
+                    longitude=lon,
+                    dangerScore=score,
                 ),
             )
         repo.add_timeline_event(

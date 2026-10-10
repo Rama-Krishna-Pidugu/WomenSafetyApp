@@ -11,7 +11,7 @@ from app.services.system_log import PATH_MODULES, client_ip, log_event
 
 MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 # Reads that touch sensitive data are audited too (who looked at what, and when).
-AUDITED_READ_MODULES = {"face", "evidence", "me"}
+AUDITED_READ_MODULES = {"face", "evidence", "me", "risk"}
 _ID = re.compile(r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|[0-9]{3,}|[A-Za-z0-9_-]{20,})$")
 
 

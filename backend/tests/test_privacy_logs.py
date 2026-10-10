@@ -325,7 +325,7 @@ def test_suspending_a_user_is_logged_against_that_user(env):
     db, _ = env
     db.tables["users"] = [{"id": "row-1", "firebase_uid": BOB, "is_active": True}]
     as_user(ADMIN)
-    r = client.patch("/api/v1/admin/users/row-1", json={"status": "suspended"})
+    r = client.patch("/api/v1/admin/users/row-1", json={"status": "suspended", "reason": "abuse report"})
     assert r.status_code == 200
     row = [l for l in db.tables["system_logs"] if l["event"] == "ADMIN_USER_STATUS_CHANGED"][0]
     assert row["user_id"] == BOB

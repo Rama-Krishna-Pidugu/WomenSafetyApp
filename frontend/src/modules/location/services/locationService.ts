@@ -47,14 +47,14 @@ export class LocationService {
     try {
       const hasPermission = await this.requestPermissions();
       if (!hasPermission) {
-        logger.warn('Location permission denied. Returning cached or default fallback location.');
-        return this.lastKnownLocation || this.getDefaultFallbackLocation();
+        logger.warn('Location permission denied; no location available.');
+        return null;
       }
 
       // 1. Try fast last known position first (available immediately on device)
       let loc: Location.LocationObject | null = null;
       try {
-        loc = await Location.getLastKnownPositionAsync({});
+        loc = await Location.getLastKnownPositionAsync({ maxAge: 120000 });
       } catch (e) {
         // Fallback to active GPS fix
       }
@@ -67,7 +67,7 @@ export class LocationService {
       }
 
       if (!loc) {
-        return this.lastKnownLocation || this.getDefaultFallbackLocation();
+        return this.lastKnownLocation;
       }
 
       const coordinates: Coordinates = {
@@ -89,7 +89,7 @@ export class LocationService {
       return locationData;
     } catch (err) {
       logger.error('Error fetching current position:', err);
-      return this.lastKnownLocation || this.getDefaultFallbackLocation();
+      return this.lastKnownLocation;
     }
   }
 
@@ -218,19 +218,6 @@ export class LocationService {
 
   public getLastKnownLocation(): LocationData | null {
     return this.lastKnownLocation;
-  }
-
-  private getDefaultFallbackLocation(): LocationData {
-    return {
-      coordinates: {
-        latitude: 16.5062,
-        longitude: 80.6480,
-      },
-      address: {
-        formattedAddress: 'Vijayawada, Andhra Pradesh',
-      },
-      timestamp: new Date().toISOString(),
-    };
   }
 }
 

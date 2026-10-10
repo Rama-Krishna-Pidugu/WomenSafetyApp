@@ -45,9 +45,10 @@ def test_first_face_may_be_self_but_a_second_self_is_refused(db):
     assert len(db.tables["trusted_faces"]) == 1
 
 
-def test_self_refused_when_account_already_has_a_face(db):
+def test_legacy_account_with_faces_but_no_self_may_enrol_self_once_without_verification(db):
     assert register("Mother").status_code == 200
-    assert register("self").status_code == 403
+    assert register("self").status_code == 200
+    assert register("Self").status_code == 403
 
 
 def test_adding_a_person_needs_recent_self_verification(db):
@@ -74,7 +75,7 @@ def test_trusted_person_match_does_not_count_as_self_verification(db):
     sims = iter([0.1, 0.9])
     face_mod.face_service.verify = lambda a, b: {"similarity": next(sims)}
     assert verify().json()["match"]["relationship"] == "Mother"
-    assert not db.tables.get("system_logs")
+    assert not any(l["event"] == "FACE_SELF_VERIFIED" for l in db.tables.get("system_logs", []))
     assert register("Aunt").status_code == 403
 
 

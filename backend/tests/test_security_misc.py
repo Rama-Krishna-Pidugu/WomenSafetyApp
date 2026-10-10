@@ -131,7 +131,7 @@ def test_gps_requires_auth_and_uses_request_zone():
 
 
 def test_ai_guardian_stubs_not_exposed():
-    assert client.post("/api/v1/ai/analyze", json={}).status_code in (404, 405)
+    assert client.post("/api/v1/ai/analyze", json={}).status_code in (401, 403)  # now real, but authenticated
     assert client.post("/api/v1/guardians/invite", json={}).status_code in (404, 405)
 
 

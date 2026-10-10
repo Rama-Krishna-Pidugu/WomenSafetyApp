@@ -14,8 +14,13 @@ from pydantic import BaseModel, Field, field_validator
 from app.api.v1.incidents.errors import to_http_error
 from app.core.logging import logger
 from app.core.security import get_current_firebase_uid
-from app.repositories.evidence_access_log_repository import log_access
-from app.repositories.evidence_repository import EvidenceRepository
+from app.repositories.evidence_access_log_repository import list_for_evidence, log_access
+from app.repositories.evidence_repository import (
+    MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS,
+    EvidenceRepository,
+)
+from app.services.evidence.chain import verify_chain
 from app.repositories.incident_repository import IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, TimelineEventCreate
 from app.services import admin_access
@@ -283,6 +288,11 @@ def complete_upload(
                 )
                 or row
             )
+        if row.get("chain_seq") is None:
+            try:
+                row = EvidenceRepository().append_to_chain(uid, row) or row
+            except Exception as err:  # noqa: BLE001 - upload itself succeeded; a repeated /complete retries linking
+                logger.error(f"Could not extend evidence chain for {evidence_id}: {err}")
         # Idempotent: also re-attempted on a repeated /complete if the first event write failed.
         _log_event(
             uid,
@@ -368,6 +378,72 @@ def list_my_evidence(
         return [_record(r, storage) for r in rows]
     except Exception as err:
         raise to_http_error(err, "list my evidence")
+
+
+@router.get("/chain")
+def verify_incident_chain(
+    request: Request,
+    incident_id: str = Query(..., min_length=1),
+    uid: str = Depends(get_current_firebase_uid),
+):
+    """Re-compute the incident's evidence hash chain (owner only) and report the first broken link.
+
+    Tamper-EVIDENCE only: it detects edits to stored hashes / sizes / timestamps and removed items,
+    it does not stop someone with full database write access from rebuilding the whole chain.
+    """
+    try:
+        repo = EvidenceRepository()
+        result = verify_chain(repo.list_chained(uid, incident_id))
+        result["incident_id"] = incident_id
+        result["unchained"] = repo.count_unchained(uid, incident_id)
+        log_access(request, user_id=uid, action="chain", incident_id=incident_id)
+        if not result["valid"]:
+            log_event(MODULE_EVIDENCE, "EVIDENCE_CHAIN_BROKEN", user_id=uid, level="WARN", ip=client_ip(request),
+                      data={"incident_id": incident_id, "evidence_id": result["first_broken"]["evidence_id"]})
+        return result
+    except Exception as err:
+        raise to_http_error(err, "verify evidence chain")
+
+
+class RetentionBody(BaseModel):
+    retention_days: int = Field(..., ge=MIN_RETENTION_DAYS, le=MAX_RETENTION_DAYS)
+
+
+@router.get("/retention")
+def get_retention(uid: str = Depends(get_current_firebase_uid)):
+    """Days evidence is kept after the incident is closed."""
+    try:
+        return {"retention_days": EvidenceRepository().get_retention_days(uid),
+                "min_days": MIN_RETENTION_DAYS, "max_days": MAX_RETENTION_DAYS}
+    except Exception as err:
+        raise to_http_error(err, "load evidence retention")
+
+
+@router.put("/retention")
+def set_retention(body: RetentionBody, uid: str = Depends(get_current_firebase_uid)):
+    try:
+        days = EvidenceRepository().set_retention_days(uid, body.retention_days)
+        return {"retention_days": days, "min_days": MIN_RETENTION_DAYS, "max_days": MAX_RETENTION_DAYS}
+    except Exception as err:
+        raise to_http_error(err, "update evidence retention")
+
+
+@router.get("/{evidence_id}/access-log")
+def evidence_access_log(
+    evidence_id: str,
+    request: Request,
+    uid: str = Depends(get_current_firebase_uid),
+):
+    """Owner-only audit trail for one item (IP addresses are never returned)."""
+    try:
+        uuid.UUID(evidence_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Evidence not found")
+    try:
+        entries = list_for_evidence(uid, evidence_id)
+        return entries
+    except Exception as err:
+        raise to_http_error(err, "load evidence access log")
 
 
 @router.get("/{evidence_id}", response_model=EvidenceRecord)

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   View,
@@ -9,6 +9,7 @@ import {
   Linking,
   ActivityIndicator,
   RefreshControl,
+  Share,
 } from "react-native";
 import {
   Hospital,
@@ -21,12 +22,13 @@ import {
   MapPin,
   Ambulance,
   Bus,
-  ShieldAlert,
   Building2,
-  RefreshCw,
+  Share2,
+  Star,
+  LocateOff,
+  WifiOff,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
-import { Badge } from "../components/ds/Badge";
 import { Card } from "../components/ds/Card";
 import { Chip } from "../components/ds/Chip";
 import { NavBar } from "../components/ds/NavBar";
@@ -39,12 +41,19 @@ import {
   emergencyServicesService,
   EmergencyServiceCategory,
   NormalizedEmergencyService,
+  INDIA_HELPLINES,
 } from "../services/emergency";
-import * as Location from "expo-location";
 import { locationService } from "../modules/location/services/locationService";
-
+import {
+  getSafeSpots,
+  addSafeSpot,
+  removeSafeSpot,
+  SavedSafeSpot,
+} from "../modules/location/services/safeSpotsStore";
 
 export type NearbyState = "list" | "map" | "loading";
+
+type LocationStatus = "checking" | "ready" | "denied" | "unavailable";
 
 const CATEGORY_CHIPS: Array<{ id: "ALL" | EmergencyServiceCategory; label: string }> = [
   { id: "ALL", label: "All" },
@@ -56,23 +65,29 @@ const CATEGORY_CHIPS: Array<{ id: "ALL" | EmergencyServiceCategory; label: strin
   { id: "PUBLIC_TRANSPORT", label: "Transport" },
 ];
 
-const EMERGENCY_HOTLINES = [
-  { id: "e1", label: "National Emergency", number: "112", tag: "24/7 Police & Rescue" },
-  { id: "e2", label: "Women's Helpline", number: "1091", tag: "Priority Toll-Free" },
-  { id: "e3", label: "Ambulance Emergency", number: "108", tag: "Medical Dispatch" },
+const RADIUS_OPTIONS: Array<{ meters: number; label: string }> = [
+  { meters: 1000, label: "1 km" },
+  { meters: 2000, label: "2 km" },
+  { meters: 5000, label: "5 km" },
+  { meters: 10000, label: "10 km" },
 ];
 
-// Used only when the device location cannot be obtained.
-const DEFAULT_USER_LOCATION: LatLng = {
-  lat: 16.5062,
-  lng: 80.6480,
-};
+const DEBOUNCE_MS = 350;
+
+function mapsUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+}
+
+function firstPhone(phone?: string): string | undefined {
+  if (!phone) return undefined;
+  const first = phone.split(/[;,/]/)[0];
+  const clean = first.replace(/[^0-9+]/g, "");
+  return clean.length >= 3 ? clean : undefined;
+}
 
 export function NearbyHelpScreen({
   state: initialState = "list",
   onBack,
-  onNavigateHome,
-  onNavigateMap,
 }: {
   state?: NearbyState;
   onBack?: () => void;
@@ -81,136 +96,133 @@ export function NearbyHelpScreen({
 }) {
   const [view, setView] = useState<"list" | "map">(initialState === "map" ? "map" : "list");
   const [selectedCategory, setSelectedCategory] = useState<EmergencyServiceCategory | "ALL">("ALL");
+  const [radiusMeters, setRadiusMeters] = useState(5000);
+  const [openNowOnly, setOpenNowOnly] = useState(false);
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
-  const [locationReady, setLocationReady] = useState(false);
+  const [locationStatus, setLocationStatus] = useState<LocationStatus>("checking");
   const [services, setServices] = useState<NormalizedEmergencyService[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
+  const [savedSpots, setSavedSpots] = useState<SavedSafeSpot[]>([]);
   const requestIdRef = useRef(0);
   const insets = useSafeAreaInsets();
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const loc = await locationService.getCurrentLocation();
-
-        if (loc?.coordinates) {
-          console.log(
-            "[NearbyHelpScreen] Using device GPS:",
-            loc.coordinates.latitude,
-            loc.coordinates.longitude
-          );
-
-          setUserLocation({
-            lat: loc.coordinates.latitude,
-            lng: loc.coordinates.longitude,
-          });
-        } else {
-          console.warn(
-            "[NearbyHelpScreen] GPS unavailable. Using Vijayawada fallback."
-          );
-
-          setUserLocation(DEFAULT_USER_LOCATION);
-        }
-      } catch (err) {
-        console.warn(
-          "[NearbyHelpScreen] Location acquire error. Using Vijayawada fallback:",
-          err
-        );
-
-        setUserLocation(DEFAULT_USER_LOCATION);
-      } finally {
-        setLocationReady(true);
+  const acquireLocation = useCallback(async () => {
+    setLocationStatus("checking");
+    try {
+      const granted = await locationService.requestPermissions();
+      if (!granted) {
+        setUserLocation(null);
+        setLocationStatus("denied");
+        return;
       }
-    })();
+      const loc = await locationService.getCurrentLocation();
+      if (loc?.coordinates) {
+        setUserLocation({ lat: loc.coordinates.latitude, lng: loc.coordinates.longitude });
+        setLocationStatus("ready");
+      } else {
+        setUserLocation(null);
+        setLocationStatus("unavailable");
+      }
+    } catch {
+      setUserLocation(null);
+      setLocationStatus("unavailable");
+    }
   }, []);
 
-  const loadServices = async (force = false) => {
-    if (!userLocation) {
-      return;
-    }
-
-    const requestId = ++requestIdRef.current;
-
-    if (force) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-
-    try {
-      console.log(
-        `[NearbyHelpScreen] Loading ${selectedCategory} services at`,
-        userLocation.lat,
-        userLocation.lng
-      );
-
-      const results = await emergencyServicesService.getNearbyServices({
-        latitude: userLocation.lat,
-        longitude: userLocation.lng,
-        radiusMeters: 5000,
-        category:
-          selectedCategory === "ALL" ? undefined : selectedCategory,
-        forceRefresh: force,
-      });
-
-      // A newer request has already started.
-      // Ignore this older request's result.
-      if (requestId !== requestIdRef.current) {
-        console.log(
-          "[NearbyHelpScreen] Ignoring stale service request:",
-          requestId
-        );
-        return;
-      }
-
-      console.log(
-        `[NearbyHelpScreen] Received ${results.length} services for ${selectedCategory}`
-      );
-
-      setServices(results);
-    } catch (err) {
-      if (requestId !== requestIdRef.current) {
-        return;
-      }
-
-      console.warn(
-        "[NearbyHelpScreen] Failed to load services:",
-        err
-      );
-
-      setServices([]);
-    } finally {
-      if (requestId !== requestIdRef.current) {
-        return;
-      }
-
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
-
   useEffect(() => {
-    if (!locationReady || !userLocation) {
-      return;
-    }
+    acquireLocation();
+    getSafeSpots().then(setSavedSpots);
+  }, [acquireLocation]);
 
-    loadServices(false);
-  }, [locationReady, userLocation, selectedCategory]);
+  const loadServices = useCallback(
+    async (force = false) => {
+      if (!userLocation) return;
+      const requestId = ++requestIdRef.current;
+      if (force) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+
+      try {
+        const result = await emergencyServicesService.search({
+          latitude: userLocation.lat,
+          longitude: userLocation.lng,
+          radiusMeters,
+          category: selectedCategory === "ALL" ? undefined : selectedCategory,
+          forceRefresh: force,
+        });
+        if (requestId !== requestIdRef.current) return;
+        setServices(result.services);
+        setStale(result.stale);
+      } catch (err) {
+        if (requestId !== requestIdRef.current) return;
+        console.warn("[NearbyHelpScreen] Failed to load services:", err);
+        setServices([]);
+        setStale(false);
+        setError(
+          "Could not reach the map data service. Check your internet connection and try again."
+        );
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    },
+    [userLocation, radiusMeters, selectedCategory]
+  );
+
+  // Debounced so quickly switching chips/radius does not hammer the shared Overpass service.
+  useEffect(() => {
+    if (locationStatus !== "ready" || !userLocation) return;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      loadServices(false);
+    }, DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [locationStatus, userLocation, radiusMeters, selectedCategory, loadServices]);
 
   const handleCall = (phone?: string) => {
-    if (!phone) return;
-    const cleanNumber = phone.replace(/[^0-9+]/g, "");
-    Linking.openURL(`tel:${cleanNumber}`).catch((err) =>
+    const number = firstPhone(phone);
+    if (!number) return;
+    Linking.openURL(`tel:${number}`).catch((err) =>
       console.warn("[NearbyHelpScreen] Dialer error:", err)
     );
   };
 
   const handleDirections = (lat: number, lng: number) => {
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
-    Linking.openURL(url).catch((err) =>
+    Linking.openURL(mapsUrl(lat, lng)).catch((err) =>
       console.warn("[NearbyHelpScreen] Map directions error:", err)
     );
+  };
+
+  const handleShare = (item: { name: string; latitude: number; longitude: number; address?: string }) => {
+    const message =
+      `I'm heading to ${item.name}${item.address ? ` (${item.address})` : ""}. ` +
+      `Location: https://www.google.com/maps/search/?api=1&query=${item.latitude},${item.longitude}` +
+      (userLocation
+        ? `\nMy current location: https://www.google.com/maps/search/?api=1&query=${userLocation.lat},${userLocation.lng}`
+        : "");
+    Share.share({ message }).catch((err) => console.warn("[NearbyHelpScreen] Share error:", err));
+  };
+
+  const isSaved = (id: string) => savedSpots.some((s) => s.id === id);
+
+  const toggleSafeSpot = async (item: NormalizedEmergencyService) => {
+    const next = isSaved(item.id)
+      ? await removeSafeSpot(item.id)
+      : await addSafeSpot({
+          id: item.id,
+          name: item.name,
+          category: item.type,
+          latitude: item.latitude,
+          longitude: item.longitude,
+          address: item.address,
+          phone: item.phone,
+        });
+    setSavedSpots(next);
   };
 
   const getCategoryIcon = (type: EmergencyServiceCategory) => {
@@ -230,7 +242,9 @@ export function NearbyHelpScreen({
     }
   };
 
-  const safeSpotMarkers: SafeSpotMarker[] = services.map((s) => ({
+  const visibleServices = openNowOnly ? services.filter((s) => s.isOpen === true) : services;
+
+  const safeSpotMarkers: SafeSpotMarker[] = visibleServices.map((s) => ({
     id: s.id,
     name: s.name,
     type: s.type === "POLICE" ? "police" : s.type === "HOSPITAL" ? "hospital" : "shelter",
@@ -238,6 +252,150 @@ export function NearbyHelpScreen({
     lng: s.longitude,
     phone: s.phone,
   }));
+
+  const needsLocation = locationStatus === "denied" || locationStatus === "unavailable";
+
+  const locationPrompt = (
+    <Card style={styles.emptyCard}>
+      <LocateOff size={28} color={colors.mutedForeground} />
+      <Text style={styles.emptyCardTitle}>
+        {locationStatus === "denied" ? "Location is turned off" : "Can't get your location"}
+      </Text>
+      <Text style={styles.emptyCardSub}>
+        {locationStatus === "denied"
+          ? "Allow location access to find police, hospitals and support near you. The helplines above work without it."
+          : "Move to an open area or turn on GPS, then try again. The helplines above work without it."}
+      </Text>
+      <View style={styles.serviceActionsRowPlain}>
+        <Pressable
+          onPress={acquireLocation}
+          style={styles.actionBtnPrimary}
+          accessibilityLabel="Enable location"
+        >
+          <Text style={styles.actionBtnPrimaryText}>Enable location</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => Linking.openSettings().catch(() => undefined)}
+          style={styles.actionBtnSecondary}
+          accessibilityLabel="Open settings"
+        >
+          <Text style={styles.actionBtnSecondaryText}>Open settings</Text>
+        </Pressable>
+      </View>
+    </Card>
+  );
+
+  const renderServiceCard = (item: NormalizedEmergencyService) => {
+    const openLabel =
+      item.metadata?.openingHours === "24/7"
+        ? " · Open 24/7"
+        : item.isOpen === true
+        ? " · Open now"
+        : item.isOpen === false
+        ? " · Closed now"
+        : "";
+    return (
+      <Card key={item.id} style={styles.serviceCard}>
+        <View style={styles.serviceCardTopRow}>
+          <View style={styles.serviceIconCircle}>{getCategoryIcon(item.type)}</View>
+          <View style={styles.serviceInfoWrap}>
+            <Text style={styles.serviceName}>{item.name}</Text>
+            {item.address ? (
+              <Text style={styles.serviceAddress} numberOfLines={2}>
+                {item.address}
+              </Text>
+            ) : null}
+            <Text style={styles.serviceDistance}>
+              {item.distanceKm.toFixed(1)} km away
+              {openLabel}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.serviceActionsRow}>
+          <Pressable
+            onPress={() => toggleSafeSpot(item)}
+            style={styles.actionBtnSecondary}
+            accessibilityLabel={isSaved(item.id) ? "Remove safe spot" : "Mark as safe spot"}
+          >
+            <Star
+              size={14}
+              color={isSaved(item.id) ? colors.primary : colors.foreground}
+              fill={isSaved(item.id) ? colors.primary : "none"}
+            />
+          </Pressable>
+          <Pressable
+            onPress={() => handleShare(item)}
+            style={styles.actionBtnSecondary}
+            accessibilityLabel="Share location"
+          >
+            <Share2 size={14} color={colors.foreground} />
+          </Pressable>
+          <Pressable
+            onPress={() => handleDirections(item.latitude, item.longitude)}
+            style={styles.actionBtnSecondary}
+            accessibilityLabel="Get Directions"
+          >
+            <Navigation size={14} color={colors.foreground} />
+            <Text style={styles.actionBtnSecondaryText}>Directions</Text>
+          </Pressable>
+
+          {firstPhone(item.phone) ? (
+            <Pressable
+              onPress={() => handleCall(item.phone)}
+              style={styles.actionBtnPrimary}
+              accessibilityLabel="Call Service"
+            >
+              <PhoneCall size={14} color={colors.primaryForeground} />
+              <Text style={styles.actionBtnPrimaryText}>Call</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </Card>
+    );
+  };
+
+  const renderResults = () => {
+    if (needsLocation) return locationPrompt;
+    if (locationStatus === "checking") {
+      return (
+        <View style={styles.loadingIndicator}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={styles.loadingIndicatorText}>Getting your location...</Text>
+        </View>
+      );
+    }
+    if (error && !loading) {
+      return (
+        <Card style={styles.emptyCard}>
+          <WifiOff size={28} color={colors.mutedForeground} />
+          <Text style={styles.emptyCardTitle}>Couldn't load nearby help</Text>
+          <Text style={styles.emptyCardSub}>{error}</Text>
+          <Pressable
+            onPress={() => loadServices(true)}
+            style={styles.actionBtnPrimary}
+            accessibilityLabel="Retry"
+          >
+            <Text style={styles.actionBtnPrimaryText}>Try again</Text>
+          </Pressable>
+        </Card>
+      );
+    }
+    if (visibleServices.length === 0 && !loading) {
+      return (
+        <Card style={styles.emptyCard}>
+          <MapPin size={28} color={colors.mutedForeground} />
+          <Text style={styles.emptyCardTitle}>No services found</Text>
+          <Text style={styles.emptyCardSub}>
+            {openNowOnly
+              ? "Nothing confirmed open right now. Turn off \"Open now\" or widen the search radius."
+              : "OpenStreetMap has nothing listed within this radius. Try a wider radius or call a helpline above."}
+          </Text>
+        </Card>
+      );
+    }
+    return <View style={styles.servicesList}>{visibleServices.map(renderServiceCard)}</View>;
+  };
 
   return (
     <View style={styles.screen}>
@@ -272,32 +430,50 @@ export function NearbyHelpScreen({
             </Chip>
           ))}
         </ScrollView>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.filtersScroll, { marginTop: 8 }]}
+        >
+          {RADIUS_OPTIONS.map((r) => (
+            <Chip
+              key={r.meters}
+              active={radiusMeters === r.meters}
+              onPress={() => setRadiusMeters(r.meters)}
+            >
+              {r.label}
+            </Chip>
+          ))}
+          <Chip active={openNowOnly} onPress={() => setOpenNowOnly(!openNowOnly)}>
+            Open now
+          </Chip>
+        </ScrollView>
       </View>
 
       {view === "map" ? (
         <View style={styles.mapContainer}>
-        {userLocation && (
-              <LiveTrackingMapView
-                userLocation={userLocation}
-                safeSpots={safeSpotMarkers}
-                isFullScreen={true}
-              />
-        )}
-          {services[0] && (
+          {userLocation && locationStatus === "ready" ? (
+            <LiveTrackingMapView
+              userLocation={userLocation}
+              safeSpots={safeSpotMarkers}
+              isFullScreen={true}
+            />
+          ) : (
+            <View style={styles.mapPlaceholder}>{needsLocation ? locationPrompt : null}</View>
+          )}
+          {visibleServices[0] && locationStatus === "ready" && (
             <Card style={styles.mapBottomCard}>
-              <View style={styles.placeIconWrap}>
-                {getCategoryIcon(services[0].type)}
-              </View>
+              <View style={styles.placeIconWrap}>{getCategoryIcon(visibleServices[0].type)}</View>
               <View style={styles.placeTextWrap}>
                 <Text style={styles.placeTitle} numberOfLines={1}>
-                  {services[0].name}
+                  {visibleServices[0].name}
                 </Text>
                 <Text style={styles.placeDetail}>
-                  {services[0].distanceKm.toFixed(1)} km · {services[0].address || "Verified Location"}
+                  {visibleServices[0].distanceKm.toFixed(1)} km · {visibleServices[0].address || "OpenStreetMap listing"}
                 </Text>
               </View>
               <Pressable
-                onPress={() => handleDirections(services[0].latitude, services[0].longitude)}
+                onPress={() => handleDirections(visibleServices[0].latitude, visibleServices[0].longitude)}
                 style={styles.mapNavCircle}
                 accessibilityLabel="Get directions"
               >
@@ -310,23 +486,24 @@ export function NearbyHelpScreen({
         <ScrollView
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => loadServices(true)} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => (locationStatus === "ready" ? loadServices(true) : acquireLocation())}
+            />
+          }
         >
-          {/* Emergency Hotlines Section */}
           <Text style={styles.sectionHeading}>DIRECT HELPLINES</Text>
           <View style={styles.hotlinesGrid}>
-            {EMERGENCY_HOTLINES.map((h) => (
+            {INDIA_HELPLINES.map((h) => (
               <Card key={h.id} style={styles.hotlineCard}>
-                <View style={styles.hotlineHeader}>
-                  <Text style={styles.hotlineLabel} numberOfLines={2}>
-                    {h.label}
-                  </Text>
-
-                  <Text style={styles.hotlineNumber}>
-                    {h.number}
-                  </Text>
-                </View>
-                <Text style={styles.hotlineTag}>{h.tag}</Text>
+                <Text style={styles.hotlineLabel} numberOfLines={2}>
+                  {h.label}
+                </Text>
+                <Text style={styles.hotlineNumber}>{h.number}</Text>
+                <Text style={styles.hotlineTag} numberOfLines={2}>
+                  {h.tag}
+                </Text>
                 <Pressable
                   onPress={() => handleCall(h.number)}
                   style={styles.callHotlineBtn}
@@ -339,13 +516,42 @@ export function NearbyHelpScreen({
             ))}
           </View>
 
-          {/* Nearby Services List Section */}
+          {savedSpots.length > 0 ? (
+            <>
+              <Text style={styles.sectionHeading}>MY SAFE SPOTS</Text>
+              <View style={styles.servicesList}>
+                {savedSpots.map((spot) => (
+                  <Card key={spot.id} style={styles.serviceCard}>
+                    <Text style={styles.serviceName}>{spot.name}</Text>
+                    {spot.address ? <Text style={styles.serviceAddress}>{spot.address}</Text> : null}
+                    <View style={styles.serviceActionsRow}>
+                      <Pressable
+                        onPress={async () => setSavedSpots(await removeSafeSpot(spot.id))}
+                        style={styles.actionBtnSecondary}
+                        accessibilityLabel={`Remove safe spot ${spot.name}`}
+                      >
+                        <Text style={styles.actionBtnSecondaryText}>Remove</Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => handleDirections(spot.latitude, spot.longitude)}
+                        style={styles.actionBtnSecondary}
+                        accessibilityLabel={`Directions to ${spot.name}`}
+                      >
+                        <Navigation size={14} color={colors.foreground} />
+                        <Text style={styles.actionBtnSecondaryText}>Directions</Text>
+                      </Pressable>
+                    </View>
+                  </Card>
+                ))}
+              </View>
+            </>
+          ) : null}
+
           <View style={styles.sectionHeaderRow}>
             <Text style={styles.sectionHeading}>
-              NEARBY LOCATIONS{!loading ? ` (${services.length})` : ""}
+              NEARBY LOCATIONS{!loading && !needsLocation && !error ? ` (${visibleServices.length})` : ""}
             </Text>
-
-            {loading && (
+            {loading && locationStatus === "ready" && (
               <View style={styles.loadingIndicator}>
                 <ActivityIndicator size="small" color={colors.primary} />
                 <Text style={styles.loadingIndicatorText}>Finding nearby help...</Text>
@@ -353,59 +559,13 @@ export function NearbyHelpScreen({
             )}
           </View>
 
-          {services.length === 0 && !loading ? (
-            <Card style={styles.emptyCard}>
-              <MapPin size={28} color={colors.mutedForeground} />
-              <Text style={styles.emptyCardTitle}>No services found in this category</Text>
-              <Text style={styles.emptyCardSub}>
-                Try selecting "All" or pull down to refresh OpenStreetMap data.
-              </Text>
-            </Card>
-          ) : (
-            <View style={styles.servicesList}>
-              {services.map((item) => (
-                <Card key={item.id} style={styles.serviceCard}>
-                  <View style={styles.serviceCardTopRow}>
-                    <View style={styles.serviceIconCircle}>{getCategoryIcon(item.type)}</View>
-                    <View style={styles.serviceInfoWrap}>
-                      <Text style={styles.serviceName}>{item.name}</Text>
-                      {item.address ? (
-                        <Text style={styles.serviceAddress} numberOfLines={2}>
-                          {item.address}
-                        </Text>
-                      ) : null}
-                      <Text style={styles.serviceDistance}>
-                        {item.distanceKm.toFixed(1)} km away
-                        {item.isOpen ? " · Open 24/7" : ""}
-                      </Text>
-                    </View>
-                  </View>
+          {stale && !error ? (
+            <Text style={styles.staleNote}>
+              You appear to be offline. Showing your last saved results, which may be out of date.
+            </Text>
+          ) : null}
 
-                  <View style={styles.serviceActionsRow}>
-                    <Pressable
-                      onPress={() => handleDirections(item.latitude, item.longitude)}
-                      style={styles.actionBtnSecondary}
-                      accessibilityLabel="Get Directions"
-                    >
-                      <Navigation size={14} color={colors.foreground} />
-                      <Text style={styles.actionBtnSecondaryText}>Directions</Text>
-                    </Pressable>
-
-                    {item.phone ? (
-                      <Pressable
-                        onPress={() => handleCall(item.phone)}
-                        style={styles.actionBtnPrimary}
-                        accessibilityLabel="Call Service"
-                      >
-                        <PhoneCall size={14} color={colors.primaryForeground} />
-                        <Text style={styles.actionBtnPrimaryText}>Call</Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                </Card>
-              ))}
-            </View>
-          )}
+          {renderResults()}
         </ScrollView>
       )}
     </View>
@@ -445,18 +605,20 @@ const styles = StyleSheet.create({
   },
   hotlinesGrid: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 10,
     marginBottom: 12,
   },
   hotlineCard: {
-    flex: 1,
+    width: "48%",
+    flexGrow: 1,
     padding: 12,
     backgroundColor: colors.surface,
     borderRadius: radii.lg,
     borderWidth: 1,
     borderColor: colors.border,
     gap: 6,
-    minHeight: 160,
+    minHeight: 130,
   },
 
   hotlineHeader: {
@@ -550,6 +712,7 @@ const styles = StyleSheet.create({
 
   serviceActionsRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "flex-end",
     gap: 8,
     borderTopWidth: 1,
@@ -611,6 +774,9 @@ const styles = StyleSheet.create({
       maxWidth: 300,
     },
   mapContainer: { flex: 1, position: "relative" },
+  mapPlaceholder: { flex: 1, padding: 20, justifyContent: "center" },
+  serviceActionsRowPlain: { flexDirection: "row", gap: 8, marginTop: 6 },
+  staleNote: { fontSize: 12, lineHeight: 17, color: colors.mutedForeground, marginBottom: 8 },
   mapBottomCard: {
     position: "absolute",
     bottom: 24,

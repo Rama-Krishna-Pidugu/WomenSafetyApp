@@ -7,3 +7,5 @@
 export * from "./emergencyServiceTypes";
 export * from "./overpassService";
 export * from "./emergencyServicesService";
+export * from "./openingHours";
+export * from "./helplines";

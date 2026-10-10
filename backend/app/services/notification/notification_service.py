@@ -6,6 +6,7 @@ from app.repositories.device_repository import DeviceRepository
 from app.repositories.safety_event_repository import SafetyEventRepository
 from app.services.safety_circle.safety_circle_service import SafetyCircleService
 from app.core.logging import logger
+from app.services import sms_service
 
 class NotificationService:
     def __init__(self, db: Optional[Session] = None):
@@ -277,8 +278,8 @@ class NotificationService:
     # ── Safety Circle dispatch ────────────────────────────────────────────────
     # Central entry point for "notify this user's trusted contacts about X". Resolves the
     # Safety Circle, respects per-event-type preferences, sends FCM to contacts who are
-    # themselves registered app users, logs a stub for SMS-only contacts (no SMS provider
-    # configured yet - Phase 2), and logs every recipient. Existing helpers above
+    # themselves registered app users, texts SMS-only contacts through sms_service (SNS; delivered=False
+    # when no provider is configured), and logs every recipient. Existing helpers above
     # (send_sos_alert, send_guardian_alert, etc.) are unchanged and still notify the
     # *triggering user's own devices* - they are a different concept (self-notification)
     # from this (notifying the user's trusted contacts) and are left alone.
@@ -292,6 +293,7 @@ class NotificationService:
         incident_id: Optional[str] = None,
         client_event_id: Optional[str] = None,
         severity: str = "INFO",
+        sms_skip_phones: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         event = self.safety_event_repo.create_event(
             user_id=user_id,
@@ -317,13 +319,20 @@ class NotificationService:
         )
 
         sms_recipients = self.safety_circle_service.resolve_sms_recipients_for_event(user_id, event_type)
+        sms_summary = {"attempted": 0, "delivered": 0, "provider_enabled": sms_service.is_enabled()}
         if sms_recipients:
-            # Stubbed: no SMS provider configured yet (Phase 2). Logging only so the intent
-            # is visible in logs/notification history rather than silently dropped.
-            logger.info(
-                f"[SMS STUB] {len(sms_recipients)} Safety Circle contact(s) opted into SMS for "
-                f"event_type={event_type}, user_id={user_id} - no SMS provider configured, not sent."
-            )
+            tail = lambda p: "".join(c for c in (p or "") if c.isdigit())[-10:]  # noqa: E731
+            skip = {tail(p) for p in (sms_skip_phones or [])}
+            targets = [p for p in sms_recipients if tail(p) not in skip]
+            if targets:
+                results = sms_service.send_sms_many(targets, f"{title}\n{body}")
+                sms_summary["attempted"] = len(results)
+                sms_summary["delivered"] = sum(1 for r in results if r["delivered"])
+                if sms_summary["delivered"] < len(results):
+                    logger.warning(
+                        f"Safety Circle SMS for {event_type} (user {user_id}): "
+                        f"{sms_summary['delivered']}/{len(results)} accepted by provider"
+                    )
 
         if event_id:
             self.safety_event_repo.mark_processed(event_id)
@@ -336,6 +345,7 @@ class NotificationService:
             "event_type": event_type,
             "push": push_result,
             "sms_stub_recipient_count": len(sms_recipients),
+            "sms": sms_summary,
         }
 
     def send_safety_event_to_circle(

@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     AWS_ACCESS_KEY_ID: Optional[str] = None
     AWS_SECRET_ACCESS_KEY: Optional[str] = None
     S3_PRESIGN_EXPIRES_SECONDS: int = 900
+    # Optional SSE-KMS: when set, uploads use ServerSideEncryption=aws:kms with this CMK (id/ARN/alias).
+    S3_KMS_KEY_ID: Optional[str] = None
     # Stable public origin used to build tracking links (e.g. https://api.example.com). Changeable
     # via env without an app rebuild; falls back to the request origin when unset.
     PUBLIC_BASE_URL: Optional[str] = None

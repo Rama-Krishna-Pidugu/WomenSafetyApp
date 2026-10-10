@@ -90,13 +90,13 @@ def test_users_list_and_patch(env):
     seed(env)
     users = client.get("/api/v1/admin/users?q=asha").json()["users"]
     assert [u["id"] for u in users] == ["u1"] and users[0]["status"] == "active" and users[0]["is_admin"] is False
-    r = client.patch("/api/v1/admin/users/u1", json={"status": "suspended"})
+    r = client.patch("/api/v1/admin/users/u1", json={"status": "suspended", "reason": "fraud"})
     assert r.status_code == 200 and r.json()["user"]["status"] == "suspended"
     assert env.tables["users"][0]["is_active"] is False
     assert client.patch("/api/v1/admin/users/u1", json={"status": "weird"}).status_code == 422
     assert client.patch("/api/v1/admin/users/u1", json={"status": "active", "is_admin": True}).status_code == 422
     assert client.patch("/api/v1/admin/users/nope", json={"status": "active"}).status_code == 404
-    assert client.patch("/api/v1/admin/users/u2", json={"status": "suspended"}).status_code == 400  # self
+    assert client.patch("/api/v1/admin/users/u2", json={"status": "suspended", "reason": "x y z"}).status_code == 400  # self
     assert any(l["event"] == "ADMIN_USER_STATUS_CHANGED" for l in env.tables["system_logs"])
 
 

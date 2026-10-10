@@ -13,6 +13,9 @@ import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.ToneGenerator
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
@@ -41,6 +44,20 @@ class FakeCallActivity : Activity() {
         const val EXTRA_PHONE_NUMBER = "extra_phone_number"
         const val EXTRA_RINGTONE = "extra_ringtone"
         const val EXTRA_VIBRATE = "extra_vibrate"
+        const val EXTRA_AUTO_PLAY_VOICE = "extra_auto_play_voice"
+        private const val VOICE_GAP_MS = 2500L
+
+        /** Maps the caller name to one of the bundled voice clips (res/raw/fc_voice_<preset>.wav). */
+        fun presetFor(callerName: String): String {
+            val n = callerName.lowercase()
+            return when {
+                Regex("mom|mother|mummy|amma|mama").containsMatchIn(n) -> "mom"
+                Regex("dad|father|papa|nanna|daddy").containsMatchIn(n) -> "dad"
+                Regex("police|officer|cop|112").containsMatchIn(n) -> "police"
+                Regex("boss|manager|sir|madam").containsMatchIn(n) -> "boss"
+                else -> "friend"
+            }
+        }
         private const val CHANNEL_ID = "fake_call_channel_v2"
         private const val NOTIFICATION_ID = 4402
 
@@ -49,7 +66,8 @@ class FakeCallActivity : Activity() {
             callerName: String,
             phoneNumber: String,
             ringtone: String,
-            vibrate: Boolean
+            vibrate: Boolean,
+            autoPlayVoice: Boolean = true
         ): Intent = Intent(context, FakeCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -58,6 +76,7 @@ class FakeCallActivity : Activity() {
             putExtra(EXTRA_PHONE_NUMBER, phoneNumber)
             putExtra(EXTRA_RINGTONE, ringtone)
             putExtra(EXTRA_VIBRATE, vibrate)
+            putExtra(EXTRA_AUTO_PLAY_VOICE, autoPlayVoice)
         }
 
         /** Builds the call intent from the settings saved by the Fake Call screen. */
@@ -68,7 +87,8 @@ class FakeCallActivity : Activity() {
                 prefs.getString(FakeCallScheduler.KEY_CALLER_NAME, "Mom") ?: "Mom",
                 prefs.getString(FakeCallScheduler.KEY_PHONE_NUMBER, "+91 98765 43210") ?: "+91 98765 43210",
                 prefs.getString(FakeCallScheduler.KEY_RINGTONE, "Marimba") ?: "Marimba",
-                prefs.getBoolean(FakeCallScheduler.KEY_VIBRATE, true)
+                prefs.getBoolean(FakeCallScheduler.KEY_VIBRATE, true),
+                prefs.getBoolean(FakeCallScheduler.KEY_AUTO_PLAY_VOICE, true)
             )
         }
 
@@ -83,9 +103,10 @@ class FakeCallActivity : Activity() {
             callerName: String,
             phoneNumber: String,
             ringtone: String,
-            vibrate: Boolean
+            vibrate: Boolean,
+            autoPlayVoice: Boolean = true
         ) {
-            val intent = buildIntent(context, callerName, phoneNumber, ringtone, vibrate)
+            val intent = buildIntent(context, callerName, phoneNumber, ringtone, vibrate, autoPlayVoice)
 
             postFullScreenNotification(context, intent, callerName)
 
@@ -150,6 +171,17 @@ class FakeCallActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var timerRunnable: Runnable? = null
 
+    private var voicePlayer: MediaPlayer? = null
+    private var voiceRunnable: Runnable? = null
+    private var autoPlayVoice = true
+    private var voicePresetName = "friend"
+    private var muted = false
+    private var speakerOn = false
+    private var savedAudioMode: Int? = null
+    private var toneGenerator: ToneGenerator? = null
+    private lateinit var keypadOverlay: LinearLayout
+    private lateinit var txtDialed: TextView
+
     private var pulseRing: View? = null
     private var pulseAnimator: ObjectAnimator? = null
     private lateinit var txtCallerName: TextView
@@ -169,6 +201,8 @@ class FakeCallActivity : Activity() {
         val phoneNumber = intent.getStringExtra(EXTRA_PHONE_NUMBER) ?: "+91 98765 43210"
         val ringtoneName = intent.getStringExtra(EXTRA_RINGTONE) ?: "Marimba"
         val shouldVibrate = intent.getBooleanExtra(EXTRA_VIBRATE, true)
+        autoPlayVoice = intent.getBooleanExtra(EXTRA_AUTO_PLAY_VOICE, true)
+        voicePresetName = presetFor(callerName)
 
         buildUI(callerName, phoneNumber)
 
@@ -333,14 +367,16 @@ class FakeCallActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dpToPx(40) }
         }
-        fun toggle(glyph: String, caption: String) = roundAction(glyph, caption, "#334155") { v ->
-            val on = v.tag == true
-            v.tag = !on
-            v.background = circle(if (on) "#334155" else "#6366F1")
-        }
-        controls.addView(toggle("🎤", "Mute"))
-        controls.addView(toggle("⌨", "Keypad"))
-        controls.addView(toggle("🔊", "Speaker"))
+        fun toggle(glyph: String, caption: String, onChange: (Boolean) -> Unit) =
+            roundAction(glyph, caption, "#334155") { v ->
+                val on = v.tag != true
+                v.tag = on
+                v.background = circle(if (on) "#6366F1" else "#334155")
+                onChange(on)
+            }
+        controls.addView(toggle("🎤", "Mute") { setMuted(it) })
+        controls.addView(toggle("⌨", "Keypad") { keypadOverlay.visibility = if (it) View.VISIBLE else View.GONE })
+        controls.addView(toggle("🔊", "Speaker") { setSpeaker(it) })
         activeActionsLayout.addView(controls)
 
         val endRow = LinearLayout(this).apply {
@@ -355,7 +391,154 @@ class FakeCallActivity : Activity() {
         activeActionsLayout.addView(endRow)
         rootLayout.addView(activeActionsLayout)
 
-        setContentView(rootLayout)
+        val frame = FrameLayout(this)
+        frame.addView(rootLayout)
+        frame.addView(buildKeypad())
+        setContentView(frame)
+    }
+
+    /** Dial pad shown over the in-call controls; each key plays a real DTMF tone. */
+    private fun buildKeypad(): LinearLayout {
+        keypadOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#F2111827"))
+            setPadding(dpToPx(24), dpToPx(72), dpToPx(24), dpToPx(40))
+            visibility = View.GONE
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        txtDialed = label("", 30f, "#FFFFFF", 24)
+        keypadOverlay.addView(txtDialed)
+        val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#")
+        for (rowKeys in keys.chunked(3)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dpToPx(14) }
+            }
+            for (k in rowKeys) {
+                row.addView(TextView(this).apply {
+                    text = k
+                    textSize = 26f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    background = circle("#334155")
+                    isClickable = true
+                    layoutParams = LinearLayout.LayoutParams(0, dpToPx(68), 1f).apply {
+                        marginStart = dpToPx(10)
+                        marginEnd = dpToPx(10)
+                    }
+                    setOnClickListener { pressKey(k) }
+                })
+            }
+            keypadOverlay.addView(row)
+        }
+        keypadOverlay.addView(label("Hide", 16f, "#94A3B8").apply {
+            setPadding(dpToPx(24), dpToPx(16), dpToPx(24), dpToPx(16))
+            isClickable = true
+            setOnClickListener { keypadOverlay.visibility = View.GONE }
+        })
+        return keypadOverlay
+    }
+
+    private fun pressKey(k: String) {
+        txtDialed.text = (txtDialed.text.toString() + k).takeLast(18)
+        val tone = when (k) {
+            "*" -> ToneGenerator.TONE_DTMF_S
+            "#" -> ToneGenerator.TONE_DTMF_P
+            else -> k[0] - '0'
+        }
+        try {
+            if (toneGenerator == null) toneGenerator = ToneGenerator(AudioManager.STREAM_DTMF, 60)
+            toneGenerator?.startTone(tone, 120)
+        } catch (e: Exception) {
+            Log.w(TAG, "[FakeCall] DTMF tone error: ${e.message}")
+        }
+    }
+
+    private fun audioManager(): AudioManager? = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private fun setMuted(on: Boolean) {
+        muted = on
+        try {
+            if (on) voicePlayer?.pause() else if (isCallActive) voicePlayer?.start()
+        } catch (e: Exception) {
+            Log.w(TAG, "[FakeCall] Mute error: ${e.message}")
+        }
+    }
+
+    private fun setSpeaker(on: Boolean) {
+        speakerOn = on
+        @Suppress("DEPRECATION")
+        audioManager()?.isSpeakerphoneOn = on
+    }
+
+    /** Plays the caller's clip in earpiece mode and repeats it with a pause until the call ends. */
+    private fun startVoice() {
+        if (!autoPlayVoice) return
+        val resId = resources.getIdentifier("fc_voice_$voicePresetName", "raw", packageName)
+        if (resId == 0) {
+            Log.w(TAG, "[FakeCall] No bundled voice clip for $voicePresetName")
+            return
+        }
+        try {
+            val am = audioManager()
+            if (am != null) {
+                savedAudioMode = am.mode
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speakerOn
+            }
+            val mp = MediaPlayer()
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            resources.openRawResourceFd(resId).use { afd ->
+                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+            }
+            mp.setOnCompletionListener {
+                val again = Runnable {
+                    if (isCallActive && !muted) {
+                        try { voicePlayer?.start() } catch (e: Exception) { /* released */ }
+                    }
+                }
+                voiceRunnable = again
+                handler.postDelayed(again, VOICE_GAP_MS)
+            }
+            mp.prepare()
+            voicePlayer = mp
+            if (!muted) mp.start()
+        } catch (e: Exception) {
+            Log.e(TAG, "[FakeCall] Voice playback error: ${e.message}")
+            stopVoice()
+        }
+    }
+
+    private fun stopVoice() {
+        voiceRunnable?.let { handler.removeCallbacks(it) }
+        voiceRunnable = null
+        try { voicePlayer?.stop() } catch (e: Exception) { /* not started */ }
+        try { voicePlayer?.release() } catch (e: Exception) { /* ignore */ }
+        voicePlayer = null
+        try { toneGenerator?.release() } catch (e: Exception) { /* ignore */ }
+        toneGenerator = null
+        val am = audioManager()
+        if (am != null) {
+            @Suppress("DEPRECATION")
+            if (speakerOn) am.isSpeakerphoneOn = false
+            savedAudioMode?.let { am.mode = it }
+        }
+        savedAudioMode = null
     }
 
     private fun startPulse() {
@@ -401,12 +584,14 @@ class FakeCallActivity : Activity() {
             }
         }
         handler.postDelayed(timerRunnable!!, 1000L)
+        startVoice()
     }
 
     private fun endCall() {
         isCallActive = false
         stopRingtone()
         stopVibration()
+        stopVoice()
         timerRunnable?.let { handler.removeCallbacks(it) }
         finish()
     }
@@ -483,6 +668,7 @@ class FakeCallActivity : Activity() {
         pulseAnimator?.cancel()
         stopRingtone()
         stopVibration()
+        stopVoice()
         timerRunnable?.let { handler.removeCallbacks(it) }
     }
 

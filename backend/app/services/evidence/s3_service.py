@@ -40,8 +40,16 @@ def sha256_hex_to_b64(sha256_hex: str) -> str:
 
 
 class S3EvidenceStorage:
-    def __init__(self, bucket: str, region: Optional[str], expires_in: int, client: Any = None):
+    def __init__(
+        self,
+        bucket: str,
+        region: Optional[str],
+        expires_in: int,
+        client: Any = None,
+        kms_key_id: Optional[str] = None,
+    ):
         self.bucket = bucket
+        self.kms_key_id = kms_key_id or None
         self.expires_in = expires_in
         if client is None:
             import boto3
@@ -61,26 +69,25 @@ class S3EvidenceStorage:
 
     def presign_put(self, object_key: str, content_type: str, sha256_hex: str) -> Dict[str, Any]:
         checksum_b64 = sha256_hex_to_b64(sha256_hex)
-        url = self._s3.generate_presigned_url(
-            "put_object",
-            Params={
-                "Bucket": self.bucket,
-                "Key": object_key,
-                "ContentType": content_type,
-                "ServerSideEncryption": "AES256",
-                "ChecksumSHA256": checksum_b64,
-            },
-            ExpiresIn=self.expires_in,
-            HttpMethod="PUT",
-        )
-        return {
-            "url": url,
-            "headers": {
-                "Content-Type": content_type,
-                "x-amz-server-side-encryption": "AES256",
-                "x-amz-checksum-sha256": checksum_b64,
-            },
+        params: Dict[str, Any] = {
+            "Bucket": self.bucket,
+            "Key": object_key,
+            "ContentType": content_type,
+            "ServerSideEncryption": "aws:kms" if self.kms_key_id else "AES256",
+            "ChecksumSHA256": checksum_b64,
         }
+        headers = {
+            "Content-Type": content_type,
+            "x-amz-server-side-encryption": params["ServerSideEncryption"],
+            "x-amz-checksum-sha256": checksum_b64,
+        }
+        if self.kms_key_id:
+            params["SSEKMSKeyId"] = self.kms_key_id
+            headers["x-amz-server-side-encryption-aws-kms-key-id"] = self.kms_key_id
+        url = self._s3.generate_presigned_url(
+            "put_object", Params=params, ExpiresIn=self.expires_in, HttpMethod="PUT"
+        )
+        return {"url": url, "headers": headers}
 
     def head_object(self, object_key: str) -> Dict[str, Any]:
         from botocore.exceptions import ClientError
@@ -115,11 +122,12 @@ def get_evidence_storage() -> EvidenceStorage:
     global _storage
     if not settings.S3_BUCKET:
         raise StorageNotConfigured("S3_BUCKET is not configured")
-    if _storage is None or _storage.bucket != settings.S3_BUCKET:
+    if _storage is None or _storage.bucket != settings.S3_BUCKET or _storage.kms_key_id != (settings.S3_KMS_KEY_ID or None):
         logger.info("Initialising S3 evidence storage")
         _storage = S3EvidenceStorage(
             bucket=settings.S3_BUCKET,
             region=settings.AWS_REGION,
             expires_in=settings.S3_PRESIGN_EXPIRES_SECONDS,
+            kms_key_id=settings.S3_KMS_KEY_ID,
         )
     return _storage

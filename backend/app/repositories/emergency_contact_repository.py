@@ -43,6 +43,7 @@ class EmergencyContactRepository:
         notification_enabled: Optional[bool] = True,
         live_location_enabled: Optional[bool] = True,
         sms_enabled: Optional[bool] = False,
+        contact_group: Optional[str] = None,
     ) -> Dict[str, Any]:
         client = self._client()
 
@@ -61,7 +62,16 @@ class EmergencyContactRepository:
             "live_location_enabled": live_location_enabled if live_location_enabled is not None else True,
             "sms_enabled": sms_enabled if sms_enabled is not None else False,
         }
-        result = client.table(TABLE).insert(insert_fields).execute()
+        if contact_group:
+            insert_fields["contact_group"] = contact_group
+        try:
+            result = client.table(TABLE).insert(insert_fields).execute()
+        except Exception as err:
+            if "contact_group" not in insert_fields or "contact_group" not in str(err):
+                raise
+            # 0011_contacts.sql not applied yet: store the contact without the group column.
+            insert_fields.pop("contact_group")
+            result = client.table(TABLE).insert(insert_fields).execute()
         logger.info(f"Emergency contact created for user_id={user_id}")
         return result.data[0] if result.data else insert_fields
 
@@ -78,6 +88,7 @@ class EmergencyContactRepository:
         notification_enabled: Optional[bool] = None,
         live_location_enabled: Optional[bool] = None,
         sms_enabled: Optional[bool] = None,
+        contact_group: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         client = self._client()
         updates = {
@@ -91,6 +102,7 @@ class EmergencyContactRepository:
                 "notification_enabled": notification_enabled,
                 "live_location_enabled": live_location_enabled,
                 "sms_enabled": sms_enabled,
+                "contact_group": contact_group,
             }.items()
             if value is not None
         }
@@ -117,6 +129,34 @@ class EmergencyContactRepository:
             logger.info(f"Emergency contact updated: {contact_id}")
             return result.data[0]
         return None
+
+    def set_priorities(self, user_id: str, ordered_ids: List[str]) -> None:
+        """Give the user's contacts priorities 1..n in the given order.
+
+        Uses the reorder_emergency_contacts() SQL function (one transaction) when 0011_contacts.sql is
+        applied. Otherwise falls back to a two-phase update that never produces duplicate priorities
+        and restores the previous order if any step fails.
+        """
+        client = self._client()
+        try:
+            client.rpc("reorder_emergency_contacts", {"p_user": user_id, "p_ids": ordered_ids}).execute()
+            return
+        except Exception as err:  # noqa: BLE001 - function missing / unavailable -> fallback
+            logger.debug(f"reorder rpc unavailable, using fallback: {err}")
+        before = {c["id"]: c.get("priority") for c in self.list_by_user(user_id)}
+        stamp = datetime.now(timezone.utc).isoformat()
+        try:
+            for i, cid in enumerate(ordered_ids):
+                client.table(TABLE).update({"priority": 1000 + i}).eq("id", cid).eq("user_id", user_id).execute()
+            for i, cid in enumerate(ordered_ids):
+                client.table(TABLE).update({"priority": i + 1, "updated_at": stamp}).eq("id", cid).eq("user_id", user_id).execute()
+        except Exception:
+            for cid, prio in before.items():
+                try:
+                    client.table(TABLE).update({"priority": prio}).eq("id", cid).eq("user_id", user_id).execute()
+                except Exception as undo_err:  # noqa: BLE001
+                    logger.error(f"could not restore contact priority {cid}: {undo_err}")
+            raise
 
     def get_active_contacts(self, user_id: str) -> List[Dict[str, Any]]:
         """Contacts eligible to be notified at all: active and notifications not muted.

@@ -1,13 +1,14 @@
 /**
  * Nearby Places Service — Real GPS Police & Hospital Discovery
- * Queries OpenStreetMap Overpass amenities API using device coordinates,
+ * Delegates to the shared Module 13 Overpass pipeline using device coordinates,
  * calculates exact Haversine distance, and formats structured responses.
  *
- * Zero mock/fabrication policy: strictly computes real distance and location data.
+ * Zero mock/fabrication policy (no invented names or phone numbers): strictly computes real distance and location data.
  */
 
 import { Coordinates } from '../types/location.types';
 import { logger } from '../../../utils/logger';
+import { emergencyServicesService } from '../../../services/emergency/emergencyServicesService';
 
 export interface NearbyPlace {
   id: string;
@@ -79,101 +80,38 @@ export class NearbyPlacesService {
   }
 
   /**
-   * Core Overpass API query executor with strict 3.5s timeout
+   * Shares the Module 13 pipeline (Overpass mirrors with cooldown, 10 min cache,
+   * stale-cache fallback) instead of hitting a single mirror directly.
    */
   private async queryOverpass(
     coords: Coordinates,
     kind: 'police' | 'hospital',
     radiusMeters: number
   ): Promise<NearbyPlace[]> {
-    const amenityTag = kind === 'police' ? 'police' : 'hospital';
-    const overpassQuery = `[out:json][timeout:5];(node["amenity"="${amenityTag}"](around:${radiusMeters},${coords.latitude},${coords.longitude});way["amenity"="${amenityTag}"](around:${radiusMeters},${coords.latitude},${coords.longitude}););out center 8;`;
-
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-      const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(
-        overpassQuery
-      )}`;
-
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'WomenSafetyApp/1.0',
-        },
-        signal: controller.signal,
+      const services = await emergencyServicesService.getNearbyServices({
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        radiusMeters,
+        category: kind === 'police' ? 'POLICE' : 'HOSPITAL',
       });
-
-      clearTimeout(timeoutId);
-
-      if (!response.ok) {
-        logger.info(
-          `[NearbyPlacesService] Overpass HTTP ${response.status} for ${kind} query.`
-        );
-        return [];
-      }
-
-      const data = await response.json();
-      const elements = data?.elements || [];
-
-      const places: NearbyPlace[] = [];
-
-      for (const el of elements) {
-        const lat = el.lat || el.center?.lat;
-        const lon = el.lon || el.center?.lon;
-        if (!lat || !lon) continue;
-
-        const name =
-          el.tags?.name ||
-          el.tags?.['name:en'] ||
-          el.tags?.operator ||
-          (kind === 'police' ? 'Municipal Police Facility' : 'Medical Care Facility');
-
-        const distance = this.calculateDistanceKm(
-          coords.latitude,
-          coords.longitude,
-          lat,
-          lon
-        );
-
-        const street =
-          el.tags?.['addr:street'] ||
-          el.tags?.['addr:full'] ||
-          el.tags?.['addr:suburb'] ||
-          el.tags?.['addr:city'] ||
-          `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-
-        const phone =
-          el.tags?.phone ||
-          el.tags?.['contact:phone'] ||
-          (kind === 'police' ? '112 / 100' : '108 / 102');
-
-        places.push({
-          id: String(el.id),
-          name,
+      return services.slice(0, 3).map((svc) => {
+        const distance = svc.distanceKm;
+        return {
+          id: svc.id,
+          name: svc.name,
           kind,
           distanceKm: distance,
           formattedDistance: distance < 1 ? `${Math.round(distance * 1000)} m` : `${distance} km`,
-          address: street,
-          latitude: lat,
-          longitude: lon,
-          phone,
-          directionsUrl: `https://maps.google.com/?q=${lat},${lon}`,
-        });
-      }
-
-      // Sort ascending by closest distance
-      places.sort((a, b) => a.distanceKm - b.distanceKm);
-
-      return places.slice(0, 3);
+          address: svc.address || `${svc.latitude.toFixed(4)}, ${svc.longitude.toFixed(4)}`,
+          latitude: svc.latitude,
+          longitude: svc.longitude,
+          phone: svc.phone,
+          directionsUrl: `https://www.google.com/maps/dir/?api=1&destination=${svc.latitude},${svc.longitude}`,
+        };
+      });
     } catch (err: any) {
-      if (err.name === 'AbortError') {
-        logger.info(`[NearbyPlacesService] ${kind} lookup timed out.`);
-      } else {
-        logger.info(`[NearbyPlacesService] Overpass fetch note: ${err?.message || err}`);
-      }
+      logger.info(`[NearbyPlacesService] ${kind} lookup failed: ${err?.message || err}`);
       return [];
     }
   }

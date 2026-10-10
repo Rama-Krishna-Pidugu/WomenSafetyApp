@@ -1,6 +1,11 @@
 from fastapi import APIRouter, Depends, status, HTTPException
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
+from pydantic import BaseModel, Field
+import time
+
+from app.services import sms_service
+from app.services.system_log import MODULE_SOS, log_event
 
 from app.schemas.notification import (
     NotificationSendRequest,
@@ -72,3 +77,71 @@ async def get_notification_history(
     """
     repo = NotificationRepository(db)
     return repo.get_history(limit=limit)
+
+
+# ── SOS SMS fallback ─────────────────────────────────────────────────────────
+# The phone's own SmsManager path is primary. The app calls this ONLY when device SMS failed or
+# SEND_SMS was denied. It can only text the caller's own emergency contacts (never an arbitrary
+# number), so it cannot be used as an SMS relay.
+
+class SmsFallbackRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=640)
+    phones: List[str] = Field(..., min_length=1, max_length=20)
+    incident_id: Optional[str] = Field(None, max_length=64)
+
+
+def _digits_tail(phone: Optional[str]) -> str:
+    return "".join(c for c in (phone or "") if c.isdigit())[-10:]
+
+
+@router.get("/sms/status")
+def sms_status(_uid: str = Depends(get_current_firebase_uid)):
+    return sms_service.status()
+
+
+@router.post("/sms/fallback")
+def send_sos_sms_fallback(payload: SmsFallbackRequest, uid: str = Depends(get_current_firebase_uid)):
+    from app.repositories.emergency_contact_repository import EmergencyContactRepository
+    from app.repositories.incident_repository import IncidentRepository
+    from app.repositories.user_repository import UserRepository
+    from app.schemas.incident import TimelineEventCreate
+
+    caller = UserRepository().get_by_firebase_uid(uid)
+    if not caller:
+        raise HTTPException(status_code=400, detail="Complete your profile first")
+    allowed = {_digits_tail(c.get("phone")): c.get("phone")
+               for c in EmergencyContactRepository().list_by_user(caller["id"]) if c.get("is_active", True)}
+    targets = [allowed[_digits_tail(p)] for p in payload.phones if _digits_tail(p) in allowed]
+    if not targets:
+        raise HTTPException(status_code=403, detail="None of these numbers are your emergency contacts")
+
+    results = sms_service.send_sms_many(targets, payload.message)
+    delivered = sum(1 for r in results if r["delivered"])
+    summary = {
+        "enabled": sms_service.is_enabled(),
+        "attempted": len(results),
+        "delivered": delivered,
+        "results": [
+            {"to": f"***{_digits_tail(r['to'])[-3:]}", "delivered": r["delivered"], "reason": r["reason"]}
+            for r in results
+        ],
+    }
+    log_event(MODULE_SOS, "SMS_FALLBACK", user_id=uid, actor=uid,
+              level="INFO" if delivered else "WARN",
+              data={"attempted": len(results), "delivered": delivered, "provider": sms_service.provider() or None})
+    if payload.incident_id:
+        try:
+            IncidentRepository().add_timeline_event(
+                payload.incident_id, uid,
+                TimelineEventCreate(
+                    clientEventId=f"sms-fallback:{payload.incident_id}:{int(time.time() // 30)}",
+                    eventType="SMS_SENT", source="SOS", severity="INFO" if delivered else "MEDIUM",
+                    title="Backup SMS " + ("sent" if delivered else "not sent"),
+                    description=f"{delivered} of {len(results)} backup SMS accepted by the provider.",
+                    metadata={"via": "backend", "attempted": len(results), "delivered": delivered},
+                ),
+                ensure_incident=False,
+            )
+        except Exception:  # noqa: BLE001 - timeline is best-effort here
+            pass
+    return summary

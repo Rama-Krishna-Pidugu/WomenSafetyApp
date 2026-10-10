@@ -51,3 +51,9 @@ class BehaviorRepository:
         if incident_id:
             q = q.eq("incident_id", incident_id)
         return q.order("occurred_at", desc=True).limit(limit).execute().data or []
+
+    def recent_for_user(self, user_id: str, since_iso: str, limit: int = 200) -> List[Dict[str, Any]]:
+        return (
+            get_client().table(TABLE).select("signal,severity,occurred_at").eq("user_id", user_id)
+            .gte("occurred_at", since_iso).order("occurred_at", desc=True).limit(limit).execute().data or []
+        )
