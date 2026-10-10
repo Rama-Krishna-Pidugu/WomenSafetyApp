@@ -367,11 +367,12 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   // Module 18: fresh incident, fresh behavior-analysis buffer.
   behaviorAnalysisService.reset();
 
-  // Ensure native Android runtime permissions (SEND_SMS, CALL_PHONE, POST_NOTIFICATIONS)
-  await ensureAndroidPermissions();
-
+  // Claim the incident id before any await so a cancel that arrives early can find it.
   const incidentId = generateIncidentId();
   activeIncidentId = incidentId;
+
+  // Ensure native Android runtime permissions (SEND_SMS, CALL_PHONE, POST_NOTIFICATIONS)
+  await ensureAndroidPermissions();
 
   // ── Step 1: Create incident record immediately ──────────────
   const incident: SOSIncident = {
@@ -389,6 +390,15 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   const incidents = await readIncidents();
   incidents.unshift(incident);
   await writeIncidents(incidents);
+  // True (and the record closed) when the user cancelled while the pipeline was still starting.
+  const aborted = async (): Promise<boolean> => {
+    if (activeIncidentId === incidentId) return false;
+    await patchIncident(incidentId, (inc) =>
+      inc.status === "active" ? { ...inc, status: "cancelled", endTime: Date.now() } : inc
+    );
+    return true;
+  };
+  if (await aborted()) return incidentId;
   void syncStepToBackend(incident, "SOS_TRIGGERED", { source, triggerSource: source });
   // triggerSOS runs once the countdown has completed and the incident record exists.
   await appendLog(incidentId, "SOS_ACTIVATED", { source, triggerSource: source });
@@ -433,7 +443,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     `Please call me or dispatch emergency services immediately.`;
 
   // The user may have cancelled while location / link were resolving: do not alert contacts then.
-  if (activeIncidentId !== incidentId) return incidentId;
+  if (await aborted()) return incidentId;
 
   // ── Step 5: Send silent SMS to all contacts ─────────────────
   if (phones.length > 0) {
@@ -456,7 +466,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   if (phones.length > 0) {
     // Short delay so SMS is dispatched before we lock the phone in a call
     await new Promise((r) => setTimeout(r, 800));
-    if (activeIncidentId !== incidentId) return incidentId;
+    if (await aborted()) return incidentId;
     const callPlaced = await makeSilentCall(phones[0]);
     await appendLog(incidentId, "CALL_PLACED", {
       number: phones[0],
@@ -465,7 +475,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   }
 
   // ── Step 7: Show persistent notification ───────────────────
-  if (activeIncidentId !== incidentId) return incidentId;
+  if (await aborted()) return incidentId;
   await setupNotificationChannel();
   await showSOSActiveNotification(incidentId);
 
@@ -507,7 +517,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   }
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
-  if (activeIncidentId !== incidentId) return incidentId;
+  if (await aborted()) return incidentId;
   let lastSmsTimestamp = Date.now();
   void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
 

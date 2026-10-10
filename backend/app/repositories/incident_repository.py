@@ -234,7 +234,35 @@ class IncidentRepository:
                 if existing:
                     return self._to_event_dict(existing)
             raise
+        self._breadcrumb_from_event(incident_id, user_id, data)
         return self._to_event_dict((result.data or [row])[0])
+
+    def _breadcrumb_from_event(self, incident_id: str, user_id: str, data: TimelineEventCreate) -> None:
+        """Events that carry a GPS fix (SOS steps, evidence, ...) also feed the GPS history so the
+        trail exists even when the app never posts breadcrumbs separately. Best effort."""
+        meta = data.metadata or {}
+        loc = meta.get("location") if isinstance(meta.get("location"), dict) else meta
+        lat = loc.get("lat", loc.get("latitude"))
+        lon = loc.get("lon", loc.get("lng", loc.get("longitude")))
+        try:
+            lat, lon = float(lat), float(lon)
+        except (TypeError, ValueError):
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return
+        try:
+            last = (
+                self._client().table(LOCATIONS).select("latitude,longitude").eq("incident_id", incident_id)
+                .order("recorded_at", desc=True).limit(1).execute().data
+            )
+            if last and last[0].get("latitude") == lat and last[0].get("longitude") == lon:
+                return
+            self._client().table(LOCATIONS).insert({
+                "incident_id": incident_id, "user_id": user_id, "latitude": lat, "longitude": lon,
+                "recorded_at": _iso(data.clientTimestamp) or _now_iso(),
+            }).execute()
+        except Exception:  # noqa: BLE001 - never break the timeline write
+            pass
 
     def get_incident_timeline(self, incident_id: str, user_id: str) -> List[Dict[str, Any]]:
         if not self.get_incident_by_id(incident_id, user_id):
@@ -269,19 +297,50 @@ class IncidentRepository:
         result = self._client().table(LOCATIONS).insert(row).execute()
         return self._to_location_dict((result.data or [row])[0])
 
-    def get_incident_locations(self, incident_id: str, user_id: str) -> List[Dict[str, Any]]:
-        if not self.get_incident_by_id(incident_id, user_id):
+    def get_incident_locations(
+        self,
+        incident_id: str,
+        user_id: Optional[str],
+        limit: Optional[int] = None,
+        offset: int = 0,
+        newest_first: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """GPS trail, oldest first by default. `user_id=None` is the system/admin path (caller must
+        already have authorised access); otherwise ownership is enforced."""
+        if user_id is not None and not self.get_incident_by_id(incident_id, user_id):
             raise LookupError("Incident not found")
+        q = self._client().table(LOCATIONS).select("*").eq("incident_id", incident_id)
+        if user_id is not None:
+            q = q.eq("user_id", user_id)
+        q = q.order("recorded_at", desc=newest_first)
+        if limit is not None:
+            q = q.range(offset, offset + limit - 1)
+        return [self._to_location_dict(r) for r in (q.execute().data or [])]
+
+    def location_stats(self, incident_id: str) -> Dict[str, Any]:
+        """Point count and first/last timestamps of the GPS trail (no coordinates)."""
+        base = lambda: self._client().table(LOCATIONS).select("recorded_at", count="exact").eq("incident_id", incident_id)  # noqa: E731
+        first = base().order("recorded_at", desc=False).limit(1).execute()
+        last = base().order("recorded_at", desc=True).limit(1).execute()
+        rows_first, rows_last = first.data or [], last.data or []
+        return {
+            "count": int(first.count if first.count is not None else len(rows_first)),
+            "first_at": rows_first[0]["recorded_at"] if rows_first else None,
+            "last_at": rows_last[0]["recorded_at"] if rows_last else None,
+        }
+
+    # ------------------------------------------------------------------ system / admin reads
+    def get_incident_any(self, incident_id: str) -> Optional[Dict[str, Any]]:
+        """Unscoped lookup for the admin path; the caller is responsible for authorisation."""
+        row = self._select_incident_row(incident_id)
+        return self._to_incident_dict(row) if row else None
+
+    def get_timeline_any(self, incident_id: str) -> List[Dict[str, Any]]:
         result = (
-            self._client()
-            .table(LOCATIONS)
-            .select("*")
-            .eq("incident_id", incident_id)
-            .eq("user_id", user_id)
-            .order("recorded_at", desc=False)
-            .execute()
+            self._client().table(EVENTS).select("*").eq("incident_id", incident_id)
+            .order("server_timestamp", desc=False).execute()
         )
-        return [self._to_location_dict(r) for r in (result.data or [])]
+        return [self._to_event_dict(e) for e in (result.data or [])]
 
     # ------------------------------------------------------------------ helpers
     def _select_incident_row(self, incident_id: str) -> Optional[Dict[str, Any]]:

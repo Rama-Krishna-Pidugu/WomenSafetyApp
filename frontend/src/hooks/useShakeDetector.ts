@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   addShakeTriggerListener,
   startShakeDetection,
@@ -15,11 +15,15 @@ type Options = {
  * Hook to listen for shake trigger events from native ShakeModule / ShakeDetectionService.
  */
 export function useShakeDetector(onShake: () => void, _opts: Options = {}) {
+  // Keep the native service running across renders: only the callback changes.
+  const onShakeRef = useRef(onShake);
+  onShakeRef.current = onShake;
+
   useEffect(() => {
     void startShakeDetection();
     const sub = addShakeTriggerListener(() => {
       try {
-        onShake();
+        onShakeRef.current();
       } catch (err) {
         console.warn("[useShakeDetector] onShake callback error:", err);
       }
@@ -29,5 +33,5 @@ export function useShakeDetector(onShake: () => void, _opts: Options = {}) {
       sub.remove();
       void stopShakeDetection();
     };
-  }, [onShake]);
+  }, []);
 }

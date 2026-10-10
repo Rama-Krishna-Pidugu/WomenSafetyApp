@@ -9,7 +9,7 @@ jest.mock("@react-native-async-storage/async-storage", () => ({
 jest.mock("../api/apiClient", () => ({ apiClient: { post: jest.fn(), get: jest.fn() } }));
 
 import { apiClient } from "../api/apiClient";
-import { getShareUrl, refreshTrackingBaseUrl, TRACKING_BASE_URL_CACHE_KEY } from "./trackingLinkService";
+import { generateTrackingSessionId, getShareUrl, refreshTrackingBaseUrl, TRACKING_BASE_URL_CACHE_KEY } from "./trackingLinkService";
 
 describe("trackingLinkService", () => {
   const KEYS = ["EXPO_PUBLIC_TRACKING_BASE_URL", "EXPO_PUBLIC_API_URL"];
@@ -53,5 +53,13 @@ describe("trackingLinkService", () => {
     (apiClient.get as jest.Mock).mockResolvedValue({ data: { base_url: "https://b.example" } });
     expect(await refreshTrackingBaseUrl()).toBe("https://b.example");
     expect(mockStore[TRACKING_BASE_URL_CACHE_KEY]).toBe("https://b.example");
+  });
+
+  it("generateTrackingSessionId is long enough for the RTDB rule and unique", () => {
+    const a = generateTrackingSessionId();
+    const b = generateTrackingSessionId("sos");
+    expect(a).toMatch(/^trk_[A-Za-z0-9_-]{16,}$/);
+    expect(b.startsWith("sos_")).toBe(true);
+    expect(a).not.toBe(generateTrackingSessionId());
   });
 });

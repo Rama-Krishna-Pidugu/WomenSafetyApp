@@ -8,6 +8,12 @@ import {
   JourneySummaryScreen,
 } from "./SafetyModeScreens";
 
+jest.mock("../modules/safetyMode/services/placeSearchService", () => ({
+  searchDestinations: jest.fn().mockResolvedValue([]),
+  getRecentDestinations: jest.fn().mockResolvedValue([]),
+  rememberDestination: jest.fn(),
+}));
+
 jest.mock("../hooks/useEmergencyContacts", () => ({
   useEmergencyContacts: () => ({
     contacts: [{ id: "c1", name: "Amma", relation: "MOTHER", phone: "9999999999", initials: "AM" }],
@@ -22,7 +28,8 @@ describe("SafetyModeScreens", () => {
   it("renders JourneyDestinationScreen correctly", async () => {
     await render(<JourneyDestinationScreen />);
     expect(screen.getByText("Where are you headed?")).toBeTruthy();
-    expect(screen.getByText("Home")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Search a place or address")).toBeTruthy();
+    expect(screen.queryByText("Indiranagar")).toBeNull();
   });
 
   it("renders JourneyTransportScreen and handles selection", async () => {
@@ -45,7 +52,7 @@ describe("SafetyModeScreens", () => {
 
   it("renders JourneyActiveScreen with metrics", async () => {
     await render(<JourneyActiveScreen />);
-    expect(screen.getByText("Office — Home")).toBeTruthy();
+    expect(screen.getByText("Journey in progress")).toBeTruthy();
     expect(screen.getByText("9:36 PM")).toBeTruthy();
     expect(screen.getByText("62%")).toBeTruthy();
   });

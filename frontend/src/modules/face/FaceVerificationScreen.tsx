@@ -13,9 +13,12 @@ import { logger } from '../../utils/logger';
 export function FaceVerificationScreen({
   onVerified,
   onFailed,
+  requireSelf = false,
 }: {
-  onVerified?: () => void;
+  onVerified?: (match?: { id: string; name: string; relationship: string } | null) => void;
   onFailed?: () => void;
+  /** Only the account owner's own ("Self") face passes; trusted people are rejected. */
+  requireSelf?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
 
@@ -29,6 +32,14 @@ export function FaceVerificationScreen({
 
       console.log("[FaceVerification] result:", result);
 
+      if (result.verified && requireSelf && result.match?.relationship !== "Self") {
+        Alert.alert(
+          "Only you can do this",
+          "This action needs your own face. A trusted person's face isn't accepted here.",
+        );
+        return;
+      }
+
       if (result.verified) {
         const person = result.match?.name
           ? ` ${result.match.name}`
@@ -40,7 +51,7 @@ export function FaceVerificationScreen({
           [
             {
               text: "Continue",
-              onPress: onVerified,
+              onPress: () => onVerified?.(result.match ?? null),
             },
           ],
         );

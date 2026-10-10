@@ -32,6 +32,7 @@ import { HistoryScreen, IncidentDetailScreen } from "../screens/HistoryScreens";
 import { ProfileScreen, SettingsScreen, DataPrivacyScreen, ManageContactsScreen } from "../screens/ProfileScreens";
 import { EvidenceCameraHost } from "../components/app/EvidenceCameraHost";
 import { SosCountdownHost } from "../modules/safetyMode/SosCountdownHost";
+import { requestSosCountdown } from "../modules/safetyMode/sosCountdownStore";
 import type { SOSTriggerSource } from "../services/sosOrchestratorService";
 import { SafetyCircleScreen } from "../screens/SafetyCircleScreen";
 import { SosScreen, type SosState } from "../screens/SosScreen";
@@ -60,6 +61,10 @@ import { contactStorageService } from "../services/contactStorageService";
 import { API_BASE_URL } from "../api/config";
 import { getAuthHeader, setPhoneConfirmation, getPhoneConfirmation } from "../services/firebaseConfig";
 import { addEmergencyActionListener } from "../modules/EmergencyModule";
+import { ActivityLogScreen } from "../modules/privacy/ActivityLogScreen";
+import { RecordingsScreen } from "../modules/privacy/RecordingsScreen";
+import { SafetyPhotoNotice } from "../modules/privacy/SafetyPhotoNotice";
+import { setVerifiedAction, runVerifiedAction, cancelVerifiedAction } from "../modules/privacy/verifiedAction";
 import { FaceVerificationScreen, FaceRegistrationScreen, FaceEnrollmentScreen } from "../modules/face";
 import { faceRepository } from "../modules/face/faceRepository";
 
@@ -88,6 +93,9 @@ export type RootStackParamList = {
   Notifications: undefined;
   Settings: undefined;
   DataPrivacy: undefined;
+  ActivityLog: undefined;
+  MyRecordings: undefined;
+  PrivacyFaceGate: undefined;
   ManageContacts: undefined;
   SafetyCircle: undefined;
   NewIncident: undefined;
@@ -448,6 +456,49 @@ function ProfileRouteScreen({ navigation }: P<"Profile">) {
   );
 }
 
+function DataPrivacyRouteScreen({ navigation }: P<"DataPrivacy">) {
+  return (
+    <DataPrivacyScreen
+      onBack={() => navigation.goBack()}
+      onActivityLog={() => navigation.navigate("ActivityLog")}
+      onRecordings={() => navigation.navigate("MyRecordings")}
+    />
+  );
+}
+
+function ActivityLogRouteScreen({ navigation }: P<"ActivityLog">) {
+  return <ActivityLogScreen onBack={() => navigation.goBack()} />;
+}
+
+function MyRecordingsRouteScreen({ navigation }: P<"MyRecordings">) {
+  return (
+    <RecordingsScreen
+      onBack={() => navigation.goBack()}
+      onVerifyThen={(action) => {
+        setVerifiedAction(action);
+        navigation.navigate("PrivacyFaceGate");
+      }}
+    />
+  );
+}
+
+/** Face check in front of destructive privacy actions: runs the pending action only on success. */
+function PrivacyFaceGateRouteScreen({ navigation }: P<"PrivacyFaceGate">) {
+  return (
+    <FaceVerificationScreen
+      requireSelf
+      onVerified={() => {
+        navigation.goBack();
+        void runVerifiedAction();
+      }}
+      onFailed={() => {
+        cancelVerifiedAction();
+        navigation.goBack();
+      }}
+    />
+  );
+}
+
 function ManageContactsRouteScreen({ navigation }: P<"ManageContacts">) {
   return <ManageContactsScreen onBack={() => navigation.goBack()} />;
 }
@@ -596,13 +647,18 @@ function WebAdminApp() {
   );
 }
 
+const AUTH_ROUTES_NO_SHAKE = new Set(["Splash", "Onboarding", "Welcome", "Login", "Phone", "Otp", "Setup", "Permissions", "IncomingCall"]);
+
 function MobileApp() {
   const navigationRef = useNavigationContainerRef<RootStackParamList>();
 
+  // Single shake path: the cancellable countdown (SosCountdownHost). Ignored while signed out
+  // or when an SOS is already on screen, so a shake cannot restart or double-trigger it.
   useShakeDetector(() => {
-    if (navigationRef.isReady()) {
-      navigationRef.navigate("Sos", { state: "active" });
-    }
+    if (!navigationRef.isReady()) return;
+    const current = navigationRef.getCurrentRoute()?.name;
+    if (!current || current === "Sos" || AUTH_ROUTES_NO_SHAKE.has(current)) return;
+    requestSosCountdown({ source: "SHAKE", durationSecs: 4, reason: "Shake detected" });
   });
 
   useEffect(() => {
@@ -643,6 +699,7 @@ function MobileApp() {
     >
       <>
       <EvidenceCameraHost />
+      <SafetyPhotoNotice />
       <SosCountdownHost
         onFire={(source) => {
           if (!navigationRef.isReady()) return false;
@@ -687,7 +744,10 @@ function MobileApp() {
         <Stack.Screen name="CommunityReports" component={CommunityReportsRouteScreen} />
         <Stack.Screen name="Notifications" component={NotificationsScreen} />
         <Stack.Screen name="Settings" component={SettingsScreen} />
-        <Stack.Screen name="DataPrivacy" component={DataPrivacyScreen} />
+        <Stack.Screen name="DataPrivacy" component={DataPrivacyRouteScreen} />
+        <Stack.Screen name="ActivityLog" component={ActivityLogRouteScreen} />
+        <Stack.Screen name="MyRecordings" component={MyRecordingsRouteScreen} />
+        <Stack.Screen name="PrivacyFaceGate" component={PrivacyFaceGateRouteScreen} />
         <Stack.Screen name="ManageContacts" component={ManageContactsRouteScreen} />
         <Stack.Screen name="SafetyCircle" component={SafetyCircleRouteScreen} />
         <Stack.Screen name="NewIncident" component={NewIncidentRouteScreen} />

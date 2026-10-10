@@ -67,3 +67,8 @@ def test_admin_index_has_dsn_and_absolute_assets():
 
 def test_track_copies_identical():
     assert (WEB / "track.html").read_bytes() == (REPO / "backend" / "app" / "static" / "track.html").read_bytes()
+
+
+def test_admin_timeline_assets_in_bundle():
+    for name in ("admin-timeline.js", "admin-timeline.css"):
+        assert (WEB / "admin-console" / name).read_bytes() == (REPO / "backend" / "app" / "static" / name).read_bytes()

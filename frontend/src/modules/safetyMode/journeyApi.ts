@@ -11,6 +11,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiClient } from '../../api/apiClient';
 import { API_ENDPOINTS } from '../../api/apiEndpoints';
 import { logger } from '../../utils/logger';
+import { startSafetyPhotoCapture, stopSafetyPhotoCapture } from '../privacy/safetyPhotoCapture';
 
 export const JOURNEY_QUEUE_KEY = '@aegis_journey_queue_v1';
 const MAX_QUEUE = 500;
@@ -145,6 +146,15 @@ async function postQueued(url: string, body: unknown): Promise<boolean> {
   }
 }
 
+function activeSosIncidentId(): string | undefined {
+  try {
+    // lazy: the orchestrator pulls in native modules
+    return require('../../services/sosOrchestratorService').getActiveIncidentId?.() ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const journeyApi = {
   /** Returns the server response, or null when offline (the start call is then queued). */
   async start(body: JourneyStartBody): Promise<JourneyStartResponse | null> {
@@ -183,14 +193,41 @@ export const journeyApi = {
     });
   },
 
-  escalate(journeyId: string, body: { stage: 2 | 3; reason: string; lat?: number; lng?: number }): Promise<boolean> {
-    return postQueued(API_ENDPOINTS.journeyEscalate(journeyId), body);
+  /**
+   * Stage 3 also sends the evidence incident id and, when the backend opens the 15-minute photo
+   * window, starts the automatic safety-photo capture for that incident.
+   */
+  async escalate(
+    journeyId: string,
+    body: { stage: 2 | 3; reason: string; lat?: number; lng?: number; incident_id?: string }
+  ): Promise<boolean> {
+    if (body.stage !== 3) return postQueued(API_ENDPOINTS.journeyEscalate(journeyId), body);
+    const payload = { ...body, incident_id: body.incident_id ?? activeSosIncidentId() };
+    try {
+      const res = await apiClient.post<{ photo_window?: { incident_id?: string } | null }>(
+        API_ENDPOINTS.journeyEscalate(journeyId),
+        payload
+      );
+      void flushJourneyQueue();
+      const incidentId = res.data?.photo_window?.incident_id;
+      if (incidentId) void startSafetyPhotoCapture(incidentId);
+      return true;
+    } catch (err) {
+      if (isRetryable(err)) {
+        await enqueue({ id: newClientEventId('q'), url: API_ENDPOINTS.journeyEscalate(journeyId), body: payload });
+      } else {
+        logger.warn('[journeyApi] escalate rejected', (err as any)?.response?.data ?? err);
+      }
+      return false;
+    }
   },
 
   end(
     journeyId: string,
     body: { status: 'ARRIVED' | 'CANCELLED' | 'SOS'; lat?: number; lng?: number; incident_id?: string }
   ): Promise<boolean> {
+    // an SOS-ended journey keeps capturing until the SOS itself is cancelled (or the 15 min cap)
+    if (body.status !== 'SOS') stopSafetyPhotoCapture('journey ended');
     return postQueued(API_ENDPOINTS.journeyEnd(journeyId), body);
   },
 

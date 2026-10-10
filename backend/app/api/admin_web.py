@@ -62,3 +62,17 @@ async def admin_css() -> Response:
     return PlainTextResponse(
         (STATIC / "admin.css").read_text(encoding="utf-8"), media_type="text/css", headers=_HEADERS
     )
+
+
+@router.get("/admin-console/admin-timeline.js")
+async def admin_timeline_js() -> Response:
+    return PlainTextResponse(
+        (STATIC / "admin-timeline.js").read_text(encoding="utf-8"), media_type="application/javascript", headers=_HEADERS
+    )
+
+
+@router.get("/admin-console/admin-timeline.css")
+async def admin_timeline_css() -> Response:
+    return PlainTextResponse(
+        (STATIC / "admin-timeline.css").read_text(encoding="utf-8"), media_type="text/css", headers=_HEADERS
+    )

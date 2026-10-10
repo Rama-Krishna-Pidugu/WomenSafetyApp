@@ -78,10 +78,12 @@ describe("liveLocationSharing - RTDB auth", () => {
       firebaseAuthService: { getIdToken: jest.fn().mockResolvedValue("fb-token") },
     }));
     jest.doMock("./incidentSyncService", () => ({ emitIncidentEvent: jest.fn() }));
-    globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
     const mod = require("./liveLocationSharing");
+    // Set after require: loading the module graph can reinstall the runtime's own fetch.
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
     await mod.pushLocationUpdate("sos-1234567890abcdef", "P", { lat: 1, lng: 2 }, true);
-    const [url, init] = (globalThis.fetch as jest.Mock).mock.calls[0];
+    const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(
       "https://women-safety-3d446-default-rtdb.firebaseio.com/tracking_sessions/sos-1234567890abcdef.json?auth=fb-token"
     );

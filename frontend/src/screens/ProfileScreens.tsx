@@ -38,6 +38,7 @@ import { SectionHeader } from "../components/ds/SectionHeader";
 import { SettingRow } from "../components/ds/SettingRow";
 import { Toggle } from "../components/ds/Toggle";
 import { EmptyState } from "../components/ds/EmptyState";
+import { PrivacyStatusCard } from "../modules/privacy/PrivacyStatusCard";
 import { BottomSheet } from "../components/ds/BottomSheet";
 import { ListItem } from "../components/ds/ListItem";
 import { AppInput, FieldLabel } from "../components/ds/Field";
@@ -707,9 +708,13 @@ export function SettingsScreen({
 export function DataPrivacyScreen({
   state = "default",
   onBack,
+  onActivityLog,
+  onRecordings,
 }: {
   state?: "default" | "confirm" | "wiped";
   onBack?: () => void;
+  onActivityLog?: () => void;
+  onRecordings?: () => void;
 }) {
   return (
     <View style={styles.screen}>
@@ -723,9 +728,19 @@ export function DataPrivacyScreen({
           </Text>
         </Card>
 
+        <PrivacyStatusCard />
+
         <View style={styles.section}>
-          <SectionHeader title="Wipe your data" />
-          <Card style={styles.wipeCard}>
+          <SectionHeader title="Your records" />
+          <Card style={styles.listCard}>
+            <SettingRow icon={<Info size={18} color={colors.primary} />} title="Activity log" subtitle="Everything that happened with your data" onPress={onActivityLog} />
+            <SettingRow icon={<Siren size={18} color={colors.primary} />} title="My recordings" subtitle="Photos, video and audio from emergencies" onPress={onRecordings} />
+          </Card>
+        </View>
+
+        <View style={styles.section}>
+          <SectionHeader title="Danger zone" />
+          <Card style={[styles.wipeCard, { backgroundColor: `${colors.destructive}0d` }]}>
             <Text style={styles.wipeText}>You can erase everything Aegis has collected at any time.</Text>
             <View style={styles.wipeButtons}>
               <AppButton variant="destructive" size="md">

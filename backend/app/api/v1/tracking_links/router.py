@@ -18,7 +18,7 @@ router = APIRouter(prefix="/tracking", tags=["Tracking Links"])
 
 
 class TrackingLinkCreate(BaseModel):
-    session_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,128}$")
+    session_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{16,128}$")
     journey_id: Optional[str] = Field(None, max_length=128)
     incident_id: Optional[str] = Field(None, max_length=128)
     ttl_hours: int = Field(DEFAULT_TTL_HOURS, ge=1, le=MAX_TTL_HOURS)

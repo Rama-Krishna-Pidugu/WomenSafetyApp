@@ -90,11 +90,16 @@ async function readBatteryLevel(): Promise<number | undefined> {
  * Starts watching GPS position and pushes location updates every 4.5 seconds.
  * Returns the shareable tracking link.
  */
+// Bumped by every start/stop so a start that is still awaiting permissions / a GPS fix notices
+// that a stop (or a newer start) happened meanwhile and must not leave a watcher or timer behind.
+let sharingGeneration = 0;
+
 export async function startLiveLocationSharing(
   sessionId: string,
   userName: string = getCachedProfile()?.full_name || "User",
   options: StartSharingOptions = {}
 ): Promise<string> {
+  const generation = ++sharingGeneration;
   activeOptions = options;
   authFailureReported.delete(sessionId);
   // Clear any existing session timers
@@ -121,11 +126,13 @@ export async function startLiveLocationSharing(
 
   // Request location permissions
   const { status } = await Location.requestForegroundPermissionsAsync();
+  if (generation !== sharingGeneration) return shareLinkPromise;
   if (status === "granted") {
     // Acquire immediate position fix
     const initialPos = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.Balanced,
     }).catch(() => null);
+    if (generation !== sharingGeneration) return shareLinkPromise;
 
     if (initialPos) {
       currentCoords = {
@@ -146,8 +153,9 @@ export async function startLiveLocationSharing(
       )
       .catch((err) => console.warn("[liveLocationSharing] Failed to record LIVE_LOCATION_STARTED:", err));
 
+    if (generation !== sharingGeneration) return shareLinkPromise;
     // Subscribe to continuous GPS updates
-    watchSubscription = await Location.watchPositionAsync(
+    const subscription = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.BestForNavigation,
         timeInterval: 2000,
@@ -160,6 +168,11 @@ export async function startLiveLocationSharing(
         };
       }
     );
+    if (generation !== sharingGeneration) {
+      subscription.remove();
+      return shareLinkPromise;
+    }
+    watchSubscription = subscription;
   }
 
   // 4.5s setInterval throttle - independent of raw GPS fix frequency
@@ -178,6 +191,7 @@ export async function startLiveLocationSharing(
  * with no GPS fix yet never gets a fabricated coordinate written to it.
  */
 export async function stopLiveLocationSharing(sessionId: string): Promise<void> {
+  sharingGeneration++;
   if (updateIntervalTimer) {
     clearInterval(updateIntervalTimer);
     updateIntervalTimer = null;

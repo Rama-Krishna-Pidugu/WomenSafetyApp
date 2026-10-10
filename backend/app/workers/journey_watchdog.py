@@ -53,6 +53,7 @@ def _check(repo: JourneyRepository, journey: Dict[str, Any], now: datetime, summ
         repo.update(jid, {"status": "EXPIRED", "ended_at": ended})
         js.record_event(repo, journey, "JOURNEY_EXPIRED", severity="LOW", client_event_id=f"expired-{jid}")
         TrackingLinkRepository().deactivate(journey.get("tracking_code"), now)
+        log_event(MODULE_WATCHDOG, "JOURNEY_EXPIRED", user_id=uid, data={"journey_id": jid})
         summary["expired"] += 1
         return
 

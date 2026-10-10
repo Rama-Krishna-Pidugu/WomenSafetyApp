@@ -38,11 +38,6 @@ import { AppButton } from "../components/ds/AppButton";
 import { getMyProfile } from "../services/profileService";
 import { locationService } from "../modules/location/services/locationService";
 import { SosCountdownOverlay } from "../components/app/SosCountdownOverlay";
-import {
-  startShakeDetection,
-  stopShakeDetection,
-  addShakeTriggerListener,
-} from "../services/sosNativeService";
 import type { SOSTriggerSource } from "../services/sosOrchestratorService";
 
 export type HomeState = "default" | "monitoring" | "caution" | "loading";
@@ -201,18 +196,6 @@ export function HomeScreen({
     setCountdownVisible(false);
     setPressed(false);
   }, []);
-
-  // ── Start native shake-detection service on mount ────────────
-  useEffect(() => {
-    startShakeDetection();
-    const sub = addShakeTriggerListener(() => {
-      showCountdown("SHAKE");
-    });
-    return () => {
-      sub.remove();
-      stopShakeDetection();
-    };
-  }, [showCountdown]);
 
   const handleSosTrigger = useCallback(async () => {
     try {

@@ -21,6 +21,8 @@ def expected() -> dict[Path, bytes]:
         WEB / "admin-console" / "index.html": html.encode("utf-8"),
         WEB / "admin-console" / "admin.js": (STATIC / "admin.js").read_bytes(),
         WEB / "admin-console" / "admin.css": (STATIC / "admin.css").read_bytes(),
+        WEB / "admin-console" / "admin-timeline.js": (STATIC / "admin-timeline.js").read_bytes(),
+        WEB / "admin-console" / "admin-timeline.css": (STATIC / "admin-timeline.css").read_bytes(),
         # web/track.html is the source of truth; the backend serves a byte-identical copy.
         STATIC / "track.html": (WEB / "track.html").read_bytes(),
     }

@@ -4,6 +4,7 @@ import { Image as ImageIcon, Video, Mic, Trash2 } from 'lucide-react-native';
 import { colors } from '../../theme/tokens';
 import { Card } from '../../components/ds/Card';
 import { NavBar } from '../../components/ds/NavBar';
+import { Dialog } from '../../components/ds/Dialog';
 import { AppButton } from '../../components/ds/AppButton';
 import { EmptyState } from '../../components/ds/EmptyState';
 import { PrivacyStatusCard } from './PrivacyStatusCard';
@@ -33,6 +34,8 @@ export function RecordingsScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ title: string; items: MyEvidence[]; incidentId?: string } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const load = useCallback(async (refresh = false) => {
     if (refresh) setRefreshing(true);
@@ -51,25 +54,46 @@ export function RecordingsScreen({
     void load();
   }, [load]);
 
-  const deleteOne = (item: MyEvidence) =>
-    onVerifyThen(async () => {
-      try {
-        await privacyApi.deleteEvidence(item.id);
-        setItems((cur) => cur.filter((x) => x.id !== item.id));
-      } catch {
-        Alert.alert('Could not delete', 'Please try again.');
-      }
-    });
+  const describe = (list: MyEvidence[]) => {
+    const n = (k: MyEvidence['kind']) => list.filter((i) => i.kind === k).length;
+    const parts = [
+      [n('photo'), 'photo'],
+      [n('video'), 'video'],
+      [n('audio'), 'audio recording'],
+    ]
+      .filter(([c]) => (c as number) > 0)
+      .map(([c, w]) => `${c} ${w}${(c as number) === 1 ? '' : 's'}`);
+    return parts.join(' and ') || 'recordings';
+  };
 
-  const deleteIncident = (incidentId: string) =>
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
+
+  const ask = (items: MyEvidence[], incidentId?: string) =>
+    setConfirm({ title: `Delete ${describe(items)}${incidentId ? ' from this emergency' : ''}?`, items, incidentId });
+
+  // Delete leads to face verification first; nothing is deleted unless it succeeds.
+  const confirmDelete = () => {
+    const c = confirm;
+    setConfirm(null);
+    if (!c) return;
     onVerifyThen(async () => {
       try {
-        await privacyApi.deleteIncidentEvidence(incidentId);
-        setItems((cur) => cur.filter((x) => x.incident_id !== incidentId));
+        if (c.incidentId) await privacyApi.deleteIncidentEvidence(c.incidentId);
+        else await Promise.all(c.items.map((i) => privacyApi.deleteEvidence(i.id)));
+        const gone = new Set(c.items.map((i) => i.id));
+        setItems((cur) => cur.filter((x) => !gone.has(x.id)));
+        flash(`${c.items.length} recording${c.items.length === 1 ? '' : 's'} deleted`);
       } catch {
         Alert.alert('Could not delete', 'Please try again.');
       }
     });
+  };
+
+  const deleteOne = (item: MyEvidence) => ask([item]);
+  const deleteIncident = (incidentId: string) => ask(items.filter((i) => i.incident_id === incidentId), incidentId);
 
   const incidents = Array.from(new Set(items.map((i) => i.incident_id)));
 
@@ -99,7 +123,11 @@ export function RecordingsScreen({
         ) : items.length === 0 ? (
           <EmptyState title="No recordings" body="Photos, video and audio captured during an emergency will appear here." />
         ) : (
-          incidents.map((incidentId, idx) => (
+          <>
+            <AppButton variant="outline" size="sm" onPress={() => ask(items)}>
+              Delete all recordings
+            </AppButton>
+            {incidents.map((incidentId, idx) => (
             <View key={incidentId} style={styles.group}>
               <View style={styles.groupHead}>
                 <Text style={styles.groupTitle}>Emergency {idx + 1}</Text>
@@ -136,9 +164,31 @@ export function RecordingsScreen({
                   );
                 })}
             </View>
-          ))
+          ))}
+          </>
         )}
       </ScrollView>
+      {toast ? (
+        <View style={styles.toast}>
+          <Text style={styles.toastText}>{toast}</Text>
+        </View>
+      ) : null}
+      <Dialog
+        open={!!confirm}
+        onClose={() => setConfirm(null)}
+        title={confirm?.title ?? ''}
+        body="This can not be undone. You will be asked to verify your face first."
+        actions={
+          <>
+            <AppButton variant="outline" size="md" onPress={() => setConfirm(null)}>
+              Cancel
+            </AppButton>
+            <AppButton variant="destructive" size="md" onPress={confirmDelete}>
+              Delete
+            </AppButton>
+          </>
+        }
+      />
     </View>
   );
 }
@@ -158,4 +208,6 @@ const styles = StyleSheet.create({
   itemTitle: { fontSize: 15, fontWeight: '600', color: colors.foreground },
   trash: { padding: 10 },
   muted: { fontSize: 12, color: colors.mutedForeground },
+  toast: { position: 'absolute', bottom: 28, left: 20, right: 20, padding: 14, borderRadius: 14, backgroundColor: colors.foreground },
+  toastText: { color: colors.background, textAlign: 'center', fontWeight: '600' },
 });

@@ -22,6 +22,17 @@ INCIDENT_EVENT_TYPES = (
     "VIDEO_UPLOADED",
     "PHOTO_CAPTURED",
     "EVIDENCE_UPLOAD_FAILED",
+    # emergency response status
+    "INCIDENT_CREATED",
+    "INCIDENT_ACTIVE",
+    "INCIDENT_ESCALATED",
+    "INCIDENT_RESOLVED",
+    "INCIDENT_CLOSED",
+    "INCIDENT_CANCELLED",
+    "EMERGENCY_CONTACT_ACKNOWLEDGED",
+    "TEAM_ACKNOWLEDGED",
+    "TEAM_DISPATCHED",
+    "TEAM_RESOLVED",
 )
 EVENT_TYPE_PATTERN = r"^[A-Z][A-Z0-9_]{1,63}$"
 
@@ -35,7 +46,7 @@ class IncidentCreate(BaseModel):
     dangerScore: Optional[int] = Field(0, ge=0, le=100)
 
 class IncidentStatusUpdate(BaseModel):
-    status: str = Field(..., description="Status: CREATED, ACTIVE, RESOLVED, CLOSED")
+    status: str = Field(..., description="Status: CREATED, ACTIVE, ESCALATED, CANCELLED, RESOLVED, CLOSED")
     notes: Optional[str] = None
 
 class IncidentResponse(BaseModel):

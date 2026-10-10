@@ -45,7 +45,7 @@ jest.mock("./behaviorAnalysisService", () => ({
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { syncIncidentEvent } from "./incidentSyncService";
-import { triggerSOS, cancelSOS, getIncidentById } from "./sosOrchestratorService";
+import { triggerSOS, cancelSOS, getIncidentById, getActiveIncidentId } from "./sosOrchestratorService";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
 
 const mockedSync = syncIncidentEvent as jest.Mock;
@@ -80,6 +80,23 @@ describe("sosOrchestratorService backend sync", () => {
     const incidentId = await triggerSOS("BUTTON");
     expect(startLiveLocationSharing).toHaveBeenCalledWith(incidentId, "Priya Sharma", { isSos: true });
     expect(incidentId.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("a cancel that lands while the pipeline is starting stops SMS, call and live sharing", async () => {
+    const { sendSilentSms, makeSilentCall } = jest.requireMock("./sosNativeService");
+    const { startLiveLocationSharing } = jest.requireMock("./liveLocationSharing");
+    sendSilentSms.mockClear();
+    makeSilentCall.mockClear();
+    startLiveLocationSharing.mockClear();
+    const pending = triggerSOS("BUTTON");
+    const id = getActiveIncidentId();
+    expect(id).toBeTruthy();
+    await cancelSOS(id as string, "resolved");
+    await pending;
+    expect(sendSilentSms).not.toHaveBeenCalled();
+    expect(makeSilentCall).not.toHaveBeenCalled();
+    expect(startLiveLocationSharing).not.toHaveBeenCalled();
+    expect(getActiveIncidentId()).toBeNull();
   });
 
   it("syncs SOS_CANCELLED on cancelSOS", async () => {

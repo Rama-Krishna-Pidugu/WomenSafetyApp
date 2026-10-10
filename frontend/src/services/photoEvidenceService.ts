@@ -88,6 +88,21 @@ async function ensureCameraPermission(): Promise<boolean> {
   }
 }
 
+/** True only if camera permission is already granted (never prompts). */
+export async function hasEvidenceCameraPermission(): Promise<boolean> {
+  try {
+    const res = await Camera.getCameraPermissionsAsync();
+    return !!res?.granted;
+  } catch {
+    return false;
+  }
+}
+
+/** Releases the camera hardware between periodic captures. */
+export function releaseEvidenceCamera(): void {
+  releaseCamera();
+}
+
 function releaseCamera(): void {
   try {
     controller?.release();

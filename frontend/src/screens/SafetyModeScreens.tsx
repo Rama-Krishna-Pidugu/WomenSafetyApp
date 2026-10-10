@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert, TextInput } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   AlertCircle,
@@ -67,6 +67,9 @@ import { NativeEmergencyModule } from "../modules/EmergencyModule";
 import { useVoiceState } from "../context/VoiceContext";
 import { useJourney } from "../context/JourneyContext";
 import { journeyService } from "../modules/safetyMode/services/journeyService";
+import { searchDestinations, getRecentDestinations, rememberDestination } from "../modules/safetyMode/services/placeSearchService";
+import { safeRouteService } from "../modules/location/services/safeRouteService";
+import { locationService } from "../modules/location/services/locationService";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
 import {
   JourneyConfig,
@@ -77,13 +80,6 @@ import {
 
 const STEP_COUNT = 4;
 
-const PLACES = [
-  { id: "p1", name: "Home", detail: "100 Ft Road, Indiranagar", tag: "Recent", lat: 12.985, lng: 77.605 },
-  { id: "p2", name: "Office", detail: "Prestige Tech Park, Marathahalli", tag: "Saved", lat: 12.9279, lng: 77.6975 },
-  { id: "p3", name: "Gym", detail: "Cult Fit, 12th Main Road", tag: "Saved", lat: 12.9784, lng: 77.6408 },
-  { id: "p4", name: "Priya's Place", detail: "4th Block, Koramangala", tag: "Recent", lat: 12.9352, lng: 77.6245 },
-];
-
 const TRANSPORT = [
   { id: "walk", label: "Walking", detail: "Movement speed & stationary checks", icon: Footprints },
   { id: "bike", label: "Two Wheeler", detail: "Continuous GPS & high-speed route tracking", icon: Bike },
@@ -91,20 +87,8 @@ const TRANSPORT = [
   { id: "transit", label: "Public Transit", detail: "Stop notifications & safe exit monitoring", icon: Bus },
 ];
 
-const DEFAULT_ROUTE_POINTS: Array<[number, number]> = [
-  [12.9352, 77.6245], // Office (Koramangala)
-  [12.9480, 77.6200],
-  [12.9600, 77.6100],
-  [12.9716, 77.5946], // Current location
-  [12.9780, 77.6000],
-  [12.9850, 77.6050], // Home (Indiranagar)
-];
-
-const MOCK_SAFE_SPOTS: SafeSpotMarker[] = [
-  { id: "sp1", name: "Indiranagar Police Station", type: "police", lat: 12.9755, lng: 77.5990 },
-  { id: "sp2", name: "Manipal Hospital 24/7", type: "hospital", lat: 12.9790, lng: 77.6015 },
-  { id: "sp3", name: "Women Safe Haven Shelter", type: "shelter", lat: 12.9820, lng: 77.6035 },
-];
+// Neutral map centre (India) used only before the first GPS fix / when no journey is active.
+const NEUTRAL_CENTER = { lat: 20.5937, lng: 78.9629 };
 
 function StepHeader({ step, title, body, onBack }: { step: number; title: string; body: string; onBack?: () => void }) {
   return (
@@ -121,7 +105,6 @@ function StepHeader({ step, title, body, onBack }: { step: number; title: string
 
 /* Step 1: Destination */
 export function JourneyDestinationScreen({
-  state = "empty",
   onBack,
   onNext,
   onPicked,
@@ -129,14 +112,60 @@ export function JourneyDestinationScreen({
   state?: "empty" | "selected";
   onBack?: () => void;
   onNext?: () => void;
-  onPicked?: (destination: JourneyDestination) => void;
+  onPicked?: (destination: JourneyDestination | null) => void;
 }) {
-  const [picked, setPicked] = useState<string | null>(state === "selected" ? "p1" : null);
-  const pick = (id: string) => {
-    setPicked(id);
-    const place = PLACES.find((x) => x.id === id);
-    if (place) onPicked?.({ id: place.id, name: place.name, address: place.detail, lat: place.lat, lng: place.lng });
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<JourneyDestination[]>([]);
+  const [recent, setRecent] = useState<JourneyDestination[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const [picked, setPicked] = useState<JourneyDestination | null>(null);
+  const nearRef = useRef<{ lat: number; lng: number } | undefined>(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    void getRecentDestinations().then((r) => alive && setRecent(r));
+    void locationService
+      .getCurrentLocation()
+      .then((loc) => {
+        if (loc) nearRef.current = { lat: loc.coordinates.latitude, lng: loc.coordinates.longitude };
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
+      setSearched(false);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    let alive = true;
+    const t = setTimeout(() => {
+      void searchDestinations(q, nearRef.current).then((r) => {
+        if (!alive) return;
+        setResults(r);
+        setSearched(true);
+        setSearching(false);
+      });
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [query]);
+
+  const pick = (place: JourneyDestination) => {
+    setPicked(place);
+    onPicked?.(place);
   };
+
+  const list = query.trim().length >= 2 ? results : recent;
 
   return (
     <View style={styles.screen}>
@@ -150,21 +179,35 @@ export function JourneyDestinationScreen({
       <View style={styles.searchWrap}>
         <View style={styles.searchBar}>
           <Search size={18} color={colors.mutedForeground} />
-          <Text style={[styles.searchText, picked ? styles.textForeground : styles.textMuted]}>
-            {picked ? PLACES.find((p) => p.id === picked)?.name : "Search a place or address"}
-          </Text>
+          <TextInput
+            testID="destination-search"
+            style={[styles.searchText, styles.searchInput]}
+            placeholder="Search a place or address"
+            placeholderTextColor={colors.mutedForeground}
+            value={query}
+            onChangeText={setQuery}
+            autoCorrect={false}
+            returnKeyType="search"
+          />
         </View>
       </View>
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <SectionHeader title="Saved & recent" />
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <SectionHeader title={query.trim().length >= 2 ? "Results" : "Recent"} />
+        {searching ? <Text style={styles.placeDetail}>Searching...</Text> : null}
+        {!searching && searched && results.length === 0 ? (
+          <Text style={styles.placeDetail}>No places found. Try a different name or add the area.</Text>
+        ) : null}
+        {!searching && !searched && recent.length === 0 && query.trim().length < 2 ? (
+          <Text style={styles.placeDetail}>Type a place or address to set your destination.</Text>
+        ) : null}
         <View style={styles.placesList}>
-          {PLACES.map((p) => {
-            const isPicked = picked === p.id;
+          {list.map((p) => {
+            const isPicked = !!picked && picked.lat === p.lat && picked.lng === p.lng;
             return (
               <Pressable
-                key={p.id}
-                onPress={() => pick(p.id)}
+                key={`${p.id ?? p.name}-${p.lat}-${p.lng}`}
+                onPress={() => pick(p)}
                 style={[styles.placeItem, isPicked && styles.placeItemPicked]}
               >
                 <View style={styles.placeIcon}>
@@ -172,15 +215,13 @@ export function JourneyDestinationScreen({
                 </View>
                 <View style={styles.placeText}>
                   <Text style={styles.placeTitle}>{p.name}</Text>
-                  <Text style={styles.placeDetail}>{p.detail}</Text>
+                  {p.address ? <Text style={styles.placeDetail}>{p.address}</Text> : null}
                 </View>
                 {isPicked ? (
                   <LinearGradient colors={gradientBrand as unknown as [string, string, ...string[]]} style={styles.checkBadge}>
                     <Check size={14} color={colors.primaryForeground} strokeWidth={3} />
                   </LinearGradient>
-                ) : (
-                  <Badge>{p.tag}</Badge>
-                )}
+                ) : null}
               </Pressable>
             );
           })}
@@ -188,7 +229,13 @@ export function JourneyDestinationScreen({
       </ScrollView>
 
       <View style={styles.footer}>
-        <AppButton disabled={!picked} onPress={onNext}>
+        <AppButton
+          disabled={!picked}
+          onPress={() => {
+            if (picked) void rememberDestination(picked);
+            onNext?.();
+          }}
+        >
           Continue
         </AppButton>
       </View>
@@ -534,15 +581,15 @@ export function JourneyActiveScreen({
   const [promptSecsLeft, setPromptSecsLeft] = useState(0);
 
   // Core coordinates (real journey data when monitoring, demo coordinates otherwise)
-  const [userLocation, setUserLocation] = useState<LatLng>({ lat: 12.9716, lng: 77.5946 });
+  const [userLocation, setUserLocation] = useState<LatLng>(mon?.lastFix ? { lat: mon.lastFix.lat, lng: mon.lastFix.lng } : NEUTRAL_CENTER);
   const destination: LatLng = mon
     ? { lat: mon.destination.lat, lng: mon.destination.lng }
-    : { lat: 12.985, lng: 77.605 };
+    : NEUTRAL_CENTER;
   const origin: LatLng = mon?.route?.length
     ? { lat: mon.route[0][0], lng: mon.route[0][1] }
-    : { lat: 12.9352, lng: 77.6245 };
-  const destName = mon?.destination.name ?? "Home";
-  const destAddress = currentJourney?.config.destination.address ?? "100 Ft Road, Indiranagar";
+    : NEUTRAL_CENTER;
+  const destName = mon?.destination.name ?? "Destination";
+  const destAddress = currentJourney?.config.destination.address ?? "";
 
   // Location tracking state (10 explicit states)
   const initialLocState: LocationTrackingState =
@@ -564,6 +611,26 @@ export function JourneyActiveScreen({
   const [progressPercent, setProgressPercent] = useState(state === "offroute" ? 0.52 : 0.68);
   const [batteryLevel] = useState(62);
   const [showSafeSpots, setShowSafeSpots] = useState(true);
+  const [safeSpots, setSafeSpots] = useState<SafeSpotMarker[]>([]);
+  const hasFix = !!mon?.lastFix;
+  const spotsFetchedRef = useRef(false);
+  useEffect(() => {
+    if (!hasFix || spotsFetchedRef.current) return;
+    spotsFetchedRef.current = true;
+    void safeRouteService
+      .fetchNearbySafePlaces(
+        { latitude: userLocation.lat, longitude: userLocation.lng },
+        { kinds: ["police", "hospital", "shelter"], limit: 12 }
+      )
+      .then((res) =>
+        setSafeSpots(
+          res.places
+            .filter((p) => p.kind === "police" || p.kind === "hospital" || p.kind === "shelter")
+            .map((p) => ({ id: p.id, name: p.name, type: p.kind as SafeSpotMarker["type"], lat: p.lat, lng: p.lng, phone: p.phone ?? undefined }))
+        )
+      )
+      .catch(() => undefined);
+  }, [hasFix, userLocation.lat, userLocation.lng]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [isSharingLive, setIsSharingLive] = useState(false);
   const [showStatePicker, setShowStatePicker] = useState(false);
@@ -676,7 +743,7 @@ export function JourneyActiveScreen({
   const routes: RoutePolyline[] = [
     {
       id: "r1",
-      points: mon?.route?.length ? mon.route : DEFAULT_ROUTE_POINTS,
+      points: mon?.route?.length ? mon.route : [],
       isPrimary: true,
       color: aiSafetyStatus === "ATTENTION" ? colors.warning : colors.primary,
     },
@@ -694,7 +761,7 @@ export function JourneyActiveScreen({
           destination={destination}
           origin={origin}
           routes={routes}
-          safeSpots={showSafeSpots ? MOCK_SAFE_SPOTS : []}
+          safeSpots={showSafeSpots ? safeSpots : []}
           isFullScreen={true}
         />
       </View>
@@ -855,7 +922,7 @@ export function JourneyActiveScreen({
           {/* Subtle Progress Bar */}
           <View style={styles.progressWrap}>
             <View style={styles.progressHeaderRow}>
-              <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Office — Home"}</Text>
+              <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Journey in progress"}</Text>
               <Text style={styles.progressPercentText}>{Math.round(progressPercent * 100)}% completed</Text>
             </View>
             <ProgressBar value={progressPercent} />
@@ -1197,13 +1264,7 @@ export function SafetyModeScreen({
     isJourneyActive ? "active" : "destination"
   );
 
-  const [selectedDestination, setSelectedDestination] = useState<JourneyDestination>({
-    id: "p1",
-    name: "Home",
-    address: "100 Ft Road, Indiranagar",
-    lat: PLACES[0].lat,
-    lng: PLACES[0].lng,
-  });
+  const [selectedDestination, setSelectedDestination] = useState<JourneyDestination | null>(null);
   const [selectedTransport, setSelectedTransport] = useState<TransportMode>("cab");
   const [selectedContacts, setSelectedContacts] = useState<JourneyContact[]>([]);
 
@@ -1214,6 +1275,10 @@ export function SafetyModeScreen({
   }, [isJourneyActive]);
 
   const handleStart = async () => {
+    if (!selectedDestination) {
+      setStep("destination");
+      return;
+    }
     const config: JourneyConfig = {
       destination: selectedDestination,
       transport: selectedTransport,
@@ -1286,6 +1351,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   searchText: { fontSize: 15 },
+  searchInput: { flex: 1, color: colors.foreground, padding: 0 },
   textForeground: { color: colors.foreground, fontWeight: "500" },
   textMuted: { color: colors.mutedForeground },
   scroll: { flex: 1 },

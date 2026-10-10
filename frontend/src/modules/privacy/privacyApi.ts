@@ -1,5 +1,10 @@
 /** Client for the user-facing privacy endpoints (/me/*) and the caller's own evidence. */
-import { apiClient } from '../../api/apiClient';
+// lazy: keeps screens that merely import this module free of the auth stack at load time
+const apiClient = {
+  get: (...a: any[]) => require('../../api/apiClient').apiClient.get(...a),
+  post: (...a: any[]) => require('../../api/apiClient').apiClient.post(...a),
+  delete: (...a: any[]) => require('../../api/apiClient').apiClient.delete(...a),
+};
 
 export interface ActivityRow {
   id?: string;

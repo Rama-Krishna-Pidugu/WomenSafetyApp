@@ -1,0 +1,27 @@
+#timelinePanel { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+#timelinePanel[hidden] { display: none; }
+.tl-steps { list-style: none; display: flex; gap: 6px; margin: 8px 0 16px; padding: 0; flex-wrap: wrap; }
+.tl-step { flex: 1 1 90px; text-align: center; padding: 6px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; border: 1px solid var(--line); color: var(--muted); }
+.tl-step.done { color: var(--ok); border-color: var(--ok); }
+.tl-step.current { background: var(--brand); color: var(--brand-fg); border-color: var(--brand); }
+.tl-layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 20px; }
+@media (max-width: 760px) { .tl-layout { grid-template-columns: 1fr; } }
+.tl-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.tl-chip { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 4px 12px; font-size: 13px; }
+.tl-chip.on { background: var(--brand); color: var(--brand-fg); border-color: var(--brand); }
+.tl-day { margin: 16px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.tl-row { display: grid; grid-template-columns: 96px 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.tl-time { font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.tl-node { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+.tl-node.crit { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 30%, transparent); }
+.tl-node.cat-sos { background: #dc2626; } .tl-node.cat-location { background: #2563eb; }
+.tl-node.cat-call { background: #16a34a; } .tl-node.cat-message { background: #d97706; }
+.tl-node.cat-recording { background: #7c3aed; } .tl-node.cat-response { background: #0d9488; }
+.tl-node.cat-journey { background: #0891b2; }
+.tl-cat { font-size: 12px; text-align: right; }
+.tl-side { border-left: 1px solid var(--line); padding-left: 20px; }
+@media (max-width: 760px) { .tl-side { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 12px; } }
+.tl-side h3 { font-size: 13px; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.tl-side h3:first-child { margin-top: 0; }
+.tl-fact { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 14px; }
+.tl-note { font-size: 12px; margin-top: 14px; }
