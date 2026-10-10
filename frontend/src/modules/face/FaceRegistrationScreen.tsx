@@ -170,7 +170,7 @@ export function FaceRegistrationScreen({ onDone }: Props) {
               setFaces((current) =>
                 current.filter((item) => item.id !== face.id),
               );
-            } catch (error) {
+            } catch (error: any) {
               logger.error(
                 "[FaceRegistration] Delete failed:",
                 error,
@@ -178,7 +178,7 @@ export function FaceRegistrationScreen({ onDone }: Props) {
 
               Alert.alert(
                 "Unable to remove",
-                "The trusted face could not be removed.",
+                error?.detail || "The trusted face could not be removed.",
               );
             } finally {
               setDeletingId(null);

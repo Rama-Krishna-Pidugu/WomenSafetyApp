@@ -25,8 +25,10 @@ class FakeStorage:
 
     def __init__(self):
         self.deleted = []
+        self.presign_ttls = []
 
-    def presign_get(self, key):
+    def presign_get(self, key, expires_in=None):
+        self.presign_ttls.append(expires_in)
         return f"https://b.s3/{key}?get=1"
 
     def delete_object(self, key):
@@ -255,3 +257,75 @@ def test_admin_console_without_dsn_leaves_sentry_off(monkeypatch):
 def test_admin_console_js_never_writes_html_from_data():
     js = (Path(__file__).resolve().parent.parent / "app" / "static" / "admin.js").read_text(encoding="utf-8")
     assert "innerHTML" not in js and "document.write" not in js and "eval(" not in js
+
+
+# ---------- review fixes: C1, I1, I2 ----------
+
+def _bob_owns_incident():
+    from app.repositories.incident_repository import IncidentRepository
+    from app.schemas.incident import IncidentCreate
+
+    IncidentRepository().create_incident(BOB, IncidentCreate(clientIncidentId=INC))
+
+
+def test_escalate_with_another_users_incident_id_is_refused_and_opens_no_window(env):
+    db, _ = env
+    _bob_owns_incident()
+    start_journey()
+    r = escalate(3)
+    assert r.status_code == 403
+    assert db.tables.get("admin_access_grants", []) == []
+
+
+def test_end_journey_with_another_users_incident_id_is_refused(env):
+    _bob_owns_incident()
+    start_journey()
+    r = client.post(f"/api/v1/journeys/{JID}/end", json={"status": "SOS", "incident_id": INC})
+    assert r.status_code == 403
+
+
+def test_escalate_with_new_incident_id_creates_it_for_the_caller(env):
+    db, _ = env
+    start_journey()
+    assert escalate(3).status_code == 200
+    assert [i["user_id"] for i in db.tables["safety_incidents"] if i["id"] == INC] == [ALICE]
+
+
+def test_admin_photos_never_include_another_users_evidence(env):
+    db, _ = env
+    seed_photos(db)  # owned by ALICE
+    admin_access.open_photo_window(incident_id=INC, user_id=BOB, reason="test")
+    as_user(ADMIN)
+    r = client.get(f"/api/v1/admin/incidents/{INC}/photos")
+    assert r.status_code == 200 and r.json()["photos"] == []
+
+
+def test_delete_incident_evidence_cannot_close_another_users_window(env):
+    db, _ = env
+    admin_access.open_photo_window(incident_id=INC, user_id=BOB, reason="test")
+    assert client.delete(f"/api/v1/evidence?incident_id={INC}").status_code == 200  # caller is ALICE
+    assert admin_access.find_open_grant(INC) is not None
+    assert not [l for l in db.tables.get("system_logs", []) if l["event"] == "ADMIN_PHOTO_WINDOW_CLOSED"]
+
+
+def test_admin_photo_urls_expire_with_the_window_and_within_two_minutes(env):
+    db, storage = env
+    seed_photos(db)
+    admin_access.open_photo_window(incident_id=INC, user_id=ALICE, reason="test")
+    as_user(ADMIN)
+    assert client.get(f"/api/v1/admin/incidents/{INC}/photos").status_code == 200
+    assert storage.presign_ttls and all(1 <= t <= 120 for t in storage.presign_ttls)
+    storage.presign_ttls.clear()
+    db.tables["admin_access_grants"][0]["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+    assert client.get(f"/api/v1/admin/incidents/{INC}/photos").status_code == 200
+    assert all(1 <= t <= 30 for t in storage.presign_ttls)
+
+
+def test_suspending_a_user_is_logged_against_that_user(env):
+    db, _ = env
+    db.tables["users"] = [{"id": "row-1", "firebase_uid": BOB, "is_active": True}]
+    as_user(ADMIN)
+    r = client.patch("/api/v1/admin/users/row-1", json={"status": "suspended"})
+    assert r.status_code == 200
+    row = [l for l in db.tables["system_logs"] if l["event"] == "ADMIN_USER_STATUS_CHANGED"][0]
+    assert row["user_id"] == BOB

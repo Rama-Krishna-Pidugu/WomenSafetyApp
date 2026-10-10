@@ -52,13 +52,14 @@ class EvidenceRepository:
         )
         return result.data[0] if result.data else None
 
-    def list_photos_for_incident(self, incident_id: str) -> List[Dict[str, Any]]:
+    def list_photos_for_incident(self, incident_id: str, user_id: str) -> List[Dict[str, Any]]:
         """Uploaded PHOTOS only, for the time-boxed admin window (never audio/video)."""
         result = (
             get_client()
             .table(TABLE)
             .select("*")
             .eq("incident_id", incident_id)
+            .eq("user_id", user_id)
             .eq("kind", "photo")
             .eq("status", "uploaded")
             .order("created_at", desc=False)

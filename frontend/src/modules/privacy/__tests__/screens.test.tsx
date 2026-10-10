@@ -16,6 +16,7 @@ import { privacyApi } from '../privacyApi';
 import { ActivityLogScreen } from '../ActivityLogScreen';
 import { RecordingsScreen } from '../RecordingsScreen';
 import { PrivacyStatusCard } from '../PrivacyStatusCard';
+import * as capture from '../safetyPhotoCapture';
 
 const api = privacyApi as unknown as Record<string, jest.Mock>;
 
@@ -82,6 +83,23 @@ describe('PrivacyStatusCard', () => {
     await act(async () => fireEvent.press(screen.getByText('Revoke')));
     expect(api.revoke).toHaveBeenCalledWith('inc');
     await waitFor(() => expect(screen.getByText('Safety team has no access to your data')).toBeTruthy());
+  });
+
+  it('revoking also stops local photo capture', async () => {
+    api.status
+      .mockResolvedValueOnce({
+        admin_access: [{ incident_id: 'inc', scope: 'photos', expires_at: new Date(Date.now() + 600000).toISOString() }],
+        promises: [],
+      })
+      .mockResolvedValueOnce({ admin_access: [], promises: [] });
+    api.revoke.mockResolvedValue(undefined);
+    jest.spyOn(capture, 'getCaptureState').mockReturnValue({ active: true, incidentId: 'inc', photos: 1, startedAt: 1 } as any);
+    const stop = jest.spyOn(capture, 'stopSafetyPhotoCapture').mockImplementation(() => {});
+    await render(<PrivacyStatusCard />);
+    await waitFor(() => expect(screen.getByText('Revoke')).toBeTruthy());
+    await act(async () => fireEvent.press(screen.getByText('Revoke')));
+    expect(stop).toHaveBeenCalledWith('revoked');
+    jest.restoreAllMocks();
   });
 
   it('shows an error when status fails', async () => {

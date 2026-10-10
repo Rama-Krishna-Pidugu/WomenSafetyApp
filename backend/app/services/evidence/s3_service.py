@@ -28,7 +28,7 @@ class EvidenceStorage(Protocol):
         """Return {"size_bytes": int, "content_type": str|None}; raise ObjectNotFound if missing."""
         ...
 
-    def presign_get(self, object_key: str) -> str: ...
+    def presign_get(self, object_key: str, expires_in: Optional[int] = None) -> str: ...
 
     def delete_object(self, object_key: str) -> None:
         """Permanently remove the object. Missing objects are not an error."""
@@ -94,11 +94,12 @@ class S3EvidenceStorage:
             raise
         return {"size_bytes": int(res.get("ContentLength", 0)), "content_type": res.get("ContentType")}
 
-    def presign_get(self, object_key: str) -> str:
+    def presign_get(self, object_key: str, expires_in: Optional[int] = None) -> str:
+        ttl = self.expires_in if expires_in is None else max(1, min(int(expires_in), self.expires_in))
         return self._s3.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": object_key},
-            ExpiresIn=self.expires_in,
+            ExpiresIn=ttl,
             HttpMethod="GET",
         )
 

@@ -1,8 +1,30 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.core.security import get_current_firebase_uid
 from app.db.database import get_supabase
 from app.services.face.face_service import face_service
+from app.services.system_log import MODULE_FACE, log_event
+
+SELF_RELATIONSHIP = "self"
+SELF_VERIFIED_EVENT = "FACE_SELF_VERIFIED"
+SELF_VERIFY_WINDOW = timedelta(minutes=5)
+
+
+def _is_self(relationship) -> bool:
+    return str(relationship or "").strip().lower() == SELF_RELATIONSHIP
+
+
+def _verified_self_recently(uid: str) -> bool:
+    from app.repositories.incident_repository import get_client
+
+    since = (datetime.now(timezone.utc) - SELF_VERIFY_WINDOW).isoformat()
+    rows = (
+        get_client().table("system_logs").select("id").eq("user_id", uid).eq("event", SELF_VERIFIED_EVENT)
+        .gte("created_at", since).limit(1).execute().data
+    )
+    return bool(rows)
 
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -66,6 +88,24 @@ async def register_face(
             status_code=503,
             detail="Supabase is not configured.",
         )
+
+    relationship = (relationship or "").strip()
+    try:
+        existing = supabase.table("trusted_faces").select("id,relationship").eq("user_id", firebase_uid).execute().data or []
+        has_self = any(_is_self(f.get("relationship")) for f in existing)
+        if _is_self(relationship):
+            # "Self" is the account owner's enrolment face: reserved, never added to an account that has faces.
+            if existing:
+                raise HTTPException(status_code=403, detail="'Self' is reserved for the account's first face.")
+        elif has_self and not _verified_self_recently(firebase_uid):
+            raise HTTPException(
+                status_code=403,
+                detail="Verify your own face first, then add a trusted person.",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to check existing faces.") from exc
 
     try:
         result = (
@@ -148,6 +188,15 @@ async def delete_trusted_face(
             status_code=503,
             detail="Supabase is not configured.",
         )
+
+    try:
+        existing = supabase.table("trusted_faces").select("id,relationship").eq("user_id", firebase_uid).execute().data or []
+        if any(_is_self(f.get("relationship")) for f in existing) and not _verified_self_recently(firebase_uid):
+            raise HTTPException(status_code=403, detail="Verify your own face first, then remove a trusted face.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Failed to check existing faces.") from exc
 
     try:
         result = (
@@ -267,6 +316,9 @@ async def verify_face(
 
     threshold = 0.40
     verified = best_similarity >= threshold
+
+    if verified and _is_self(best_match.get("relationship")):
+        log_event(MODULE_FACE, SELF_VERIFIED_EVENT, user_id=firebase_uid, actor=firebase_uid)
 
     return {
         "success": True,

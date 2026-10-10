@@ -15,7 +15,7 @@ class FakeStorage:
     bucket = "b"
     expires_in = 900
 
-    def presign_get(self, key):
+    def presign_get(self, key, expires_in=None):
         return f"https://b.s3/{key}?get=1"
 
 

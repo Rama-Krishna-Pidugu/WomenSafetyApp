@@ -1,4 +1,6 @@
 """Admin authentication (module 20): dedicated login, admin-scoped short-lived token, per-request guard."""
+import hashlib
+from datetime import datetime, timedelta, timezone
 from typing import Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -8,12 +10,14 @@ from app.api.v1.auth.router import (
     _DUMMY_HASH,
     _check_login_allowed,
     _clear_login_failures,
-    _login_key,
+    LOGIN_MAX_FAILURES,
+    LOGIN_WINDOW_SECONDS,
     _record_login_failure,
 )
 from app.core.config import settings
 from app.core.logging import logger
 from app.core.security import (
+    _app_session_secret,
     AdminSession,
     create_admin_session_token,
     get_admin_session,
@@ -32,6 +36,13 @@ def admin_uids() -> Set[str]:
 
 
 def is_admin_uid(uid: str) -> bool:
+    try:
+        # A suspended account loses admin rights immediately, whichever way it was granted.
+        users = get_client().table("users").select("is_active").eq("firebase_uid", uid).limit(1).execute().data
+        if users and users[0].get("is_active") is False:
+            return False
+    except Exception:  # noqa: BLE001 - cannot confirm the account is active => not an admin
+        return False
     if uid in admin_uids():
         return True
     try:
@@ -42,6 +53,43 @@ def is_admin_uid(uid: str) -> bool:
         return bool(rows)
     except Exception:  # noqa: BLE001 - table/column missing or store down => not an admin
         return False
+
+
+LOGIN_FAILED_EVENT = "ADMIN_LOGIN_FAILED"
+
+
+def _identifier_hash(identifier: str) -> str:
+    """Salted SHA-256 of the normalised identifier: lets failures be counted without storing it."""
+    return hashlib.sha256(_app_session_secret() + b"|admin-login|" + identifier.strip().lower().encode()).hexdigest()
+
+
+def _persistent_failures(ident_hash: str) -> list:
+    since = (datetime.now(timezone.utc) - timedelta(seconds=LOGIN_WINDOW_SECONDS)).isoformat()
+    try:
+        return (
+            get_client().table("system_logs").select("created_at").eq("event", LOGIN_FAILED_EVENT)
+            .eq("actor", "adminlogin:" + ident_hash).gte("created_at", since)
+            .order("created_at").limit(LOGIN_MAX_FAILURES * 4).execute().data or []
+        )
+    except Exception as err:  # noqa: BLE001 - the in-memory limiter still applies
+        logger.error(f"admin login limiter lookup failed: {err}")
+        return []
+
+
+def _check_persistent_limit(ident_hash: str) -> None:
+    rows = _persistent_failures(ident_hash)
+    if len(rows) >= LOGIN_MAX_FAILURES:
+        retry_after = LOGIN_WINDOW_SECONDS
+        try:
+            oldest = datetime.fromisoformat(str(rows[0]["created_at"]).replace("Z", "+00:00"))
+            retry_after = max(1, int(LOGIN_WINDOW_SECONDS - (datetime.now(timezone.utc) - oldest).total_seconds()))
+        except Exception:  # noqa: BLE001
+            pass
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def require_admin(request: Request, session: AdminSession = Depends(get_admin_session)) -> str:
@@ -62,8 +110,10 @@ async def admin_login(payload: PasswordLoginRequest, request: Request):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Identifier and password are required.")
 
     ip = client_ip(request)
-    key = "admin|" + _login_key(request, payload.identifier)
+    ident_hash = _identifier_hash(payload.identifier)
+    key = "admin|" + ident_hash  # identifier only: rotating IPs or containers must not reset the budget
     _check_login_allowed(key)
+    _check_persistent_limit(ident_hash)
 
     try:
         user_record = UserRepository().get_by_identifier(payload.identifier)
@@ -74,10 +124,13 @@ async def admin_login(payload: PasswordLoginRequest, request: Request):
     stored_hash = user_record.get("password_hash") if user_record else None
     password_ok = verify_password(payload.password, stored_hash or _DUMMY_HASH)
     uid = user_record.get("firebase_uid") if user_record else None
-    # Admin check runs for every request shape so non-admins fail identically to bad passwords.
-    admin_ok = bool(uid) and is_admin_uid(uid)
+    # The admin lookup runs for every request shape (same cost for unknown and registered accounts).
+    admin_lookup = is_admin_uid(uid or "-")
+    admin_ok = bool(uid) and admin_lookup
     if not (user_record and stored_hash and password_ok and admin_ok):
         _record_login_failure(key)
+        log_event(MODULE_ADMIN, LOGIN_FAILED_EVENT, level="WARN", actor="adminlogin:" + ident_hash, ip=ip,
+                  data={"id_hash": ident_hash})
         log_event(MODULE_AUTH, "LOGIN_FAILED", level="WARN", ip=ip, data={"method": "admin_password"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
 

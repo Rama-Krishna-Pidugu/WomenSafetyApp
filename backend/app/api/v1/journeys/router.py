@@ -12,7 +12,7 @@ from app.repositories.incident_repository import IncidentRepository
 from app.services import admin_access
 from app.repositories.journey_repository import JourneyRepository, now_iso
 from app.repositories.tracking_link_repository import TrackingLinkRepository
-from app.schemas.incident import IncidentLocationCreate
+from app.schemas.incident import IncidentCreate, IncidentLocationCreate
 from app.schemas.journey import (
     END_STATUSES,
     JOURNEY_EVENT_TYPES,
@@ -30,6 +30,18 @@ from app.services.system_log import MODULE_JOURNEY, client_ip, log_event
 router = APIRouter(prefix="/journeys", tags=["Safe Journey"])
 
 ESCALATION_DEDUPE_SECONDS = 60
+
+
+def _authorise_incident(uid: str, incident_id: Optional[str]) -> None:
+    """A client-supplied incident id must be the caller's own (or new, then created for them)."""
+    if not incident_id:
+        return
+    try:
+        IncidentRepository().create_incident(
+            uid, IncidentCreate(clientIncidentId=incident_id, triggerSource="MANUAL_BUTTON")
+        )
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Incident does not belong to you")
 BATTERY_LOW_PERCENT = 10
 
 
@@ -266,6 +278,7 @@ def escalate(
     repo = JourneyRepository()
     try:
         journey = _owned(repo, uid, journey_id)
+        _authorise_incident(uid, payload.incident_id)
         if journey["status"] not in ("ACTIVE", "SOS"):
             raise HTTPException(status_code=409, detail="Journey is not active")
 
@@ -319,6 +332,7 @@ def end_journey(journey_id: str, payload: JourneyEnd, request: Request, uid: str
     repo = JourneyRepository()
     try:
         journey = _owned(repo, uid, journey_id)
+        _authorise_incident(uid, payload.incident_id)
         if journey["status"] != "ACTIVE":  # idempotent: already ended
             return _view(journey, request)
 

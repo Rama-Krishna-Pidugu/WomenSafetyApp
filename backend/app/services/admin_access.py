@@ -109,6 +109,7 @@ def revoke_for_incident(incident_id: str, *, user_id: str, by: str, why: str) ->
             .table(TABLE)
             .update({"revoked_at": _now().isoformat(), "revoked_by": by})
             .eq("incident_id", incident_id)
+            .eq("user_id", user_id)
             .is_("revoked_at", "null")
             .execute()
             .data

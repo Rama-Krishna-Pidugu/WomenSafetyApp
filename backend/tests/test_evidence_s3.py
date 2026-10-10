@@ -42,7 +42,7 @@ class FakeStorage:
             raise ObjectNotFound(object_key)
         return {"size_bytes": self.objects[object_key], "content_type": None}
 
-    def presign_get(self, object_key):
+    def presign_get(self, object_key, expires_in=None):
         return f"https://{self.bucket}.s3.amazonaws.com/{object_key}?get=1"
 
 

@@ -374,7 +374,24 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
         else if (action === "Report Area") navigation.navigate("Report");
         else if (action === "Contacts") navigation.navigate("Profile");
         else if (action === "Fake Call") navigation.navigate("FakeCall");
-        else if (action === "Register Face") navigation.navigate("FaceRegistration");
+        else if (action === "Register Face") {
+          // Adding a trusted person needs the owner's own face first (when an owner face exists).
+          void (async () => {
+            let hasSelf = false;
+            try {
+              const { faces } = await faceRepository.getTrustedFaces();
+              hasSelf = faces.some((f) => (f.relationship ?? "").trim().toLowerCase() === "self");
+            } catch {
+              hasSelf = true; // fail closed: verify
+            }
+            if (!hasSelf) {
+              navigation.navigate("FaceRegistration");
+              return;
+            }
+            setVerifiedAction(async () => navigation.navigate("FaceRegistration"));
+            navigation.navigate("PrivacyFaceGate");
+          })();
+        }
 
         else if (action === "Voice SOS") navigation.navigate("VoiceTriggerConfig");
       }}
@@ -712,7 +729,6 @@ function MobileApp() {
     >
       <>
       <EvidenceCameraHost />
-      <SafetyPhotoNotice />
       <SosCountdownHost
         onFire={(source) => {
           if (!navigationRef.isReady()) return false;
@@ -778,6 +794,8 @@ function MobileApp() {
         <Stack.Screen name="FakeCall" component={FakeCallRouteScreen} />
         <Stack.Screen name="IncomingCall" component={IncomingCallRouteScreen} />
       </Stack.Navigator>
+      {/* Rendered after the navigator so it paints above every screen (Android + iOS). */}
+      <SafetyPhotoNotice />
       </>
     </NavigationContainer>
   );

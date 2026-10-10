@@ -5,6 +5,7 @@ import { colors } from '../../theme/tokens';
 import { Card } from '../../components/ds/Card';
 import { AppButton } from '../../components/ds/AppButton';
 import { privacyApi, type PrivacyStatus } from './privacyApi';
+import { getCaptureState, stopSafetyPhotoCapture } from './safetyPhotoCapture';
 
 export function formatClock(iso: string): string {
   const d = new Date(iso);
@@ -31,6 +32,7 @@ export function PrivacyStatusCard() {
 
   const revoke = async (incidentId: string) => {
     setRevoking(true);
+    if (getCaptureState().incidentId === incidentId) stopSafetyPhotoCapture('revoked');
     try {
       await privacyApi.revoke(incidentId);
       await load();

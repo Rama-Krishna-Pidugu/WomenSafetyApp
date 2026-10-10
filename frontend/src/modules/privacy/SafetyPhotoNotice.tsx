@@ -33,6 +33,8 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 16,
     backgroundColor: colors.warning,
+    zIndex: 1000,
+    elevation: 1000,
   },
   text: { flex: 1, fontSize: 13, lineHeight: 18, color: colors.warningForeground, fontWeight: '600' },
   btn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, backgroundColor: colors.foreground },

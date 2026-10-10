@@ -32,6 +32,21 @@ INCIDENT_STATUS_IN = {
 }
 
 
+PHOTO_URL_MAX_SECONDS = 120
+
+
+def _photo_url_ttl(grant: Dict[str, Any]) -> int:
+    """Presigned photo URLs never outlive the emergency window (and never exceed 2 minutes)."""
+    try:
+        end = datetime.fromisoformat(str(grant["expires_at"]).replace("Z", "+00:00"))
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        left = int((end - datetime.now(timezone.utc)).total_seconds())
+    except Exception:  # noqa: BLE001
+        left = PHOTO_URL_MAX_SECONDS
+    return max(1, min(left, PHOTO_URL_MAX_SECONDS))
+
+
 def _iso_ago(**kw) -> str:
     return (datetime.now(timezone.utc) - timedelta(**kw)).isoformat()
 
@@ -173,11 +188,12 @@ def incident_photos(
     except StorageNotConfigured:
         raise HTTPException(status_code=503, detail="Evidence storage not configured")
     try:
-        rows = EvidenceRepository().list_photos_for_incident(incident_id)
+        rows = EvidenceRepository().list_photos_for_incident(incident_id, grant["user_id"])
     except Exception as err:
         raise to_http_error(err, "list incident photos")
+    ttl = _photo_url_ttl(grant)
     photos = [
-        {"id": str(r["id"]), "taken_at": r.get("created_at"), "url": storage.presign_get(r["object_key"])}
+        {"id": str(r["id"]), "taken_at": r.get("created_at"), "url": storage.presign_get(r["object_key"], expires_in=ttl)}
         for r in rows
     ]
     # Recorded against the data subject so they see it in their own activity log.
@@ -251,7 +267,8 @@ def patch_user(user_id: str, patch: UserPatch, request: Request, admin_uid: str 
         raise
     except Exception as err:
         raise to_http_error(err, "update user")
-    log_event(MODULE_ADMIN, "ADMIN_USER_STATUS_CHANGED", actor=admin_uid, ip=client_ip(request),
+    log_event(MODULE_ADMIN, "ADMIN_USER_STATUS_CHANGED", user_id=rows[0].get("firebase_uid"), actor=admin_uid,
+              ip=client_ip(request),
               data={"target_user_id": user_id, "status": patch.status})
     return {"user": _profile(row, admin_uids())}
 

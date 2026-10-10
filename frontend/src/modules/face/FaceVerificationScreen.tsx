@@ -30,9 +30,7 @@ export function FaceVerificationScreen({
     try {
       const result = await faceRepository.verifyFace(imageUri);
 
-      console.log("[FaceVerification] result:", result);
-
-      if (result.verified && requireSelf && result.match?.relationship !== "Self") {
+      if (result.verified && requireSelf && (result.match?.relationship ?? "").trim().toLowerCase() !== "self") {
         Alert.alert(
           "Only you can do this",
           "This action needs your own face. A trusted person's face isn't accepted here.",

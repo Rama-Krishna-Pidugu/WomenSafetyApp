@@ -135,3 +135,45 @@ def test_login_limiter_triggers_after_five_failures():
     blocked = login("admin@x.com", PW)
     assert blocked.status_code == 429 and "retry-after" in blocked.headers
     assert login("other@x.com", "bad").status_code == 401
+
+
+def test_login_budget_is_shared_across_ips_and_containers(env):
+    for ip in ("1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4", "5.5.5.5"):
+        r = client.post("/api/v1/admin/auth/login", json={"identifier": " Admin@X.com ", "password": "bad"},
+                        headers={"x-forwarded-for": ip})
+        assert r.status_code == 401
+    auth_mod.reset_login_rate_limit()  # a fresh Lambda container: memory is empty, the log is not
+    r = client.post("/api/v1/admin/auth/login", json={"identifier": "admin@x.com", "password": PW},
+                    headers={"x-forwarded-for": "9.9.9.9"})
+    assert r.status_code == 429 and "retry-after" in r.headers
+    rows = [l for l in env.tables["system_logs"] if l["event"] == "ADMIN_LOGIN_FAILED"]
+    assert len(rows) == 5 and "admin@x.com" not in str(rows).lower()
+
+
+def test_old_failures_do_not_count(env):
+    from datetime import datetime, timedelta, timezone
+    for _ in range(5):
+        login("admin@x.com", "bad")
+    for l in env.tables["system_logs"]:
+        if l["event"] == "ADMIN_LOGIN_FAILED":
+            l["created_at"] = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+    auth_mod.reset_login_rate_limit()
+    assert login().status_code == 200
+
+
+def test_suspended_admin_loses_access_immediately(env):
+    token = login().json()["access_token"]
+    assert client.get("/api/v1/admin/hotspots", headers=bearer(token)).status_code == 200
+    env.tables["users"] = [{"id": "u1", "firebase_uid": ADMIN, "is_active": False}]
+    assert client.get("/api/v1/admin/hotspots", headers=bearer(token)).status_code == 403
+    assert client.get("/api/v1/admin/auth/me", headers=bearer(token)).status_code == 403
+    assert login().status_code == 401
+
+
+def test_unknown_account_still_does_admin_lookup(monkeypatch):
+    from app.api.v1.admin import auth as admin_auth
+    calls = []
+    real = admin_auth.is_admin_uid
+    monkeypatch.setattr(admin_auth, "is_admin_uid", lambda uid: calls.append(uid) or real(uid))
+    assert login("nobody@x.com").status_code == 401
+    assert len(calls) == 1
