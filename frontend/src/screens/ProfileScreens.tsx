@@ -135,7 +135,6 @@ export function ProfileScreen({
     try {
       const updated = await saveProfile({
         full_name: profile.full_name,
-        gender: profile.gender ?? undefined,
         blood_group: profile.blood_group ?? undefined,
         date_of_birth: profile.date_of_birth ?? undefined,
         medical_notes: formatMedicalNotes(allergies, conditions, medicalNotes),

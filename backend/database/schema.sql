@@ -17,7 +17,6 @@ CREATE TABLE public.users (
   phone character varying NOT NULL UNIQUE,
   profile_photo_url text,
   date_of_birth date,
-  gender USER-DEFINED,
   blood_group character varying,
   medical_notes text,
   password_hash text,

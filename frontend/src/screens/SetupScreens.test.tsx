@@ -1,7 +1,6 @@
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react-native";
 import {
   SetupNameScreen,
-  SetupGenderScreen,
   SetupBloodScreen,
   SetupDobScreen,
   SetupContactsScreen,
@@ -24,24 +23,6 @@ test("SetupNameScreen keeps Continue disabled until the name is at least 2 chara
 
   await act(async () => {
     fireEvent.changeText(screen.getByPlaceholderText("Rama Krishna"), "Ka");
-  });
-  await act(async () => {
-    fireEvent.press(screen.getByText("Continue"));
-  });
-  expect(onNext).toHaveBeenCalledTimes(1);
-});
-
-test("SetupGenderScreen enables Continue once a gender is selected", async () => {
-  const onNext = jest.fn();
-  await render(<SetupGenderScreen onNext={onNext} />);
-
-  await act(async () => {
-    fireEvent.press(screen.getByText("Continue"));
-  });
-  expect(onNext).not.toHaveBeenCalled();
-
-  await act(async () => {
-    fireEvent.press(screen.getByText("Female"));
   });
   await act(async () => {
     fireEvent.press(screen.getByText("Continue"));

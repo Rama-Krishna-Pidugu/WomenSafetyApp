@@ -42,6 +42,39 @@ export function reportCaughtError(message: string, error?: unknown, meta?: unkno
   reportErrorToSentry(err, { message, ...(error instanceof Error ? {} : { rawError: error }), meta });
 }
 
+const API_FAILURE_THROTTLE_MS = 5 * 60 * 1000;
+const lastApiFailureAt = new Map<string, number>();
+
+export type ApiFailureKind = "network" | "timeout" | "http" | "health_check";
+
+/**
+ * Reports a failed API call / backend health check. Identical failures (same kind, method,
+ * path and status) are sent at most once per 5 minutes so an offline phone, or the 30s health
+ * ping, cannot flood Sentry. The query string is dropped from the URL (it can carry coordinates).
+ */
+export function reportApiFailure(
+  kind: ApiFailureKind,
+  error: unknown,
+  ctx: { method?: string; url?: string; status?: number; durationMs?: number; detail?: unknown },
+): void {
+  const path = (ctx.url ?? "").split("?")[0];
+  const method = (ctx.method ?? "").toUpperCase();
+  const key = [kind, method, path, ctx.status ?? ""].join("|");
+  const now = Date.now();
+  const last = lastApiFailureAt.get(key);
+  if (last !== undefined && now - last < API_FAILURE_THROTTLE_MS) return;
+  lastApiFailureAt.set(key, now);
+
+  const err = error instanceof Error ? error : new Error(`API ${kind} failure: ${describe(error)}`);
+  Sentry.withScope((scope) => {
+    scope.setLevel(ctx.status !== undefined && ctx.status >= 500 ? "error" : "warning");
+    scope.setTag("api_failure", kind);
+    scope.setFingerprint([kind, method, path, String(ctx.status ?? "")]);
+    scope.setExtras({ ...ctx, url: path });
+    Sentry.captureException(err);
+  });
+}
+
 function describe(value: unknown): string {
   if (typeof value === "string") return value;
   try {

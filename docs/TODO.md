@@ -36,7 +36,7 @@ Baseline after fixes: tsc clean, Jest 82/82 suites (315 tests), backend pytest 2
 - [ ] 14 Wearable: backend `/wearables/*` missing; `pairDevice` fakes success on error
 - [ ] 15 Voice: AI model stub (confidence 0)
 - [ ] 17 Evidence: backend `/evidence/upload` stub; no app-level encryption/backup/retention
-- [ ] 19 Timeline: stored in local SQLite with silent in-memory fallback (`incident_repository.py` ~70-80, 195-205); `clientEventId` lookup not user-scoped (~249)
+- [x] 19 Timeline: Supabase-backed (SQLite/in-memory fallback removed); `clientEventId` lookup is user-scoped (unique index per user + scoped select); full timeline screen (`modules/timeline`) with summary, category filters, GPS trail, recordings link, wired from Incident Detail
 - [ ] 20 Admin: contact stats + response monitoring missing; no server-side admin check in repo
 
 ## Security / backend bugs still open

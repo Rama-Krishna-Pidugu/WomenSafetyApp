@@ -17,7 +17,6 @@ import { LoginScreen } from "../screens/LoginScreen";
 import { OnboardingScreen, ONBOARDING_STEPS } from "../screens/OnboardingScreen";
 import {
   SetupNameScreen,
-  SetupGenderScreen,
   SetupBloodScreen,
   SetupDobScreen,
   SetupContactsScreen,
@@ -219,7 +218,7 @@ function OtpRouteScreen({ navigation, route }: P<"Otp">) {
   );
 }
 
-const SETUP_ORDER = ["Name", "Gender", "Blood", "Birthday", "Contacts", "Medical", "Done"] as const;
+const SETUP_ORDER = ["Name", "Blood", "Birthday", "Contacts", "Medical", "Done"] as const;
 type SetupStep = (typeof SETUP_ORDER)[number];
 
 function SetupRouteScreen({ navigation }: P<"Setup">) {
@@ -228,7 +227,6 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
 
   const profileData = useRef<{
     full_name?: string;
-    gender?: string;
     blood_group?: string;
     date_of_birth?: string;
     medical_notes?: string;
@@ -292,16 +290,6 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
         onBack={back}
         onNext={(name) => {
           profileData.current.full_name = name;
-          advanceTo("Gender");
-        }}
-      />
-    );
-  if (step === "Gender")
-    return (
-      <SetupGenderScreen
-        onBack={back}
-        onNext={(gender) => {
-          profileData.current.gender = gender;
           advanceTo("Blood");
         }}
       />

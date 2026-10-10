@@ -6,21 +6,6 @@ from app.core.logging import logger
 
 TABLE = "users"
 
-GENDER_ENUM_MAP = {
-    "female": "FEMALE",
-    "male": "MALE",
-    "other": "OTHER",
-    "prefer not to say": "PREFER_NOT_TO_SAY",
-}
-
-
-def normalize_gender(value: Optional[str]) -> Optional[str]:
-    if not value:
-        return None
-    key = value.strip().lower()
-    return GENDER_ENUM_MAP.get(key, value.strip().upper().replace(" ", "_"))
-
-
 def normalize_phone(value: Optional[str]) -> Optional[str]:
     """Normalize to E.164-ish form: optional leading '+' followed by 7-15 digits."""
     if not value:
@@ -73,8 +58,6 @@ class UserRepository:
             fields["phone"] = payload.phone
         if payload.email is not None:
             fields["email"] = payload.email
-        if payload.gender is not None:
-            fields["gender"] = normalize_gender(payload.gender)
         if payload.blood_group is not None:
             fields["blood_group"] = payload.blood_group
         if payload.date_of_birth is not None:

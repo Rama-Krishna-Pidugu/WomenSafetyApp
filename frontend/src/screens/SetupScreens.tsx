@@ -23,7 +23,7 @@ import {
 } from "../components/app/ContactDetailsSheet";
 import { colors } from "../theme/tokens";
 
-export const SETUP_STEPS = 6;
+export const SETUP_STEPS = 5;
 
 /* ------------------------------------------------ shell */
 
@@ -114,46 +114,7 @@ export function SetupNameScreen({
   );
 }
 
-/* ------------------------------------------ 2. Gender */
-
-const GENDERS = ["Female", "Male", "Other", "Prefer not to say"];
-
-export function SetupGenderScreen({
-  state = "empty",
-  onBack,
-  onNext,
-  onSkip,
-}: {
-  state?: "empty" | "selected";
-  onBack?: () => void;
-  onNext?: (gender: string) => void;
-  onSkip?: () => void;
-}) {
-  const [value, setValue] = useState<string | null>(state === "selected" ? "Female" : null);
-
-  return (
-    <SetupShell
-      step={2}
-      title="How do you identify?"
-      subtitle="Used only to personalise safety guidance. Never shared."
-      onBack={onBack}
-      onSkip={onSkip}
-      footer={
-        <AppButton disabled={!value} onPress={() => onNext?.(value || "")}>
-          Continue
-        </AppButton>
-      }
-    >
-      <View style={styles.stack}>
-        {GENDERS.map((g) => (
-          <SelectRow key={g} label={g} selected={value === g} onPress={() => setValue(g)} />
-        ))}
-      </View>
-    </SetupShell>
-  );
-}
-
-/* -------------------------------------- 3. Blood group */
+/* -------------------------------------- 2. Blood group */
 
 const BLOOD = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
@@ -172,7 +133,7 @@ export function SetupBloodScreen({
 
   return (
     <SetupShell
-      step={3}
+      step={2}
       title="Your blood group"
       subtitle="Responders see this the moment an SOS is raised."
       onBack={onBack}
@@ -200,7 +161,7 @@ export function SetupBloodScreen({
   );
 }
 
-/* ---------------------------------------------- 4. DOB */
+/* ---------------------------------------------- 3. DOB */
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const ROW_HEIGHT = 48;
@@ -258,7 +219,7 @@ export function SetupDobScreen({ onBack, onNext }: { onBack?: () => void; onNext
 
   return (
     <SetupShell
-      step={4}
+      step={3}
       title="When were you born?"
       subtitle="Helps responders confirm your identity quickly."
       onBack={onBack}
@@ -279,7 +240,7 @@ export function SetupDobScreen({ onBack, onNext }: { onBack?: () => void; onNext
   );
 }
 
-/* --------------------------------- 5. Emergency contacts */
+/* --------------------------------- 4. Emergency contacts */
 
 export type ContactsState = "empty" | "filled" | "max";
 
@@ -379,7 +340,7 @@ export function SetupContactsScreen({
 
   return (
     <SetupShell
-      step={5}
+      step={4}
       title="Choose trusted contacts"
       subtitle="People you'd want alerted the second something goes wrong."
       onBack={onBack}
@@ -509,7 +470,7 @@ export function SetupContactsScreen({
   );
 }
 
-/* ------------------------------------------ 6. Medical */
+/* ------------------------------------------ 5. Medical */
 
 export function SetupMedicalScreen({
   state = "empty",
@@ -529,7 +490,7 @@ export function SetupMedicalScreen({
 
   return (
     <SetupShell
-      step={6}
+      step={5}
       title="Medical information"
       subtitle="Optional, but it can save minutes when every second counts."
       onBack={onBack}

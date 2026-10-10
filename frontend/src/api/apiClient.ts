@@ -10,7 +10,7 @@ import { handleApiError, FormattedApiError } from './apiErrorHandler';
 import { firebaseAuthService } from '../infrastructure/auth/firebaseAuthService';
 import { networkMonitor } from './networkMonitor';
 import { logger } from '../utils/logger';
-import { reportErrorToSentry } from '../utils/sentry';
+import { reportApiFailure } from '../utils/sentry';
 
 interface CustomAxiosRequestConfig extends InternalAxiosRequestConfig {
   metadata?: { startTime: number };
@@ -80,17 +80,7 @@ apiClient.interceptors.response.use(
 
     const formattedError: FormattedApiError = handleApiError(error);
 
-    // Server faults (5xx) are bugs worth tracking; 4xx and offline/timeouts are expected on a mobile network.
     const status: number | undefined = error?.response?.status;
-    if (status !== undefined && status >= 500) {
-      reportErrorToSentry(error, {
-        method: config.method,
-        url: fullUrl,
-        status,
-        durationMs: duration,
-        detail: error.response?.data,
-      });
-    }
 
     if (formattedError.isNetworkError) {
       networkMonitor.setOnlineStatus(false);
@@ -103,6 +93,13 @@ apiClient.interceptors.response.use(
       await new Promise(resolve => setTimeout(resolve, API_CONFIG.retryDelayMs * config._retryCount!));
       return apiClient(config);
     }
+
+    // Final failure (retries exhausted): report every kind — 5xx as errors, the rest as warnings.
+    reportApiFailure(
+      formattedError.isTimeout ? 'timeout' : formattedError.isNetworkError ? 'network' : 'http',
+      error,
+      { method: config.method, url: fullUrl, status, durationMs: duration, detail: error.response?.data },
+    );
 
     return Promise.reject(formattedError);
   }

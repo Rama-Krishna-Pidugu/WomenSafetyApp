@@ -8,6 +8,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_CONFIG } from './apiConfig';
 import { API_ENDPOINTS } from './apiEndpoints';
 import { logger } from '../utils/logger';
+import { reportApiFailure } from '../utils/sentry';
 
 const QUEUE_STORAGE_KEY = '@aegis_offline_request_queue';
 
@@ -160,6 +161,7 @@ export class NetworkMonitor {
               ? String((err as { message: unknown }).message)
               : String(err);
         console.error(`❌ [Health Check] Backend OFFLINE | URL: ${healthUrl} | Error: ${message}`);
+        reportApiFailure('health_check', err, { method: 'GET', url: healthUrl });
         this.setOnlineStatus(false);
       }
     };

@@ -12,7 +12,6 @@ export interface CachedSession {
   email?: string | null;
   blood_group?: string | null;
   date_of_birth?: string | null;
-  gender?: string | null;
   medical_notes?: string | null;
 }
 
