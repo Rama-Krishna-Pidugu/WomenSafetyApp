@@ -12,6 +12,7 @@ jest.mock("../modules/safetyMode/services/placeSearchService", () => ({
   searchDestinations: jest.fn().mockResolvedValue([]),
   getRecentDestinations: jest.fn().mockResolvedValue([]),
   rememberDestination: jest.fn(),
+  reverseGeocodeOsm: jest.fn().mockResolvedValue(null),
 }));
 
 jest.mock("../hooks/useEmergencyContacts", () => ({

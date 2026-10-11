@@ -80,17 +80,19 @@ class SafetyForegroundService : Service() {
         var currentState: RecognitionState = RecognitionState.IDLE
             private set
 
-        // Multi-language Emergency Keywords for native safety evaluation
+        // Multi-language Emergency Keywords for native safety evaluation (includes native script and Romanized transliterations)
         private val EMERGENCY_KEYWORDS = mapOf(
             "en-US" to listOf(
                 "help", "help me", "save me", "emergency", "call police",
                 "i am in danger", "someone is following me", "danger"
             ),
             "te-IN" to listOf(
-                "సహాయం", "నన్ను కాపాడండి", "కాపాడండి", "ప్రమాదం", "పోలీసులకు కాల్ చేయండి"
+                "సహాయం", "నన్ను కాపాడండి", "కాపాడండి", "ప్రమాదం", "పోలీసులకు కాల్ చేయండి",
+                "sahayam", "kapadandi", "nannu kapadandi", "pramadam", "police ki call cheyandi"
             ),
             "hi-IN" to listOf(
-                "बचाओ", "मदद", "मदद करो", "पुलिस को बुलाओ", "मैं खतरे में हूँ", "खतरा"
+                "बचाओ", "मदद", "मदद करो", "पुलिस को बुलाओ", "मैं खतरे में हूँ", "खतरा",
+                "bachao", "madad", "madad karo", "police ko bulao", "khatra", "danger"
             )
         )
     }
@@ -348,9 +350,10 @@ class SafetyForegroundService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
             }
 
             Log.i(TAG, "[SafetyForegroundService] Listening started in locale: $currentLanguage")
@@ -393,7 +396,7 @@ class SafetyForegroundService : Service() {
                     SpeechRecognizer.ERROR_NO_MATCH,
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                         consecutiveFatalErrors = 0
-                        scheduleRestart(1000L)
+                        scheduleRestart(100L)
                     }
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
                     SpeechRecognizer.ERROR_CLIENT -> {
@@ -430,19 +433,23 @@ class SafetyForegroundService : Service() {
                 Log.i(TAG, "[SafetyForegroundService] Speech result received: $matches")
 
                 if (!matches.isNullOrEmpty()) {
-                    val primaryTranscript = matches[0]
-                    handleTranscript(primaryTranscript, isFinal = true)
+                    for (candidate in matches) {
+                        val triggered = handleTranscript(candidate, isFinal = true)
+                        if (triggered) break
+                    }
                 }
 
-                scheduleRestart(500L)
+                scheduleRestart(100L)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
                 val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
-                    val partialTranscript = matches[0]
-                    Log.d(TAG, "[SafetyForegroundService] Partial speech result: $partialTranscript")
-                    handleTranscript(partialTranscript, isFinal = false)
+                    Log.d(TAG, "[SafetyForegroundService] Partial speech results: $matches")
+                    for (candidate in matches) {
+                        val triggered = handleTranscript(candidate, isFinal = false)
+                        if (triggered) break
+                    }
                 }
             }
 
@@ -450,10 +457,11 @@ class SafetyForegroundService : Service() {
         }
     }
 
-    private fun handleTranscript(transcript: String, isFinal: Boolean) {
+    private fun handleTranscript(transcript: String, isFinal: Boolean): Boolean {
         val cleanTranscript = transcript.trim()
-        if (cleanTranscript.isEmpty()) return
+        if (cleanTranscript.isEmpty()) return false
 
+        val detectedAt = System.currentTimeMillis()
         Log.i(TAG, "[SafetyForegroundService] Recognized transcript: \"$cleanTranscript\" (lang=$currentLanguage, isFinal=$isFinal)")
 
         try {
@@ -461,6 +469,7 @@ class SafetyForegroundService : Service() {
                 putString("transcript", cleanTranscript)
                 putBoolean("isFinal", isFinal)
                 putString("language", currentLanguage)
+                putDouble("timestampMs", detectedAt.toDouble())
             }
             SafetyForegroundModule.sendEvent("onVoiceTranscript", params)
         } catch (e: Exception) {
@@ -470,7 +479,7 @@ class SafetyForegroundService : Service() {
         val matchedKeyword = checkEmergencyKeyword(cleanTranscript, currentLanguage)
         if (matchedKeyword != null && (!emergencyTriggered || System.currentTimeMillis() - lastEmergencyAt > 30_000L)) {
             emergencyTriggered = true
-            lastEmergencyAt = System.currentTimeMillis()
+            lastEmergencyAt = detectedAt
             Log.i(TAG, "[SafetyForegroundService] KEYWORD_NO_NOTIFICATION_SOUND")
             Log.w(TAG, "[SafetyForegroundService] Keyword matched: \"$matchedKeyword\" | Emergency dispatch started (first trigger)")
             try {
@@ -479,12 +488,15 @@ class SafetyForegroundService : Service() {
                     putString("transcript", cleanTranscript)
                     putString("language", currentLanguage)
                     putDouble("confidence", 0.95)
+                    putDouble("nativeDetectedAtMs", detectedAt.toDouble())
                 }
                 SafetyForegroundModule.sendEvent("onEmergencyKeyword", emergencyParams)
             } catch (e: Exception) {
                 Log.e(TAG, "[SafetyForegroundService] Error sending emergency keyword event to JS: ${e.message}")
             }
+            return true
         }
+        return false
     }
 
     private fun checkEmergencyKeyword(text: String, language: String): String? {
@@ -494,17 +506,29 @@ class SafetyForegroundService : Service() {
             .trim()
         // Whole-word/phrase matching only: "helpful" or "dangerous" must not trigger.
         val padded = " $normalized "
-        val keywords = EMERGENCY_KEYWORDS[language] ?: EMERGENCY_KEYWORDS["en-US"] ?: emptyList()
-
+        
+        // 1. Check primary language keywords
+        val keywords = EMERGENCY_KEYWORDS[language] ?: emptyList()
         for (kw in keywords) {
             val normKw = kw.lowercase(Locale.ROOT)
             if (padded.contains(" $normKw ")) {
                 return kw
             }
         }
+        // 2. Check en-US keywords if language is not en-US
         if (language != "en-US") {
             val enKeywords = EMERGENCY_KEYWORDS["en-US"] ?: emptyList()
             for (kw in enKeywords) {
+                val normKw = kw.lowercase(Locale.ROOT)
+                if (padded.contains(" $normKw ")) {
+                    return kw
+                }
+            }
+        }
+        // 3. Fallback across all other registered language variants (e.g. Romanized transliterations)
+        for ((langKey, list) in EMERGENCY_KEYWORDS) {
+            if (langKey == language || langKey == "en-US") continue
+            for (kw in list) {
                 val normKw = kw.lowercase(Locale.ROOT)
                 if (padded.contains(" $normKw ")) {
                     return kw

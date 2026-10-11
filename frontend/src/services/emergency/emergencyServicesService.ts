@@ -47,7 +47,7 @@ const CATEGORY_BY_BACKEND_KIND = Object.fromEntries(
 ) as Record<string, EmergencyServiceCategory>;
 // Order matters server-side: an element matching two kinds is filed under the first one.
 const BACKEND_KINDS = ["police", "hospital", "ambulance", "women_support", "ngo", "transport"].join(",");
-const BACKEND_TIMEOUT_MS = 25000;
+const BACKEND_TIMEOUT_MS = 3000;
 
 interface BackendPlace {
   id: string;
@@ -100,8 +100,9 @@ class EmergencyServicesServiceClass {
   public async search(options: EmergencySearchOptions): Promise<EmergencySearchResult> {
     const { latitude, longitude, radiusMeters = 5000, category, forceRefresh = false } = options;
 
-    // One cache entry per place+radius holds every category; category is a view filter.
-    const cacheKey = `${latitude.toFixed(2)}_${longitude.toFixed(2)}_${radiusMeters}`;
+    const cacheKey = category
+      ? `${latitude.toFixed(2)}_${longitude.toFixed(2)}_${radiusMeters}_${category}`
+      : `${latitude.toFixed(2)}_${longitude.toFixed(2)}_${radiusMeters}`;
 
     if (!forceRefresh) {
       const cached = await this.getCachedEntry(cacheKey, latitude, longitude);
@@ -117,12 +118,12 @@ class EmergencyServicesServiceClass {
     try {
       // 1) Our backend: caches, races several map servers and has a second data source.
       // 2) Direct Overpass from the phone, only if the backend is unreachable or has nothing.
-      let normalized = await this.fetchFromBackend(latitude, longitude, radiusMeters).catch((err) => {
+      let normalized = await this.fetchFromBackend(latitude, longitude, radiusMeters, category).catch((err) => {
         console.warn("[EmergencyServicesService] Backend places lookup failed, trying Overpass directly:", err?.message ?? err);
         return null;
       });
       if (!normalized) {
-        const rawResults = await OverpassService.queryEmergencyPois(latitude, longitude, radiusMeters);
+        const rawResults = await OverpassService.queryEmergencyPois(latitude, longitude, radiusMeters, category);
         normalized = this.normalizeOsmResults(rawResults, latitude, longitude);
       }
       const entry = await this.setCachedResults(cacheKey, latitude, longitude, normalized);
@@ -151,13 +152,15 @@ class EmergencyServicesServiceClass {
     latitude: number,
     longitude: number,
     radiusMeters: number,
+    category?: EmergencyServiceCategory,
   ): Promise<NormalizedEmergencyService[] | null> {
+    const kinds = category ? (BACKEND_KIND_BY_CATEGORY[category] || BACKEND_KINDS) : BACKEND_KINDS;
     const res = await apiClient.get("/api/v1/places/nearby", {
       params: {
         lat: latitude,
         lng: longitude,
         radius_m: Math.max(100, Math.min(25000, Math.round(radiusMeters))),
-        kinds: BACKEND_KINDS,
+        kinds,
         limit: 200,
         per_kind_cap: 30,
       },

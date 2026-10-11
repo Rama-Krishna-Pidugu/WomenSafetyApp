@@ -1,4 +1,7 @@
 const mockGet = jest.fn();
+const mockFetch = jest.fn();
+(globalThis as any).fetch = mockFetch;
+
 jest.mock('../../../api/apiClient', () => ({ apiClient: { get: (...a: unknown[]) => mockGet(...a) } }));
 jest.mock('@react-native-async-storage/async-storage', () => {
   const store: Record<string, string> = {};
@@ -14,11 +17,15 @@ jest.mock('@react-native-async-storage/async-storage', () => {
 import { searchDestinations, getRecentDestinations, rememberDestination } from './placeSearchService';
 
 describe('placeSearchService', () => {
-  beforeEach(() => mockGet.mockReset());
+  beforeEach(() => {
+    mockGet.mockReset();
+    mockFetch.mockReset();
+  });
 
   it('skips the network for very short queries', async () => {
     expect(await searchDestinations(' a ')).toEqual([]);
     expect(mockGet).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('maps backend places and drops entries without coordinates', async () => {
@@ -31,8 +38,35 @@ describe('placeSearchService', () => {
     expect(mockGet).toHaveBeenCalledWith('/places/search', expect.objectContaining({ params: { q: 'central', lat: 18.5, lng: 73.8 } }));
   });
 
-  it('returns [] when the request fails', async () => {
+  it('falls back to OpenStreetMap Photon when backend fails or 404s', async () => {
+    mockGet.mockRejectedValue(new Error('404 Not Found'));
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        features: [
+          {
+            geometry: { coordinates: [77.6443, 12.9810] },
+            properties: { osm_id: 12345, name: 'Indiranagar', street: '100 Ft Rd', city: 'Bengaluru' },
+          },
+        ],
+      }),
+    } as any);
+
+    const r = await searchDestinations('Indiranagar');
+    expect(r).toEqual([
+      {
+        id: '12345',
+        name: 'Indiranagar',
+        address: '100 Ft Rd, Bengaluru',
+        lat: 12.981,
+        lng: 77.6443,
+      },
+    ]);
+  });
+
+  it('returns [] when both backend and OpenStreetMap fail', async () => {
     mockGet.mockRejectedValue(new Error('offline'));
+    jest.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('no internet'));
     expect(await searchDestinations('central')).toEqual([]);
   });
 
@@ -45,3 +79,4 @@ describe('placeSearchService', () => {
     expect(recent[0].name).toBe('A again');
   });
 });
+

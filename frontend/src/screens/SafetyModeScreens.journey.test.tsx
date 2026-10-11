@@ -4,6 +4,16 @@ const mockRespond = jest.fn();
 jest.mock("../modules/safetyMode/services/journeyService", () => ({
   journeyService: { respondToPrompt: (...a: unknown[]) => mockRespond(...a) },
 }));
+jest.mock("../modules/location/services/nearbyPlacesService", () => ({
+  nearbyPlacesService: {
+    findNearbyPoliceStations: jest.fn().mockResolvedValue([]),
+    findNearbyPoliceStationsWithStatus: jest.fn().mockResolvedValue({ places: [], status: "SUCCESS" }),
+    findNearbyHospitals: jest.fn().mockResolvedValue([]),
+    findNearbyHospitalsWithStatus: jest.fn().mockResolvedValue({ places: [], status: "SUCCESS" }),
+    formatPoliceResponse: jest.fn().mockReturnValue(""),
+    formatHospitalResponse: jest.fn().mockReturnValue(""),
+  },
+}));
 jest.mock("../hooks/useEmergencyContacts", () => ({
   useEmergencyContacts: () => ({ contacts: [] }),
 }));

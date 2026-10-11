@@ -64,7 +64,7 @@ const SUGGESTION_CHIPS: SuggestionChip[] = [
   { id: "emergency",    label: "Emergency Help",     prompt: "I need emergency help right now. What should I do?",              icon: Phone },
   { id: "safety-mode",  label: "Safety Mode",        prompt: "How does Safety Mode work and how do I start it?",               icon: Sparkles },
   { id: "legal",        label: "Legal Rights",       prompt: "What are my legal rights if I feel unsafe or harassed?",          icon: Scale },
-  { id: "first-aid",    label: "First Aid",          prompt: "Give me basic first aid steps for a common emergency.",           icon: Info },
+  { id: "first-aid",    label: "First Aid",          prompt: "Give me basic first aid steps for common injuries and wounds.",           icon: Info },
 ];
 
 // ─── Intent → icon + title mapping ────────────────────────────────────────────

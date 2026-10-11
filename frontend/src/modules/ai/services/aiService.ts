@@ -64,13 +64,13 @@ export class AIService {
 
     // ── 1. Emergency Dispatch Intent ─────────────────────────────────────────
     if (
-      intent === 'EMERGENCY' ||
+      (intent === 'EMERGENCY' && !lower.includes('first aid')) ||
       lower === 'emergency' ||
       lower === 'emergency help' ||
       lower.includes('sos') ||
       lower.includes('save me') ||
       lower.includes('attack') ||
-      lower.includes('in danger')
+      (lower.includes('in danger') && !lower.includes('first aid'))
     ) {
       aiResponseText = `EMERGENCY SUPPORT\n\nStay calm — you are not alone.\n\nNothing has been sent to your contacts. Use the buttons below: Start SOS (5-second cancellable countdown), Start Safe Journey, or Call 112.\n\nMove toward a well-lit, populated public area if you can. Dial 112 for police or 108 for ambulance immediately.`;
       suggestedActions = ['Call 112', 'Start Safety Journey', 'Share Location'];
@@ -112,13 +112,21 @@ export class AIService {
       lower === 'nearest police'
     ) {
       const liveLoc = await locationService.getCurrentLocation();
-      const coords = liveLoc?.coordinates || { latitude: 12.9716, longitude: 77.5946 };
+      const coords = liveLoc?.coordinates || null;
       const address = liveLoc?.address?.formattedAddress;
-      const places = await nearbyPlacesService.findNearbyPoliceStations(coords);
-      aiResponseText = nearbyPlacesService.formatPoliceResponse(places, address, coords);
+      const result = await nearbyPlacesService.findNearbyPoliceStationsWithStatus(coords);
+      aiResponseText = nearbyPlacesService.formatPoliceResponse(
+        result.places,
+        address,
+        coords || undefined,
+        result.status,
+        result.fallbackMapsUrl
+      );
       suggestedActions = ['Call 112', 'Directions', 'Share Location'];
-      if (places.length > 0) {
-        customDirectionsUrl = places[0].directionsUrl;
+      if (result.places.length > 0) {
+        customDirectionsUrl = result.places[0].directionsUrl;
+      } else if (result.fallbackMapsUrl) {
+        customDirectionsUrl = result.fallbackMapsUrl;
       }
     }
 
@@ -132,13 +140,21 @@ export class AIService {
       lower === 'nearby hospital'
     ) {
       const liveLoc = await locationService.getCurrentLocation();
-      const coords = liveLoc?.coordinates || { latitude: 12.9716, longitude: 77.5946 };
+      const coords = liveLoc?.coordinates || null;
       const address = liveLoc?.address?.formattedAddress;
-      const places = await nearbyPlacesService.findNearbyHospitals(coords);
-      aiResponseText = nearbyPlacesService.formatHospitalResponse(places, address, coords);
+      const result = await nearbyPlacesService.findNearbyHospitalsWithStatus(coords);
+      aiResponseText = nearbyPlacesService.formatHospitalResponse(
+        result.places,
+        address,
+        coords || undefined,
+        result.status,
+        result.fallbackMapsUrl
+      );
       suggestedActions = ['Call 108', 'First Aid', 'Directions'];
-      if (places.length > 0) {
-        customDirectionsUrl = places[0].directionsUrl;
+      if (result.places.length > 0) {
+        customDirectionsUrl = result.places[0].directionsUrl;
+      } else if (result.fallbackMapsUrl) {
+        customDirectionsUrl = result.fallbackMapsUrl;
       }
     }
 

@@ -7,7 +7,7 @@ import { AISafetyIntent } from '../types/ai.types';
 import { logger } from '../../../utils/logger';
 import { apiClient } from '../../../api/apiClient';
 
-export const AI_CHAT_TIMEOUT_MS = 10000;
+export const AI_CHAT_TIMEOUT_MS = 6000;
 
 export interface AIChatContext {
   lat?: number;

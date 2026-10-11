@@ -21,6 +21,7 @@ export interface AppButtonProps {
   onPress?: () => void;
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
+  testID?: string;
 }
 
 export function AppButton({
@@ -32,6 +33,7 @@ export function AppButton({
   onPress,
   children,
   style,
+  testID,
 }: AppButtonProps) {
   const isDisabled = disabled || loading;
   const sizeStyle = SIZE_STYLE[size];
@@ -39,6 +41,7 @@ export function AppButton({
 
   return (
     <Pressable
+      testID={testID}
       onPress={onPress}
       disabled={isDisabled}
       style={({ pressed }) => [

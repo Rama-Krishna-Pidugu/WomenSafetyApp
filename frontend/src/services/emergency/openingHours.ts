@@ -66,9 +66,10 @@ export function isOpenNow(openingHours: string | undefined, now: Date = new Date
       if (start === null || end === null) return undefined;
       if (days.includes(today)) {
         if (end > start ? minutes >= start && minutes < end : minutes >= start) {
-          return true;
+          todayOpen = true;
+        } else if (todayOpen === undefined) {
+          todayOpen = false;
         }
-        if (todayOpen === undefined) todayOpen = false;
       }
       if (end <= start && days.includes(yesterday) && minutes < end) {
         spillOver = true;
@@ -76,5 +77,6 @@ export function isOpenNow(openingHours: string | undefined, now: Date = new Date
     }
   }
   if (spillOver) return true;
+  if (todayOpen === false) return false;
   return todayOpen;
 }

@@ -104,4 +104,68 @@ describe('NearbyPlacesService', () => {
     expect(hospResp).toContain('HOSPITAL & MEDICAL AID');
     expect(hospResp).toContain('108');
   });
+
+  it('handles GPS failure with clear message and Maps fallback search', async () => {
+    const result = await nearbyPlacesService.findNearbyPoliceStationsWithStatus(null);
+    expect(result.status).toBe('NO_GPS');
+    expect(result.places).toEqual([]);
+    expect(result.fallbackMapsUrl).toContain('google.com/maps/search');
+
+    const formatted = nearbyPlacesService.formatPoliceResponse(result.places, undefined, undefined, result.status, result.fallbackMapsUrl);
+    expect(formatted).toContain('GPS location is currently unavailable');
+    expect(formatted).toContain('Fallback Maps Search');
+    expect(formatted).toContain('112 or 100');
+  });
+
+  it('handles Network / Overpass timeout error with honest message and Maps fallback', async () => {
+    const { emergencyServicesService } = require('../../../services/emergency/emergencyServicesService');
+    jest.spyOn(emergencyServicesService, 'getNearbyServices').mockRejectedValueOnce(new Error('Overpass timeout 504'));
+
+    const result = await nearbyPlacesService.findNearbyPoliceStationsWithStatus(mockCoords);
+    expect(result.status).toBe('NETWORK_ERROR');
+    expect(result.places).toEqual([]);
+    expect(result.errorMessage).toContain('Overpass timeout');
+    expect(result.fallbackMapsUrl).toContain('google.com/maps/search');
+
+    const formatted = nearbyPlacesService.formatPoliceResponse(result.places, 'MG Road', mockCoords, result.status, result.fallbackMapsUrl);
+    expect(formatted).toContain('network timeout or offline');
+    expect(formatted).toContain('Fallback Maps Search');
+  });
+
+  it('handles empty results (NO_RECORDS) without inventing fabricated stations', async () => {
+    const { emergencyServicesService } = require('../../../services/emergency/emergencyServicesService');
+    jest.spyOn(emergencyServicesService, 'getNearbyServices').mockResolvedValueOnce([]);
+
+    const result = await nearbyPlacesService.findNearbyPoliceStationsWithStatus(mockCoords);
+    expect(result.status).toBe('NO_RECORDS');
+    expect(result.places).toEqual([]);
+
+    const formatted = nearbyPlacesService.formatPoliceResponse(result.places, 'Rural Road', mockCoords, result.status, result.fallbackMapsUrl);
+    expect(formatted).toContain('No police stations found');
+    expect(formatted).toContain('112 or 100');
+  });
+
+  it('labels unnamed police stations gracefully instead of inventing fake names', async () => {
+    const { emergencyServicesService } = require('../../../services/emergency/emergencyServicesService');
+    jest.spyOn(emergencyServicesService, 'getNearbyServices').mockResolvedValueOnce([
+      {
+        id: 'node-999',
+        name: '',
+        type: 'POLICE',
+        latitude: 12.972,
+        longitude: 77.595,
+        distanceKm: 0.2,
+        source: 'openstreetmap',
+      },
+    ]);
+
+    const result = await nearbyPlacesService.findNearbyPoliceStationsWithStatus(mockCoords);
+    expect(result.status).toBe('SUCCESS');
+    expect(result.places.length).toBe(1);
+    expect(result.places[0].name).toBe('Police Station (Unnamed facility)');
+
+    const formatted = nearbyPlacesService.formatPoliceResponse(result.places, 'Indiranagar', mockCoords, result.status);
+    expect(formatted).toContain('Police Station (Unnamed facility)');
+    expect(formatted).toContain('200 m');
+  });
 });

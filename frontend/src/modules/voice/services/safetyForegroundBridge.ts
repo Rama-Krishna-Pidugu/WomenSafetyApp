@@ -16,6 +16,7 @@ export interface NativeVoiceTranscriptEvent {
   transcript: string;
   isFinal: boolean;
   language: string;
+  timestampMs?: number;
 }
 
 export interface NativeEmergencyKeywordEvent {
@@ -23,6 +24,7 @@ export interface NativeEmergencyKeywordEvent {
   transcript: string;
   language: string;
   confidence: number;
+  nativeDetectedAtMs?: number;
 }
 
 class SafetyForegroundBridge {

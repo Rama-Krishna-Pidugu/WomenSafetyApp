@@ -39,6 +39,23 @@ export class IntentAnalyzer {
 
     const lower = text.toLowerCase();
 
+    // Specific domain intent priority: First Aid and Police check before generic emergency keyword collision
+    if (lower.includes('first aid') || lower.includes('cpr')) {
+      return {
+        intent: 'FIRST_AID',
+        confidence: 0.95,
+        requiresImmediateEmergencyDispatch: false,
+      };
+    }
+
+    if (lower.includes('police') || lower.includes('thana') || lower.includes('cop')) {
+      return {
+        intent: 'POLICE_LOOKUP',
+        confidence: 0.95,
+        requiresImmediateEmergencyDispatch: false,
+      };
+    }
+
     for (const [intentKey, keywords] of Object.entries(INTENT_KEYWORD_MAP)) {
       if (keywords.some(kw => lower.includes(kw))) {
         const intent = intentKey as AISafetyIntent;

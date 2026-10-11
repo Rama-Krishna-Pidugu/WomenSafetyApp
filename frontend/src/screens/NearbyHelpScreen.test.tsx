@@ -14,34 +14,41 @@ jest.mock("../components/app/LiveTrackingMapView", () => {
   };
 });
 
-jest.mock("../services/emergency", () => ({
-  emergencyServicesService: {
-    getNearbyServices: jest.fn().mockResolvedValue([
-      {
-        id: "p-1",
-        name: "Indiranagar Police Station",
-        type: "POLICE",
-        latitude: 12.978,
-        longitude: 77.640,
-        address: "100 Feet Rd, Indiranagar",
-        phone: "+91 80 2294 2222",
-        distanceKm: 0.4,
-        source: "openstreetmap",
-      },
-      {
-        id: "h-2",
-        name: "Manipal Hospital Emergency",
-        type: "HOSPITAL",
-        latitude: 12.960,
-        longitude: 77.650,
-        address: "Old Airport Rd",
-        distanceKm: 1.2,
-        isOpen: true,
-        source: "openstreetmap",
-      },
-    ]),
-  },
-}));
+jest.mock("../services/emergency", () => {
+  const actual = jest.requireActual("../services/emergency");
+  const mockServices = [
+    {
+      id: "p-1",
+      name: "Indiranagar Police Station",
+      type: "POLICE",
+      latitude: 12.978,
+      longitude: 77.640,
+      address: "100 Feet Rd, Indiranagar",
+      phone: "+91 80 2294 2222",
+      distanceKm: 0.4,
+      source: "openstreetmap",
+    },
+    {
+      id: "h-2",
+      name: "Manipal Hospital Emergency",
+      type: "HOSPITAL",
+      latitude: 12.960,
+      longitude: 77.650,
+      address: "Old Airport Rd",
+      distanceKm: 1.2,
+      isOpen: true,
+      source: "openstreetmap",
+      metadata: { openingHours: "24/7" },
+    },
+  ];
+  return {
+    ...actual,
+    emergencyServicesService: {
+      getNearbyServices: jest.fn().mockResolvedValue(mockServices),
+      search: jest.fn().mockResolvedValue({ services: mockServices, stale: false, fetchedAt: Date.now() }),
+    },
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -53,9 +60,9 @@ describe("NearbyHelpScreen (Module 13)", () => {
 
     expect(screen.getByText("Nearby help")).toBeTruthy();
     expect(screen.getByText("All")).toBeTruthy();
-    expect(screen.getByText("Police")).toBeTruthy();
+    expect(screen.getAllByText("Police").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Hospitals")).toBeTruthy();
-    expect(screen.getByText("Ambulance")).toBeTruthy();
+    expect(screen.getAllByText("Ambulance").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Women Support")).toBeTruthy();
     expect(screen.getByText("NGOs")).toBeTruthy();
     expect(screen.getByText("Transport")).toBeTruthy();

@@ -26,18 +26,33 @@ export const DEFAULT_KEYWORD_DICTIONARY: EmergencyKeywordDictionary = {
     'Call Police',
     'I am in danger',
     'Someone is following me',
+    'Danger',
   ],
   'te-IN': [
     'సహాయం',
     'నన్ను కాపాడండి',
+    'కాపాడండి',
     'ప్రమాదం',
     'పోలీసులకు కాల్ చేయండి',
+    'sahayam',
+    'kapadandi',
+    'nannu kapadandi',
+    'pramadam',
+    'police ki call cheyandi',
   ],
   'hi-IN': [
     'बचाओ',
     'मदद',
+    'मदद करो',
     'पुलिस को बुलाओ',
     'मैं खतरे में हूँ',
+    'खतरा',
+    'bachao',
+    'madad',
+    'madad karo',
+    'police ko bulao',
+    'khatra',
+    'danger',
   ],
 };
 
@@ -116,9 +131,10 @@ export const evaluateKeywordMatch = (
     };
   }
 
-  const targetKeywords = dictionary[language] || dictionary['en-US'];
+  const targetKeywords = dictionary[language] || dictionary['en-US'] || [];
   let bestMatchKeyword: string | null = null;
   let highestConfidence = 0.0;
+  let matchedLanguage: SupportedLanguage = language;
 
   for (const keyword of targetKeywords) {
     const normalizedKeyword = normalizeText(keyword);
@@ -130,12 +146,28 @@ export const evaluateKeywordMatch = (
     }
   }
 
+  // Cross-language fallback check (e.g. user speaks "bachao" or "help" when locale is te-IN or en-US)
+  if (highestConfidence < 0.9) {
+    for (const [langKey, keywords] of Object.entries(dictionary) as [SupportedLanguage, string[]][]) {
+      if (langKey === language) continue;
+      for (const keyword of keywords) {
+        const normalizedKeyword = normalizeText(keyword);
+        const score = calculateMatchScore(normalizedInput, normalizedKeyword);
+        if (score > highestConfidence) {
+          highestConfidence = score;
+          bestMatchKeyword = keyword;
+          matchedLanguage = langKey;
+        }
+      }
+    }
+  }
+
   const isDetected = highestConfidence >= confidenceThreshold;
 
   return {
     detected: isDetected,
     keyword: isDetected ? bestMatchKeyword : null,
     confidence: highestConfidence,
-    language,
+    language: matchedLanguage,
   };
 };

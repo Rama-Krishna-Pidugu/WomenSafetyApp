@@ -67,9 +67,16 @@ import { NativeEmergencyModule } from "../modules/EmergencyModule";
 import { useVoiceState } from "../context/VoiceContext";
 import { useJourney } from "../context/JourneyContext";
 import { journeyService } from "../modules/safetyMode/services/journeyService";
-import { searchDestinations, getRecentDestinations, rememberDestination } from "../modules/safetyMode/services/placeSearchService";
+import {
+  searchDestinations,
+  getRecentDestinations,
+  rememberDestination,
+  reverseGeocodeOsm,
+} from "../modules/safetyMode/services/placeSearchService";
+import { MapPicker } from "../components/app/MapPicker";
 import { safeRouteService } from "../modules/location/services/safeRouteService";
 import { locationService } from "../modules/location/services/locationService";
+import { requestMicrophonePermissions } from "../modules/voice/services/voicePermissions";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
 import {
   JourneyConfig,
@@ -120,6 +127,7 @@ export function JourneyDestinationScreen({
   const [searching, setSearching] = useState(false);
   const [searched, setSearched] = useState(false);
   const [picked, setPicked] = useState<JourneyDestination | null>(null);
+  const [showMapPicker, setShowMapPicker] = useState(false);
   const nearRef = useRef<{ lat: number; lng: number } | undefined>(undefined);
 
   useEffect(() => {
@@ -165,6 +173,28 @@ export function JourneyDestinationScreen({
     onPicked?.(place);
   };
 
+  const handleMapPick = (coords: { lat: number; lng: number }) => {
+    setShowMapPicker(false);
+    const initialName = `Map Pin (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+    const customPlace: JourneyDestination = {
+      id: `osm-${coords.lat.toFixed(5)}-${coords.lng.toFixed(5)}`,
+      name: initialName,
+      address: "Chosen on OpenStreetMap",
+      lat: coords.lat,
+      lng: coords.lng,
+    };
+    pick(customPlace);
+    void reverseGeocodeOsm(coords.lat, coords.lng).then((res) => {
+      if (res?.name) {
+        pick({
+          ...customPlace,
+          name: res.name,
+          address: res.address || customPlace.address,
+        });
+      }
+    });
+  };
+
   const list = query.trim().length >= 2 ? results : recent;
 
   return (
@@ -190,6 +220,15 @@ export function JourneyDestinationScreen({
             returnKeyType="search"
           />
         </View>
+
+        <Pressable
+          testID="btn-pick-on-osm"
+          style={styles.osmPickBtn}
+          onPress={() => setShowMapPicker(true)}
+        >
+          <MapPin size={16} color={colors.primary} />
+          <Text style={styles.osmPickBtnText}>Pick destination on OpenStreetMap</Text>
+        </Pressable>
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
@@ -199,7 +238,7 @@ export function JourneyDestinationScreen({
           <Text style={styles.placeDetail}>No places found. Try a different name or add the area.</Text>
         ) : null}
         {!searching && !searched && recent.length === 0 && query.trim().length < 2 ? (
-          <Text style={styles.placeDetail}>Type a place or address to set your destination.</Text>
+          <Text style={styles.placeDetail}>Type a place or address, or tap the button above to pick on OpenStreetMap.</Text>
         ) : null}
         <View style={styles.placesList}>
           {list.map((p) => {
@@ -239,6 +278,13 @@ export function JourneyDestinationScreen({
           Continue
         </AppButton>
       </View>
+
+      <MapPicker
+        open={showMapPicker}
+        initial={nearRef.current ?? { lat: 12.9716, lng: 77.5946 }}
+        onPick={handleMapPick}
+        onClose={() => setShowMapPicker(false)}
+      />
     </View>
   );
 }
@@ -514,9 +560,15 @@ function SafetyModeVoiceCard() {
 export function JourneyConsentScreen({
   onBack,
   onStart,
+  isStarting = false,
+  errorMessage = null,
+  onRetry,
 }: {
   onBack?: () => void;
   onStart?: () => void;
+  isStarting?: boolean;
+  errorMessage?: string | null;
+  onRetry?: () => void;
 }) {
   const PROMISES = [
     { icon: Eye, title: "We're watching over you", body: "From the moment you start until you arrive, your route is checked continuously." },
@@ -553,8 +605,27 @@ export function JourneyConsentScreen({
         </View>
       </ScrollView>
 
+      {errorMessage ? (
+        <View style={styles.consentErrorBox} testID="journey-start-error">
+          <AlertCircle size={16} color={colors.emergency} />
+          <Text style={styles.consentErrorText}>{errorMessage}</Text>
+          {onRetry ? (
+            <Pressable onPress={onRetry} style={styles.retryBtn}>
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       <View style={styles.footer}>
-        <AppButton onPress={onStart}>Start monitored journey</AppButton>
+        <AppButton
+          testID="start-journey-button"
+          onPress={onStart}
+          loading={isStarting}
+          disabled={isStarting}
+        >
+          {isStarting ? "Starting monitored journey..." : "Start monitored journey"}
+        </AppButton>
       </View>
     </View>
   );
@@ -1267,6 +1338,9 @@ export function SafetyModeScreen({
   const [selectedDestination, setSelectedDestination] = useState<JourneyDestination | null>(null);
   const [selectedTransport, setSelectedTransport] = useState<TransportMode>("cab");
   const [selectedContacts, setSelectedContacts] = useState<JourneyContact[]>([]);
+  const [isStarting, setIsStarting] = useState(false);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const isStartingRef = useRef(false);
 
   useEffect(() => {
     if (isJourneyActive && step !== "active" && step !== "summary") {
@@ -1274,22 +1348,73 @@ export function SafetyModeScreen({
     }
   }, [isJourneyActive]);
 
-  const handleStart = async () => {
-    if (!selectedDestination) {
+  const executeStart = async (destination = selectedDestination) => {
+    if (!destination) {
       setStep("destination");
       return;
     }
     const config: JourneyConfig = {
-      destination: selectedDestination,
+      destination,
       transport: selectedTransport,
       contacts: selectedContacts,
     };
     try {
+      isStartingRef.current = true;
+      setIsStarting(true);
+      setStartupError(null);
       await startJourney(config);
       setStep("active");
-    } catch (err) {
-      Alert.alert("Could not start journey", err instanceof Error ? err.message : "Please check location access and try again.");
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : "Please check location and service access and try again.";
+      setStartupError(msg);
+      Alert.alert("Could not start journey", msg, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Retry", onPress: () => void executeStart(destination) },
+      ]);
+    } finally {
+      setIsStarting(false);
+      isStartingRef.current = false;
     }
+  };
+
+  const handleStart = async () => {
+    if (isStartingRef.current) return;
+    if (!selectedDestination) {
+      setStep("destination");
+      return;
+    }
+
+    setStartupError(null);
+
+    // Verify microphone permission before launching native services
+    try {
+      const micPerm = await requestMicrophonePermissions();
+      if (!micPerm.granted) {
+        Alert.alert(
+          "Microphone Permission Required",
+          micPerm.message || "WomenSafty requires microphone access to detect emergency keywords during your journey.",
+          [
+            { text: "Cancel", style: "cancel" },
+            {
+              text: "Grant & Continue",
+              onPress: async () => {
+                const retryPerm = await requestMicrophonePermissions();
+                if (retryPerm.granted) {
+                  await executeStart();
+                } else {
+                  setStartupError("Microphone permission was denied. Please grant permission in settings to monitor your journey.");
+                }
+              },
+            },
+          ]
+        );
+        return;
+      }
+    } catch {
+      // Proceed with execution if check throws
+    }
+
+    await executeStart();
   };
 
   const handleEnd = () => {
@@ -1313,7 +1438,15 @@ export function SafetyModeScreen({
     );
   }
   if (step === "consent") {
-    return <JourneyConsentScreen onBack={() => setStep("contacts")} onStart={handleStart} />;
+    return (
+      <JourneyConsentScreen
+        onBack={() => setStep("contacts")}
+        onStart={handleStart}
+        isStarting={isStarting}
+        errorMessage={startupError}
+        onRetry={handleStart}
+      />
+    );
   }
   if (step === "active") {
     return <JourneyActiveScreen onEnd={handleEnd} onSos={onSos} onBack={onDone} />;
@@ -1352,6 +1485,53 @@ const styles = StyleSheet.create({
   },
   searchText: { fontSize: 15 },
   searchInput: { flex: 1, color: colors.foreground, padding: 0 },
+  osmPickBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: `${colors.primary}12`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}30`,
+    borderRadius: radii.xl,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    marginTop: 10,
+    gap: 8,
+  },
+  osmPickBtnText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: colors.primary,
+  },
+  consentErrorBox: {
+    marginHorizontal: 32,
+    marginBottom: 12,
+    padding: 12,
+    backgroundColor: `${colors.emergency}15`,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: `${colors.emergency}35`,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  consentErrorText: {
+    flex: 1,
+    fontSize: 13,
+    color: colors.emergency,
+    lineHeight: 18,
+  },
+  retryBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: colors.emergency,
+    borderRadius: radii.md,
+  },
+  retryBtnText: {
+    color: "#fff",
+    fontSize: 12,
+    fontWeight: "700",
+  },
   textForeground: { color: colors.foreground, fontWeight: "500" },
   textMuted: { color: colors.mutedForeground },
   scroll: { flex: 1 },

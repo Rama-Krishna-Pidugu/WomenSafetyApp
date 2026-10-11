@@ -16,7 +16,8 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Vibration } from 'react-native';
+import { Vibration, Platform } from 'react-native';
+import { emergencyService } from '../../../services/emergencyService';
 import {
   ActiveJourney,
   JourneyConfig,
@@ -180,6 +181,9 @@ export class JourneyService {
     safetyForegroundBridge.onEmergencyKeyword(async (data) => {
       if (!this.isActive() || !this.activeJourney) return;
       const confidence = data.confidence || 0.95;
+      const transitMs = (data as any).nativeDetectedAtMs ? Date.now() - (data as any).nativeDetectedAtMs : 0;
+      logger.info(`[VoiceTriggerTiming] Keyword "${data.keyword}" native->JS bridge latency: ${transitMs}ms`);
+
       const decision = this.gate.observe({ detected: true, confidence }, Date.now());
       if (decision !== 'trigger') {
         logger.info(`[JourneyService] Native keyword "${data.keyword}" (${Math.round(confidence * 100)}%) awaiting confirmation.`);
@@ -190,6 +194,7 @@ export class JourneyService {
         recognizedText: data.transcript,
         confidence,
         language: (data.language as SupportedLanguage) || 'en-US',
+        nativeDetectedAtMs: (data as any).nativeDetectedAtMs,
       });
     });
 
@@ -207,80 +212,96 @@ export class JourneyService {
 
   // ─── Journey Lifecycle ──────────────────────────────────────────────────────
 
+  private inFlightStartPromise: Promise<ActiveJourney> | null = null;
+
   public async startJourney(config: JourneyConfig, userId: string, language?: SupportedLanguage): Promise<ActiveJourney> {
-    if (this.activeJourney) {
-      logger.warn('[JourneyService] startJourney called while a journey is active; ending the previous one.');
-      this.endJourney('CANCELLED');
+    if (this.inFlightStartPromise) {
+      logger.info('[JourneyService] startJourney already in flight; returning pending promise.');
+      return this.inFlightStartPromise;
     }
 
-    const dest = config.destination;
-    if (typeof dest.lat !== 'number' || typeof dest.lng !== 'number') {
-      throw new Error('Journey destination needs coordinates (lat/lng).');
+    const promise = (async () => {
+        if (this.activeJourney) {
+          logger.warn('[JourneyService] startJourney called while a journey is active; ending the previous one.');
+          this.endJourney('CANCELLED');
+        }
+
+        const dest = config.destination;
+        if (typeof dest.lat !== 'number' || typeof dest.lng !== 'number') {
+          throw new Error('Journey destination needs coordinates (lat/lng).');
+        }
+
+        this.currentUserId = await this.resolveUserId(userId);
+        const journeyId = `journey_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const startedAt = new Date().toISOString();
+
+        // Origin = current position.
+        const here = await locationService.getCurrentLocation();
+        if (!here) throw new Error('Current location unavailable; please check GPS permissions and try again.');
+        const origin = { lat: here.coordinates.latitude, lng: here.coordinates.longitude };
+
+        // Planned route: safeRouteService, else a straight line with a speed-based ETA.
+        const { route, durationS } = await this.planRoute(origin, { lat: dest.lat, lng: dest.lng }, dest.name, config.transport);
+        const plannedEtaMs = Date.now() + durationS * 1000;
+
+        // Thresholds: defaults <- per-journey overrides, then replaced by the server's merged set.
+        let thresholds = mergeThresholds(config.thresholds);
+
+        const started = await journeyApi.start({
+          id: journeyId,
+          destination: { name: dest.name, lat: dest.lat, lng: dest.lng },
+          origin,
+          route,
+          planned_eta_at: new Date(plannedEtaMs).toISOString(),
+          notify_contact_ids: config.contacts.map((c) => c.id),
+          thresholds: config.thresholds as Record<string, number> | undefined,
+        });
+        if (started?.thresholds) thresholds = mergeThresholds(thresholds, started.thresholds);
+
+        let trackingUrl: string | null = started?.tracking?.url ?? null;
+        if (!trackingUrl) {
+          try {
+            trackingUrl = await getOfflineShareUrl(journeyId);
+          } catch {
+            trackingUrl = null;
+          }
+        }
+
+        this.persisted = {
+          journeyId,
+          config,
+          startedAt,
+          origin,
+          destination: { name: dest.name, lat: dest.lat, lng: dest.lng },
+          route,
+          plannedEtaMs,
+          plannedDurationS: durationS,
+          trackingUrl,
+          thresholds,
+          startSmsSent: false,
+          sosTriggered: false,
+        };
+
+        logger.info(
+          `[JourneyService] Journey started | id: ${journeyId} | destination: ${dest.name} | contacts: ${config.contacts.length} | server: ${started ? 'ok' : 'offline/queued'}`
+        );
+
+        await this.activate(this.persisted, language);
+
+        // ONE SMS to the chosen contacts at journey start.
+        void this.sendStartSms();
+
+        await this.persist();
+        this.notifyListeners();
+        return this.activeJourney as unknown as ActiveJourney;
+    })();
+
+    this.inFlightStartPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      this.inFlightStartPromise = null;
     }
-
-    this.currentUserId = await this.resolveUserId(userId);
-    const journeyId = `journey_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const startedAt = new Date().toISOString();
-
-    // Origin = current position.
-    const here = await locationService.getCurrentLocation();
-    if (!here) throw new Error('Current location unavailable; cannot plan a journey.');
-    const origin = { lat: here.coordinates.latitude, lng: here.coordinates.longitude };
-
-    // Planned route: safeRouteService, else a straight line with a speed-based ETA.
-    const { route, durationS } = await this.planRoute(origin, { lat: dest.lat, lng: dest.lng }, dest.name, config.transport);
-    const plannedEtaMs = Date.now() + durationS * 1000;
-
-    // Thresholds: defaults <- per-journey overrides, then replaced by the server's merged set.
-    let thresholds = mergeThresholds(config.thresholds);
-
-    const started = await journeyApi.start({
-      id: journeyId,
-      destination: { name: dest.name, lat: dest.lat, lng: dest.lng },
-      origin,
-      route,
-      planned_eta_at: new Date(plannedEtaMs).toISOString(),
-      notify_contact_ids: config.contacts.map((c) => c.id),
-      thresholds: config.thresholds as Record<string, number> | undefined,
-    });
-    if (started?.thresholds) thresholds = mergeThresholds(thresholds, started.thresholds);
-
-    let trackingUrl: string | null = started?.tracking?.url ?? null;
-    if (!trackingUrl) {
-      try {
-        trackingUrl = await getOfflineShareUrl(journeyId);
-      } catch {
-        trackingUrl = null;
-      }
-    }
-
-    this.persisted = {
-      journeyId,
-      config,
-      startedAt,
-      origin,
-      destination: { name: dest.name, lat: dest.lat, lng: dest.lng },
-      route,
-      plannedEtaMs,
-      plannedDurationS: durationS,
-      trackingUrl,
-      thresholds,
-      startSmsSent: false,
-      sosTriggered: false,
-    };
-
-    logger.info(
-      `[JourneyService] Journey started | id: ${journeyId} | destination: ${dest.name} | contacts: ${config.contacts.length} | server: ${started ? 'ok' : 'offline/queued'}`
-    );
-
-    await this.activate(this.persisted, language);
-
-    // ONE SMS to the chosen contacts at journey start.
-    void this.sendStartSms();
-
-    await this.persist();
-    this.notifyListeners();
-    return this.activeJourney as unknown as ActiveJourney;
   }
 
   /** Called on app start: restore an interrupted journey without re-sending the start SMS/POST. */
@@ -777,15 +798,30 @@ export class JourneyService {
     recognizedText: string;
     confidence: number;
     language: SupportedLanguage;
+    nativeDetectedAtMs?: number;
   }): Promise<void> {
     const j = this.activeJourney;
     if (!j || this.sosPending) return;
-    logger.warn(`[JourneyService] Voice distress "${opts.keyword}" (${Math.round(opts.confidence * 100)}%) -> SOS countdown.`);
+    const latencyMs = opts.nativeDetectedAtMs ? Date.now() - opts.nativeDetectedAtMs : 0;
+    logger.warn(`[VoiceTriggerTiming] Voice SOS distress activated: "${opts.keyword}" (${Math.round(opts.confidence * 100)}%) in ${latencyMs}ms total latency.`);
     const f = this.lastFix;
+
+    // Immediately notify emergencyService so EmergencyContext is updated
+    void emergencyService.triggerEmergency('VOICE', {
+      detectedKeyword: opts.keyword,
+      recognizedText: opts.recognizedText,
+      confidence: opts.confidence,
+      language: opts.language,
+      location: f ? { latitude: f.lat, longitude: f.lng, address: 'Live Journey Fix' } : undefined,
+      journeyId: j.journeyId,
+    }).catch((err) => {
+      logger.warn('[JourneyService] emergencyService notification note:', err);
+    });
+
     void journeyApi.event(j.journeyId, {
       type: 'JOURNEY_VOICE_DISTRESS',
       severity: 'HIGH',
-      data: { keyword: opts.keyword, confidence: opts.confidence, language: opts.language, lat: f?.lat, lng: f?.lng },
+      data: { keyword: opts.keyword, confidence: opts.confidence, language: opts.language, lat: f?.lat, lng: f?.lng, latencyMs },
     });
     this.uploader?.add({
       signal: 'VOICE_DISTRESS',
@@ -866,9 +902,12 @@ export class JourneyService {
       queuedCalls: j.monitoring?.queuedCalls ?? 0,
     };
     j.monitoring = m;
-    void getQueuedCount().then((n) => {
-      if (this.activeJourney?.monitoring) this.activeJourney.monitoring.queuedCalls = n;
-    });
+    const countPromise = getQueuedCount();
+    if (countPromise && typeof countPromise.then === 'function') {
+      void countPromise.then((n) => {
+        if (this.activeJourney?.monitoring) this.activeJourney.monitoring.queuedCalls = n;
+      });
+    }
   }
 
   private clearTimers(): void {
