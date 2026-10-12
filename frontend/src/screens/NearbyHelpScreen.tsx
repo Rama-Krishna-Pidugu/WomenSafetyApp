@@ -110,23 +110,27 @@ export function NearbyHelpScreen({
   const insets = useSafeAreaInsets();
 
   const acquireLocation = useCallback(async () => {
-    setLocationStatus("checking");
-    try {
-      const granted = await locationService.requestPermissions();
-      if (!granted) {
-        setUserLocation(null);
-        setLocationStatus("denied");
-        return;
-      }
-      const loc = await locationService.getCurrentLocation();
-      if (loc?.coordinates) {
-        setUserLocation({ lat: loc.coordinates.latitude, lng: loc.coordinates.longitude });
-        setLocationStatus("ready");
-      } else {
-        setUserLocation(null);
-        setLocationStatus("unavailable");
-      }
-    } catch {
+    const granted = await locationService.requestPermissions();
+    console.log("[NearbyHelp] Permission granted:", granted);
+
+    if (!granted) {
+      setUserLocation(null);
+      setLocationStatus("denied");
+      return;
+    }
+
+    const loc = await locationService.getCurrentLocation();
+    console.log("[NearbyHelp] GPS result:", JSON.stringify(loc));
+
+    if (loc?.coordinates) {
+      console.log("[NearbyHelp] Coordinates:", loc.coordinates.latitude, loc.coordinates.longitude);
+      setUserLocation({
+        lat: loc.coordinates.latitude,
+        lng: loc.coordinates.longitude,
+      });
+      setLocationStatus("ready");
+    } else {
+      console.warn("[NearbyHelp] No GPS coordinates returned");
       setUserLocation(null);
       setLocationStatus("unavailable");
     }
