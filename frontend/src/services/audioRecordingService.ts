@@ -46,7 +46,10 @@ interface ActiveSession {
 }
 
 let currentSession: ActiveSession | null = null;
-let starting = false;
+/** The start() call currently awaiting permissions / recorder preparation (cancellable by stop()). */
+let pendingStart: { cancelled: boolean } | null = null;
+
+const ROTATE_RETRY_MS = 5000;
 
 function reportFailure(incidentId: string, reason: string, extra: Record<string, unknown> = {}): void {
   console.warn(`[AudioRecordingService] ${reason}`);
@@ -59,14 +62,39 @@ function reportFailure(incidentId: string, reason: string, extra: Record<string,
   });
 }
 
-async function beginSegment(session: ActiveSession): Promise<void> {
+/** Best-effort stop/release of a recorder nobody will ever collect a file from. */
+async function discardRecorder(recorder: any): Promise<void> {
+  try {
+    await recorder?.stop?.();
+  } catch {
+    /* never started */
+  }
+  try {
+    recorder?.release?.();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Returns false (and records nothing) if `token` was cancelled while the recorder was preparing. */
+async function beginSegment(session: ActiveSession, token?: { cancelled: boolean }): Promise<boolean> {
   const recorder = new AudioModule.AudioRecorder(RecordingPresets.HIGH_QUALITY);
-  await recorder.prepareToRecordAsync();
+  try {
+    await recorder.prepareToRecordAsync();
+  } catch (err) {
+    await discardRecorder(recorder);
+    throw err;
+  }
+  if (token?.cancelled) {
+    await discardRecorder(recorder);
+    return false;
+  }
   recorder.record();
   session.recorder = recorder;
   session.segmentStartMs = Date.now();
   session.currentUri = recorder.uri ?? null;
   session.rotateTimer = setTimeout(() => void rotate(session), AUDIO_SEGMENT_SECONDS * 1000);
+  return true;
 }
 
 /** Stops the current recorder and returns the finished, hashed + queued segment (or null on failure). */
@@ -144,12 +172,17 @@ async function rotate(session: ActiveSession): Promise<void> {
     if (currentSession !== session) return;
     await finishSegment(session);
     session.segmentIndex += 1;
+    if (currentSession !== session) return;
     try {
       await beginSegment(session);
     } catch (err) {
       reportFailure(session.incidentId, `Could not start next audio segment: ${String(err)}`, {
         segment: session.segmentIndex,
       });
+      // Never leave the microphone dark for the rest of the SOS: try again shortly.
+      if (currentSession === session && !session.rotateTimer) {
+        session.rotateTimer = setTimeout(() => void rotate(session), ROTATE_RETRY_MS);
+      }
     }
   });
   await session.busy;
@@ -161,10 +194,14 @@ async function rotate(session: ActiveSession): Promise<void> {
  */
 export async function startSosAudioRecording(incidentId: string): Promise<string | null> {
   if (currentSession) return currentSession.currentUri ?? "";
-  if (starting) return null;
-  starting = true;
+  if (pendingStart && !pendingStart.cancelled) return null;
+  // stopSosAudioRecording() flips `cancelled`; every await below re-checks it so a late start
+  // can never leave an orphan recorder running.
+  const token = { cancelled: false };
+  pendingStart = token;
   try {
     const perm = await requestRecordingPermissionsAsync();
+    if (token.cancelled) return null;
     if (!perm?.granted) {
       reportFailure(incidentId, "Microphone permission denied");
       return null;
@@ -179,6 +216,7 @@ export async function startSosAudioRecording(incidentId: string): Promise<string
     } catch (err) {
       console.warn("[AudioRecordingService] setAudioModeAsync failed (continuing):", err);
     }
+    if (token.cancelled) return null;
 
     const session: ActiveSession = {
       incidentId,
@@ -191,7 +229,15 @@ export async function startSosAudioRecording(incidentId: string): Promise<string
       currentUri: null,
       busy: Promise.resolve(),
     };
-    await beginSegment(session);
+    const began = await beginSegment(session, token);
+    if (!began || token.cancelled) {
+      // stop() arrived while the recorder was preparing/starting: tear it down, keep nothing running.
+      if (session.rotateTimer) clearTimeout(session.rotateTimer);
+      session.rotateTimer = null;
+      await discardRecorder(session.recorder);
+      session.recorder = null;
+      return null;
+    }
     currentSession = session;
 
     void emitIncidentEvent({
@@ -205,7 +251,7 @@ export async function startSosAudioRecording(incidentId: string): Promise<string
     reportFailure(incidentId, `Failed to start audio recording: ${String(err)}`);
     return null;
   } finally {
-    starting = false;
+    if (pendingStart === token) pendingStart = null;
   }
 }
 
@@ -218,6 +264,7 @@ export function isAudioRecordingActive(): boolean {
  * (with `.segments` listing all segments), or null if nothing was recorded.
  */
 export async function stopSosAudioRecording(): Promise<AudioRecordingResult | null> {
+  if (pendingStart) pendingStart.cancelled = true; // a start still awaiting permissions/prepare aborts itself
   const session = currentSession;
   if (!session) return null;
   currentSession = null;

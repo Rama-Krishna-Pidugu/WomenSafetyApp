@@ -2,12 +2,12 @@
  * Module 19 — Incident Timeline Service
  *
  * Primary source: FastAPI Backend (`/api/v1/incidents/{incidentId}/timeline`)
- * with offline queueing via IncidentSyncService, with fallback to local/mock data.
+ * with offline queueing via IncidentSyncService. Returns an empty list when the
+ * backend has no events or is unreachable (no fabricated events).
  */
 
 import { incidentSyncService } from "../services/incidentSyncService";
 import { IncidentEventPayload, IncidentEventRecord } from "./incidentEvents";
-import { getMockTimelineEvents } from "./mockTimeline";
 
 export async function fetchIncidentTimeline(incidentId: string): Promise<IncidentEventRecord[]> {
   try {
@@ -27,11 +27,10 @@ export async function fetchIncidentTimeline(incidentId: string): Promise<Inciden
       }));
     }
   } catch (err) {
-    console.warn("[timelineService] Backend query failed, falling back:", err);
+    console.warn("[timelineService] Backend query failed:", err);
   }
 
-  // 2. Fallback to mock data for dev mode
-  return getMockTimelineEvents(incidentId);
+  return [];
 }
 
 /**

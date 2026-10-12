@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import * as Contacts from "expo-contacts/legacy";
-import { PhoneContact } from "../data/mock";
+import { PhoneContact } from "../data/contactTypes";
 import { contactStorageService } from "../services/contactStorageService";
 import { API_BASE_URL } from "../api/config";
 import { getMyProfile } from "../services/profileService";
@@ -32,7 +32,7 @@ export function normalizeRelationship(value?: string | null, fallback: Relations
 
 
 export function formatContact(raw: any, relation: string = "OTHER"): PhoneContact {
-  const name = raw.name || [raw.firstName, raw.lastName].filter(Boolean).join(" ") || "Contact";
+  const name = raw.name || [raw.firstName, raw.lastName].filter(Boolean).join(" ") || "Unnamed contact";
   const words = name.trim().split(/\s+/);
   const initials = (
     words.length > 1
@@ -51,7 +51,7 @@ export function formatContact(raw: any, relation: string = "OTHER"): PhoneContac
     id: raw.id || `c_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     name,
     initials,
-    phone: phone || "No number",
+    phone,
     relation: normalizeRelationship(raw.relationship || raw.relation || relation),
     priority: raw.priority ?? undefined,
   };
@@ -78,6 +78,7 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
       const formatted: PhoneContact[] = data.map((item: any) => ({
         ...formatContact(item, item.relationship),
         priority: item.priority ?? undefined,
+        serverId: item.id,
       }));
       setContacts(formatted);
       await contactStorageService.saveEmergencyContacts(formatted);
@@ -164,7 +165,8 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
       });
       if (data && data.length > 0) {
         const formatted = data
-          .filter((c) => c.name || c.firstName || c.phoneNumbers?.length)
+          // A contact without a phone number cannot be alerted: skip it.
+          .filter((c) => c.phoneNumbers?.some((p) => !!(p.number || p.digits)))
           .map((c) => formatContact(c));
         setDeviceContacts(formatted);
         return formatted;
@@ -186,6 +188,10 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
         const picked = await Contacts.presentContactPickerAsync();
         if (picked) {
           const formatted = formatContact(picked);
+          if (!formatted.phone) {
+            setError("That contact has no phone number. Pick one with a number.");
+            return null;
+          }
           return formatted;
         }
       }
@@ -203,13 +209,17 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
         setError("Maximum limit of 5 emergency contacts reached.");
         return false;
       }
+      if (!contact.phone || !contact.phone.trim()) {
+        setError("This contact has no phone number.");
+        return false;
+      }
       const exists = contacts.some((c) => c.id === contact.id || (c.phone && c.phone === contact.phone));
       if (exists) return false;
 
       const profile = await getMyProfile();
       const priorityNum = priority ?? contacts.length + 1;
       const normalizedRelationship = normalizeRelationship(relationship, "FRIEND");
-      const updatedContact = { ...contact, relation: normalizedRelationship, priority: priorityNum };
+      const updatedContact: PhoneContact = { ...contact, relation: normalizedRelationship, priority: priorityNum };
 
       if (profile?.id) {
         try {
@@ -228,6 +238,10 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
             const body = await response.text().catch(() => "");
             setError("Couldn't save this contact online - it's stored on this device for now.");
             console.warn(`Could not save contact to backend (${response.status}):`, body);
+          } else {
+            // Keep the SERVER id: update/delete must address the backend row, not the device contact.
+            const saved = await response.json().catch(() => null);
+            if (saved?.id) updatedContact.serverId = String(saved.id);
           }
         } catch (err) {
           setError("Couldn't save this contact online - it's stored on this device for now.");
@@ -253,9 +267,9 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
       const updatedContact = { ...existing, relation, priority };
 
       const profile = await getMyProfile();
-      if (profile?.id && !id.startsWith("c_")) {
+      if (profile?.id && existing.serverId) {
         try {
-          const response = await fetch(`${API_BASE_URL}/emergency/contacts/${id}`, {
+          const response = await fetch(`${API_BASE_URL}/emergency/contacts/${existing.serverId}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json", ...(await getAuthHeader()) },
             body: JSON.stringify({
@@ -283,10 +297,11 @@ export function useEmergencyContacts(initialContacts: PhoneContact[] = [], optio
 
   const removeContact = useCallback(
     async (id: string) => {
+      const existing = contacts.find((c) => c.id === id);
       const profile = await getMyProfile();
-      if (profile?.id && !id.startsWith("c_")) {
+      if (profile?.id && existing?.serverId) {
         try {
-          const response = await fetch(`${API_BASE_URL}/emergency/contacts/${id}`, {
+          const response = await fetch(`${API_BASE_URL}/emergency/contacts/${existing.serverId}`, {
             method: "DELETE",
             headers: await getAuthHeader(),
           });

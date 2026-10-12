@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, Query
 
 from app.api.v1.admin.auth import require_admin
-from app.api.v1.admin.router import _count, _iso_ago
+from app.api.v1.admin.router import PAGE_SIZE, _count, _iso_ago, paged_rows
 from app.api.v1.admin.timeline import _title
 from app.api.v1.incidents.errors import to_http_error
 from app.core.config import settings
@@ -22,7 +22,8 @@ from app.repositories.incident_repository import get_client
 from app.services.system_log import MODULE_LABELS, MODULE_WATCHDOG
 from app.services.timeline_categories import LIVE_STATUSES, TEAM_RESPONSES, _ts, response_status
 
-router = APIRouter(prefix="/admin", tags=["Admin Module"])
+# No prefix: this router is included into the /admin router (a second prefix would double it to /admin/admin).
+router = APIRouter(tags=["Admin Module"])
 
 HOTSPOT_MIN_USERS = 3
 ROW_CAP = 20000
@@ -36,9 +37,17 @@ FAILED = {"FAILED", "ERROR", "UNDELIVERED"}
 RESOLVED = {"RESOLVED", "CLOSED"}
 
 
-def _rows(table: str, columns: str, build=None, limit: int = ROW_CAP) -> List[Dict[str, Any]]:
-    """Optional-table safe select: a missing table or column yields no rows instead of a 500."""
+def _rows(table: str, columns: str, build=None, limit: int = ROW_CAP, meta: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Optional-table safe select: a missing table or column yields no rows instead of a 500.
+
+    PostgREST silently truncates any response at 1000 rows, so anything above that is fetched page by
+    page with range(). ``meta["truncated"]`` is set when ``limit`` rows were reached and more may exist."""
     try:
+        if limit > PAGE_SIZE:
+            rows, truncated = paged_rows(table, columns, build, cap=limit)
+            if meta is not None:
+                meta["truncated"] = bool(meta.get("truncated")) or truncated
+            return rows
         q = get_client().table(table).select(columns)
         if build:
             q = build(q)
@@ -60,12 +69,13 @@ def _utc(d: Optional[datetime]) -> Optional[datetime]:
 @router.get("/analytics/incidents")
 def analytics_incidents(days: int = Query(14, ge=1, le=90), _admin: str = Depends(require_admin)):
     since = _iso_ago(days=days)
+    meta: Dict[str, Any] = {}
     try:
         incidents = _rows("safety_incidents", "id,status,trigger_type,created_at,started_at",
-                          lambda q: q.gte("created_at", since))
-        events = _rows("incident_timeline_events", "incident_id,event_type,server_timestamp",
+                          lambda q: q.gte("created_at", since), meta=meta)
+        events = _rows("incident_timeline_events", "id,incident_id,event_type,server_timestamp",
                        lambda q: q.gte("created_at", since).in_(
-                           "event_type", sorted(FIRST_RESPONSE_EVENTS | {"SOS_TRIGGERED"})))
+                           "event_type", sorted(FIRST_RESPONSE_EVENTS | {"SOS_TRIGGERED"})), meta=meta)
     except Exception as err:
         raise to_http_error(err, "load incident analytics")
 
@@ -104,7 +114,8 @@ def analytics_incidents(days: int = Query(14, ge=1, le=90), _admin: str = Depend
     live = sum(status_counts[s] for s in LIVE_STATUSES)
     return {
         "days": days,
-        "total": total,
+        "total": _count("safety_incidents", build=lambda q: q.gte("created_at", since)) or total,
+        "truncated": bool(meta.get("truncated")),
         "daily": daily,
         "by_type": [{"type": t, "incident_count": c} for t, c in by_type.most_common()],
         "avg_time_to_first_response_seconds": round(sum(waits) / len(waits)) if waits else None,
@@ -118,12 +129,13 @@ def analytics_incidents(days: int = Query(14, ge=1, le=90), _admin: str = Depend
 # ---------- 2. response monitoring ----------
 @router.get("/monitoring/active")
 def monitoring_active(limit: int = Query(50, ge=1, le=100), _admin: str = Depends(require_admin)):
+    meta: Dict[str, Any] = {}
     try:
         incs = _rows("safety_incidents", "id,status,created_at,started_at",
                      lambda q: q.in_("status", sorted(LIVE_STATUSES)).order("created_at", desc=True), limit=limit)
         ids = [r["id"] for r in incs]
         events = _rows("incident_timeline_events", "incident_id,event_type,source,server_timestamp",
-                       lambda q: q.in_("incident_id", ids), limit=ROW_CAP) if ids else []
+                       lambda q: q.in_("incident_id", ids), limit=ROW_CAP, meta=meta) if ids else []
     except Exception as err:
         raise to_http_error(err, "load active incidents")
     per: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -144,16 +156,18 @@ def monitoring_active(limit: int = Query(50, ge=1, le=100), _admin: str = Depend
             "last_event_at": last["serverTimestamp"] if last else None,
             "acknowledged": any(str(e["eventType"]).upper() in ACK_EVENTS for e in evs),
         })
-    return {"incidents": out, "as_of": now.isoformat(), "refresh_seconds": 15}
+    return {"incidents": out, "as_of": now.isoformat(), "refresh_seconds": 15, "truncated": bool(meta.get("truncated"))}
 
 
 # ---------- 3. emergency-contact statistics (aggregate only) ----------
 @router.get("/analytics/contacts")
 def analytics_contacts(days: int = Query(30, ge=1, le=90), _admin: str = Depends(require_admin)):
+    meta: Dict[str, Any] = {}
     try:
-        contacts = _rows("emergency_contacts", "user_id", limit=100000)
+        contacts = _rows("emergency_contacts", "id,user_id", limit=100000, meta=meta)
         total_users = _count("users")
-        notes = _rows("notifications", "status,notification_type", lambda q: q.gte("created_at", _iso_ago(days=days)))
+        notes = _rows("notifications", "id,status,notification_type",
+                      lambda q: q.gte("created_at", _iso_ago(days=days)), meta=meta)
     except Exception as err:
         raise to_http_error(err, "load contact statistics")
     per_user = Counter(r.get("user_id") for r in contacts if r.get("user_id"))
@@ -176,6 +190,7 @@ def analytics_contacts(days: int = Query(30, ge=1, le=90), _admin: str = Depends
         elif s in FAILED:
             by_type[t]["failed"] += 1
     return {
+        "truncated": bool(meta.get("truncated")),
         "total_users": total_users,
         "users_with_contacts": with_contacts,
         "pct_users_1plus": pct(with_contacts),
@@ -183,7 +198,9 @@ def analytics_contacts(days: int = Query(30, ge=1, le=90), _admin: str = Depends
         "avg_contacts_per_user": round(len(contacts) / total_users, 2) if total_users else None,
         "distribution": distribution,
         "notifications": {
-            "days": days, "total": len(notes), "delivered": delivered, "failed": failed,
+            "days": days,
+            "total": _count("notifications", build=lambda q: q.gte("created_at", _iso_ago(days=days))) or len(notes),
+            "delivered": delivered, "failed": failed,
             "success_rate": round(delivered / (delivered + failed), 3) if (delivered + failed) else None,
             "by_type": [{"type": t, "delivered": v["delivered"], "failed": v["failed"]} for t, v in sorted(by_type.items())],
         },
@@ -204,10 +221,14 @@ def _cell(lat: Any, lng: Any) -> Optional[tuple]:
 @router.get("/analytics/hotspots")
 def analytics_hotspots(days: int = Query(90, ge=1, le=180), _admin: str = Depends(require_admin)):
     since = _iso_ago(days=days)
+    meta: Dict[str, Any] = {}
     sources = (
-        _rows("safety_incidents", "user_id,latitude,longitude", lambda q: q.gte("created_at", since)),
-        _rows("crowd_reports", "user_id,latitude,longitude,lat,lng", lambda q: q.gte("created_at", since))
-        or _rows("crowd_reports", "user_id,latitude,longitude", lambda q: q.gte("created_at", since)),
+        _rows("safety_incidents", "id,user_id,latitude,longitude", lambda q: q.gte("created_at", since), meta=meta),
+        # Rejected reports never count towards a hotspot.
+        _rows("crowd_reports", "id,user_id,latitude,longitude,lat,lng",
+              lambda q: q.gte("created_at", since).neq("status", "REJECTED"), meta=meta)
+        or _rows("crowd_reports", "id,user_id,latitude,longitude",
+                 lambda q: q.gte("created_at", since).neq("status", "REJECTED"), meta=meta),
     )
     counts: Counter = Counter()
     users: Dict[tuple, List[Set[str]]] = defaultdict(lambda: [set(), set()])
@@ -229,6 +250,7 @@ def analytics_hotspots(days: int = Query(90, ge=1, le=180), _admin: str = Depend
     cells.sort(key=lambda x: -x["count"])
     cells = cells[:500]
     return {
+        "truncated": bool(meta.get("truncated")),
         "days": days, "cell_size": "0.01 degrees (~1 km)", "min_users_per_cell": HOTSPOT_MIN_USERS,
         "cells": cells, "suppressed_cells": suppressed,
         "max_count": cells[0]["count"] if cells else 0,
@@ -246,7 +268,8 @@ def analytics_health(_admin: str = Depends(require_admin)):
         latency = round((time.perf_counter() - started) * 1000, 1)
     except Exception:  # noqa: BLE001
         db_ok = False
-    logs = _rows("system_logs", "module,level", lambda q: q.gte("created_at", _iso_ago(hours=24)))
+    log_meta: Dict[str, Any] = {}
+    logs = _rows("system_logs", "id,module,level", lambda q: q.gte("created_at", _iso_ago(hours=24)), meta=log_meta)
     errors = sum(1 for r in logs if str(r.get("level") or "").upper() == "ERROR")
     per_module = Counter(int(r.get("module") or 0) for r in logs)
     last_run = _rows("system_logs", "created_at",
@@ -260,7 +283,8 @@ def analytics_health(_admin: str = Depends(require_admin)):
         "gemini_configured": bool((settings.GEMINI_API_KEY or "").strip()),
         "watchdog": {"last_run_at": run_at.isoformat() if run_at else None, "age_seconds": age},
         "errors_24h": errors,
-        "events_24h": len(logs),
+        "events_24h": _count("system_logs", build=lambda q: q.gte("created_at", _iso_ago(hours=24))) or len(logs),
+        "logs_truncated": bool(log_meta.get("truncated")),
         "error_rate_24h": round(errors / len(logs), 4) if logs else 0,
         "modules_24h": [
             {"module": m, "label": MODULE_LABELS.get(m, f"Module {m}"), "events": c}

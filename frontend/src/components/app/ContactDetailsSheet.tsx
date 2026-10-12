@@ -5,7 +5,7 @@ import { SelectRow } from "../ds/SelectRow";
 import { AppButton } from "../ds/AppButton";
 import { FieldLabel } from "../ds/Field";
 import { RELATIONSHIP_OPTIONS, normalizeRelationship } from "../../hooks/useEmergencyContacts";
-import type { PhoneContact } from "../../data/mock";
+import type { PhoneContact } from "../../data/contactTypes";
 import { colors } from "../../theme/tokens";
 
 export function formatRelationLabel(relation: string): string {

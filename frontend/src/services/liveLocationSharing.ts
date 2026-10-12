@@ -32,6 +32,9 @@ export interface StartSharingOptions {
 }
 
 const UPDATE_INTERVAL_MS = 4500; // 4.5 seconds tick throttle
+// A fix older than this is not re-published: viewers must see the position age (and "signal lost")
+// instead of a stale position that keeps getting a fresh timestamp.
+const STALE_FIX_MS = 20_000;
 const FIREBASE_RTDB_BASE = "https://women-safety-3d446-default-rtdb.firebaseio.com";
 
 export function trackingSessionUrl(sessionId: string): string {
@@ -51,6 +54,20 @@ export interface LiveCoords {
 }
 
 let currentCoords: LiveCoords | null = null;
+/** When `currentCoords` was actually measured by the GPS (epoch ms). */
+let currentFixAt = 0;
+/** Session that owns the single live stream right now (null = nothing is being shared). */
+let activeSessionId: string | null = null;
+let sharingError: string | null = null;
+
+/** Last reason live sharing could not start (e.g. location permission denied), or null. */
+export function getLiveSharingError(): string | null {
+  return sharingError;
+}
+
+export function getActiveSharingSessionId(): string | null {
+  return activeSessionId;
+}
 
 // Backend relay (POST /tracking/live): works for aegis_session and Firebase tokens alike.
 const RELAY_TIMEOUT_MS = 4000;
@@ -168,7 +185,14 @@ export async function startLiveLocationSharing(
   userName: string = getCachedProfile()?.full_name || "User",
   options: StartSharingOptions = {}
 ): Promise<string> {
+  // An SOS stream is never displaced by another share (e.g. Safe Route): the circle keeps watching it.
+  if (activeSessionId && activeSessionId !== sessionId && activeOptions.isSos && !options.isSos) {
+    return getTrackingShareLink(sessionId);
+  }
   const generation = ++sharingGeneration;
+  activeSessionId = sessionId;
+  sharingError = null;
+  currentFixAt = 0;
   activeOptions = options;
   authFailureReported.delete(sessionId);
   // Clear any existing session timers
@@ -196,6 +220,11 @@ export async function startLiveLocationSharing(
   // Request location permissions
   const { status } = await Location.requestForegroundPermissionsAsync();
   if (generation !== sharingGeneration) return shareLinkPromise;
+  if (status !== "granted") {
+    // Not a silent no-op: record it, expose it, and let the caller/UI tell the user.
+    sharingError = "Location permission denied - your live position cannot be shared.";
+    reportSharingFailure(sessionId, sharingError);
+  }
   if (status === "granted") {
     // Acquire immediate position fix
     const initialPos = await Location.getCurrentPositionAsync({
@@ -205,6 +234,7 @@ export async function startLiveLocationSharing(
 
     if (initialPos) {
       currentCoords = coordsFromFix(initialPos.coords);
+      currentFixAt = initialPos.timestamp || Date.now();
       await pushLocationUpdate(sessionId, userName, currentCoords, true);
     }
 
@@ -229,6 +259,7 @@ export async function startLiveLocationSharing(
       },
       (pos) => {
         currentCoords = coordsFromFix(pos.coords);
+        currentFixAt = pos.timestamp || Date.now();
       }
     );
     if (generation !== sharingGeneration) {
@@ -240,7 +271,7 @@ export async function startLiveLocationSharing(
 
   // 4.5s setInterval throttle - independent of raw GPS fix frequency
   updateIntervalTimer = setInterval(() => {
-    if (currentCoords) {
+    if (currentCoords && Date.now() - currentFixAt <= STALE_FIX_MS) {
       void pushLocationUpdate(sessionId, userName, currentCoords, true);
     }
   }, UPDATE_INTERVAL_MS);
@@ -254,6 +285,18 @@ export async function startLiveLocationSharing(
  * with no GPS fix yet never gets a fabricated coordinate written to it.
  */
 export async function stopLiveLocationSharing(sessionId: string): Promise<void> {
+  // Only the session that owns the stream may stop it: ending a Safe Route share must not kill an
+  // active SOS stream (and vice versa). The foreign session's own server record is still closed.
+  if (activeSessionId && activeSessionId !== sessionId) {
+    void emitIncidentEvent({
+      type: "LIVE_SHARING_STOPPED",
+      incidentId: sessionId,
+      source: "LIVE_LOCATION",
+      data: { sessionId },
+    });
+    return;
+  }
+  activeSessionId = null;
   sharingGeneration++;
   if (updateIntervalTimer) {
     clearInterval(updateIntervalTimer);
@@ -266,6 +309,7 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
   const lastCoords = currentCoords;
   const wasSos = !!activeOptions.isSos;
   currentCoords = null;
+  currentFixAt = 0;
   activeOptions = {};
 
   // Relay final update (independent of RTDB auth). lat/lng are required by the contract, so
@@ -339,7 +383,7 @@ export async function pushLocationUpdate(
     const payload = {
       lat: coords.lat,
       lng: coords.lng,
-      updatedAt: Date.now(),
+      updatedAt: currentFixAt && currentCoords === coords ? currentFixAt : Date.now(),
       userName: userName,
       ...(batteryLevel !== undefined ? { batteryLevel } : {}),
       active: active,
@@ -367,17 +411,19 @@ export async function pushLocationUpdate(
 }
 
 /**
- * Fetches the current live-location snapshot for a session from Firebase RTDB.
- * Returns null on any failure or if the session has no data yet — callers must handle
- * null explicitly rather than falling back to fabricated coordinates.
+ * Fetches the current live-location snapshot for a session from the backend relay
+ * (GET /api/v1/tracking/live/{id}). The old Firebase RTDB endpoint no longer exists.
+ * Returns null on any failure or if the session has no data yet - callers must handle null
+ * explicitly rather than falling back to fabricated coordinates.
  */
 export async function getLiveLocation(sessionId: string): Promise<LiveLocationData | null> {
   try {
-    const response = await fetch(trackingSessionUrl(sessionId));
-    if (!response.ok) return null;
-
-    const data = await response.json();
-    if (!data) return null;
+    const res = await apiClient.get(`/api/v1/tracking/live/${encodeURIComponent(sessionId)}`, {
+      timeout: RELAY_TIMEOUT_MS,
+      _retryCount: 99,
+    } as any);
+    const data = res?.data;
+    if (!data || typeof data.lat !== "number" || typeof data.lng !== "number") return null;
 
     return {
       sessionId,
@@ -385,7 +431,7 @@ export async function getLiveLocation(sessionId: string): Promise<LiveLocationDa
       lat: data.lat,
       lng: data.lng,
       updatedAt: data.updatedAt,
-      batteryLevel: data.batteryLevel,
+      batteryLevel: data.batteryLevel ?? undefined,
       active: data.active ?? false,
       isSos: Boolean(data.isSos ?? data.is_sos),
     };

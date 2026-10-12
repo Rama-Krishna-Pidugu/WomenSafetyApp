@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <meta name="robots" content="noindex,nofollow">
   <meta name="sentry-dsn" content="__SENTRY_DSN__">
   <meta name="sentry-env" content="__SENTRY_ENV__">
@@ -12,25 +13,41 @@
   <link rel="stylesheet" href="/admin-console/admin-timeline.css">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="bar">
-    <div class="brand"><span class="dot"></span> Aegis Admin</div>
-    <div id="who" class="who" hidden>
-      <span id="healthPill" class="pill">…</span>
-      <span id="sessionInfo" class="muted" aria-live="polite"></span>
-      <button id="logout" class="ghost">Sign out</button>
+    <div class="brand"><span class="logo" aria-hidden="true"></span><span>Aegis <b>Admin</b></span></div>
+    <div class="bar-end">
+      <div id="who" class="who" hidden>
+        <span id="healthPill" class="pill" title="Application health">Checking…</span>
+        <span id="sessionInfo" class="muted small" aria-live="polite"></span>
+        <button id="logout" class="btn ghost small" type="button">Sign out</button>
+      </div>
+      <button id="themeToggle" class="btn ghost icon" type="button" aria-label="Switch colour theme" title="Switch colour theme">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9c0-.5 0-.9-.1-1.3A6 6 0 0 1 13.3 3.1C12.9 3 12.5 3 12 3z"/></svg>
+      </button>
     </div>
   </header>
 
-  <main>
-    <section id="login" class="card narrow">
-      <h1>Safety team sign-in</h1>
-      <p class="muted">Use your Aegis admin account. Access is limited and every action is logged.</p>
-      <form id="loginForm" autocomplete="off">
-        <label>Email or phone<input id="identifier" required autocomplete="username"></label>
-        <label>Password<input id="password" type="password" required autocomplete="current-password"></label>
-        <button type="submit" id="loginBtn">Sign in</button>
-        <p id="loginError" class="error" role="alert"></p>
-      </form>
+  <div id="connBanner" class="banner warn" role="status" aria-live="polite" hidden></div>
+
+  <main id="main">
+    <section id="login" class="login">
+      <div class="login-card card">
+        <div class="login-mark" aria-hidden="true"><span class="logo big"></span></div>
+        <h1>Safety team sign-in</h1>
+        <p class="muted">Use your Aegis admin account. Access is limited and every action is logged.</p>
+        <form id="loginForm" novalidate>
+          <label for="identifier">Email or phone</label>
+          <input id="identifier" name="identifier" required autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" placeholder="you@example.com or +91…">
+          <label for="password">Password</label>
+          <div class="pw">
+            <input id="password" name="password" type="password" required autocomplete="current-password">
+            <button id="pwToggle" class="btn ghost small" type="button" aria-controls="password" aria-pressed="false">Show</button>
+          </div>
+          <button type="submit" id="loginBtn" class="btn primary block">Sign in</button>
+          <p id="loginError" class="form-error" role="alert"></p>
+        </form>
+      </div>
     </section>
 
     <section id="app" hidden>
@@ -40,67 +57,137 @@
         (15&nbsp;minutes, one incident) and every view is shown to the user in their own activity log.
       </div>
 
-      <section id="sosBoard" class="card" hidden aria-live="assertive">
-        <h2>🚨 Live SOS alerts <span id="sosCount" class="pill bad"></span></h2>
-        <div id="sosMap" class="sosmap" role="img" aria-label="Map of active SOS locations"></div>
-        <div id="sosList" class="soslist"></div>
+      <section id="sosBoard" class="card sos" aria-labelledby="sosTitle">
+        <div class="sos-head">
+          <h2 id="sosTitle">Live SOS board</h2>
+          <span id="sosCount" class="pill bad" hidden></span>
+          <span id="sosUpdated" class="muted small" aria-live="off"></span>
+        </div>
+        <div id="sosEmpty" class="state ok" hidden>
+          <strong>All clear</strong>
+          <span>No active SOS alerts right now. This board refreshes every 5 seconds.</span>
+        </div>
+        <div id="sosBody" class="sos-body" hidden>
+          <div id="sosMap" class="sosmap" role="region" aria-label="Map of active SOS locations"></div>
+          <div class="sos-side">
+            <div id="sosList" class="soslist" aria-live="polite"></div>
+            <details id="sosStale" class="stale-box" hidden>
+              <summary id="sosStaleSummary">Stale / possibly stuck</summary>
+              <p class="muted small">These incidents are still marked active but have had no activity for over 30 minutes. They are probably abandoned: confirm with the user, then close them.</p>
+              <div id="sosStaleList" class="soslist"></div>
+            </details>
+          </div>
+        </div>
       </section>
 
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="overview" role="tab">Overview</button>
-        <button class="tab" data-tab="incidents" role="tab">Incidents</button>
-        <button class="tab" data-tab="users" role="tab">Users</button>
-        <button class="tab" data-tab="logs" role="tab">Logs</button>
-      </nav>
+      <div class="tabswrap">
+        <nav class="tabs" role="tablist" aria-label="Admin sections">
+          <button class="tab active" data-tab="overview" role="tab" id="tab-overview" aria-controls="view-overview" aria-selected="true" type="button">Overview</button>
+          <button class="tab" data-tab="incidents" role="tab" id="tab-incidents" aria-controls="view-incidents" aria-selected="false" tabindex="-1" type="button">Incidents</button>
+          <button class="tab" data-tab="response" role="tab" id="tab-response" aria-controls="view-response" aria-selected="false" tabindex="-1" type="button">Response</button>
+          <button class="tab" data-tab="analytics" role="tab" id="tab-analytics" aria-controls="view-analytics" aria-selected="false" tabindex="-1" type="button">Analytics</button>
+          <button class="tab" data-tab="hotspots" role="tab" id="tab-hotspots" aria-controls="view-hotspots" aria-selected="false" tabindex="-1" type="button">Hotspots</button>
+          <button class="tab" data-tab="contacts" role="tab" id="tab-contacts" aria-controls="view-contacts" aria-selected="false" tabindex="-1" type="button">Contacts</button>
+          <button class="tab" data-tab="users" role="tab" id="tab-users" aria-controls="view-users" aria-selected="false" tabindex="-1" type="button">Users</button>
+          <button class="tab" data-tab="health" role="tab" id="tab-health" aria-controls="view-health" aria-selected="false" tabindex="-1" type="button">Health</button>
+          <button class="tab" data-tab="logs" role="tab" id="tab-logs" aria-controls="view-logs" aria-selected="false" tabindex="-1" type="button">Logs</button>
+        </nav>
+      </div>
 
-      <div id="view-overview" class="view"><div id="tiles" class="tiles"></div></div>
+      <p id="appError" class="form-error" role="alert"></p>
 
-      <div id="view-incidents" class="view" hidden>
-        <div class="row">
-          <select id="incidentStatus" aria-label="Filter by status">
-            <option value="">All</option><option value="active">Active</option>
-            <option value="resolved">Resolved</option><option value="cancelled">Cancelled</option>
-          </select>
-          <button id="refreshIncidents" class="ghost">Refresh</button>
+      <div id="view-overview" class="view" role="tabpanel" aria-labelledby="tab-overview"><div id="tiles" class="tiles"></div></div>
+
+      <div id="view-incidents" class="view" role="tabpanel" aria-labelledby="tab-incidents" hidden>
+        <div class="toolbar">
+          <label class="inline">Status
+            <select id="incidentStatus">
+              <option value="">All</option><option value="active">Active</option>
+              <option value="resolved">Resolved</option><option value="cancelled">Cancelled</option>
+            </select>
+          </label>
+          <button id="refreshIncidents" class="btn ghost" type="button">Refresh</button>
         </div>
         <div class="tablewrap"><table id="incidentTable"></table></div>
         <div id="timelinePanel" hidden></div>
         <div id="photoPanel" class="card" hidden>
           <div class="row between">
             <h2 id="photoTitle">Emergency photos</h2>
-            <button id="closePhotos" class="ghost">Close</button>
+            <button id="closePhotos" class="btn ghost small" type="button">Close</button>
           </div>
           <p id="photoMsg" class="muted"></p>
           <div id="photoGrid" class="grid"></div>
         </div>
       </div>
 
-      <div id="view-users" class="view" hidden>
-        <div class="row">
-          <input id="userSearch" placeholder="Search by name" aria-label="Search users">
-          <button id="searchUsers" class="ghost">Search</button>
+      <div id="view-response" class="view" role="tabpanel" aria-labelledby="tab-response" hidden><div id="panel-response"></div></div>
+      <div id="view-analytics" class="view" role="tabpanel" aria-labelledby="tab-analytics" hidden><div id="panel-analytics"></div></div>
+      <div id="view-hotspots" class="view" role="tabpanel" aria-labelledby="tab-hotspots" hidden><div id="panel-hotspots"></div></div>
+      <div id="view-contacts" class="view" role="tabpanel" aria-labelledby="tab-contacts" hidden><div id="panel-contacts"></div></div>
+      <div id="view-health" class="view" role="tabpanel" aria-labelledby="tab-health" hidden><div id="panel-health"></div></div>
+
+      <div id="view-users" class="view" role="tabpanel" aria-labelledby="tab-users" hidden>
+        <div class="toolbar">
+          <label class="inline grow">Search
+            <input id="userSearch" type="search" placeholder="Search by name">
+          </label>
+          <label class="inline">Status
+            <select id="userStatus">
+              <option value="">All</option><option value="active">Active</option><option value="suspended">Suspended</option>
+            </select>
+          </label>
+          <button id="searchUsers" class="btn ghost" type="button">Search</button>
         </div>
         <div class="tablewrap"><table id="userTable"></table></div>
+        <div class="pager">
+          <button id="usersPrev" class="btn ghost small" type="button" disabled>Previous</button>
+          <span id="usersPage" class="muted small"></span>
+          <button id="usersNext" class="btn ghost small" type="button" disabled>Next</button>
+        </div>
       </div>
 
-      <div id="view-logs" class="view" hidden>
-        <div class="row">
-          <select id="logModule" aria-label="Module"><option value="">All modules</option></select>
-          <select id="logLevel" aria-label="Level">
-            <option value="">All levels</option><option>INFO</option><option>WARN</option><option>ERROR</option>
-          </select>
-          <button id="refreshLogs" class="ghost">Refresh</button>
+      <div id="view-logs" class="view" role="tabpanel" aria-labelledby="tab-logs" hidden>
+        <div class="toolbar">
+          <label class="inline">Module
+            <select id="logModule"><option value="">All modules</option></select>
+          </label>
+          <label class="inline">Level
+            <select id="logLevel">
+              <option value="">All levels</option><option>INFO</option><option>WARN</option><option>ERROR</option>
+            </select>
+          </label>
+          <button id="refreshLogs" class="btn ghost" type="button">Refresh</button>
         </div>
         <div class="tablewrap"><table id="logTable"></table></div>
       </div>
-
-      <p id="appError" class="error" role="alert"></p>
     </section>
   </main>
 
+  <dialog id="reasonDialog" class="reason" aria-labelledby="reasonTitle">
+    <form method="dialog" id="reasonForm">
+      <h2 id="reasonTitle">Suspend account</h2>
+      <p id="reasonText" class="muted"></p>
+      <label for="reasonInput">Reason (kept in the audit log)</label>
+      <textarea id="reasonInput" maxlength="300" required></textarea>
+      <p id="reasonError" class="form-error" role="alert"></p>
+      <div class="row end">
+        <button value="cancel" class="btn ghost" type="submit" formnovalidate id="reasonCancel">Cancel</button>
+        <button value="ok" class="btn danger" type="submit" id="reasonOk">Suspend</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="https://browser.sentry-cdn.com/8.55.0/bundle.min.js" crossorigin="anonymous"></script>
+  <script src="https://browser.sentry-cdn.com/8.55.0/bundle.min.js" integrity="sha384-BlRl+vkcjdIA/AKRb8zWtiqlVVXepUsSv0+vho7ZMUTsNudEyQjGUKo9W86Hc1EC" crossorigin="anonymous"></script>
+  <script src="/admin-console/admin-charts.js"></script>
   <script src="/admin-console/admin-timeline.js"></script>
+  <script src="/admin-console/admin-analytics.js"></script>
+  <script src="/admin-console/admin-hotspots.js"></script>
+  <script src="/admin-console/admin-response.js"></script>
+  <script src="/admin-console/admin-contacts.js"></script>
+  <script src="/admin-console/admin-health.js"></script>
   <script src="/admin-console/admin.js"></script>
 </body>
 </html>

@@ -43,6 +43,7 @@ import { colors, gradientBrand, radii } from "../theme/tokens";
 import { NavBar } from "../components/ds/NavBar";
 import { useAI } from "../hooks/useAI";
 import { useLocation } from "../modules/location";
+import { nearbyPlacesService } from "../modules/location/services/nearbyPlacesService";
 import { AISafetyIntent } from "../modules/ai/types/ai.types";
 import { detectChatDistress, logChatDistress } from "../modules/safetyMode/chatDistress";
 import { requestSosCountdown } from "../modules/safetyMode/sosCountdownStore";
@@ -131,7 +132,40 @@ export function AssistantScreen({
   const [input, setInput] = useState("");
   const [distressBanner, setDistressBanner] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
-  const { formattedAddress } = useLocation();
+  const { location } = useLocation();
+  const formattedAddress = location?.address?.formattedAddress;
+  const [nearest, setNearest] = useState<{ police?: string; hospital?: string }>({});
+  const lat = location?.coordinates?.latitude;
+  const lng = location?.coordinates?.longitude;
+
+  // Real nearest police station / hospital for the user's actual position.
+  useEffect(() => {
+    if (typeof lat !== "number" || typeof lng !== "number") {
+      setNearest({});
+      return;
+    }
+    let cancelled = false;
+    const coords = { latitude: lat, longitude: lng };
+    Promise.all([
+      nearbyPlacesService.findNearbyPoliceStations(coords).catch(() => []),
+      nearbyPlacesService.findNearbyHospitals(coords).catch(() => []),
+    ]).then(([police, hospitals]) => {
+      if (cancelled) return;
+      setNearest({
+        police: police[0] ? police[0].formattedDistance : undefined,
+        hospital: hospitals[0] ? hospitals[0].formattedDistance : undefined,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lat, lng]);
+  const nearestText = [
+    nearest.police ? `🚔 Police ${nearest.police}` : null,
+    nearest.hospital ? `🏥 Hospital ${nearest.hospital}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   // Derive whether user has sent at least one message
   const hasConversation = aiMessages.some((m) => m.role === "user");
@@ -233,7 +267,7 @@ export function AssistantScreen({
           <Text style={styles.locationBarText} numberOfLines={1}>
             {formattedAddress}
           </Text>
-          <Text style={styles.locationBarBadge}>🚔 Police 0.8km · 🏥 Hospital 1.2km</Text>
+          {nearestText ? <Text style={styles.locationBarBadge}>{nearestText}</Text> : null}
         </View>
       ) : null}
 

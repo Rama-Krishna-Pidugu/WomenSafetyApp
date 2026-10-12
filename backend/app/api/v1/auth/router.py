@@ -13,7 +13,8 @@ from app.core.security import (
     verify_password,
 )
 from app.core.logging import logger
-from app.services.system_log import MODULE_AUTH, client_ip, log_event
+from app.core.security import client_ip
+from app.services.system_log import MODULE_AUTH, log_event
 
 router = APIRouter(prefix="/auth", tags=["Authentication Module"])
 
@@ -27,9 +28,27 @@ _DUMMY_HASH = hash_password("dummy-password-for-timing-equalisation")
 INVALID_CREDENTIALS = "Invalid credentials"
 
 
+def canonical_identifier(identifier: str) -> str:
+    """One canonical spelling per account so '+91 99999 99999', '9999999999' and '+919999999999'
+    (or 'A@X.com' / 'a@x.com') share one rate-limit budget instead of each getting its own."""
+    raw = (identifier or "").strip()
+    if "@" in raw:
+        return raw.lower()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if not 7 <= len(digits) <= 15:
+        return raw.lower()
+    if raw.startswith("+"):
+        return f"+{digits}"
+    if len(digits) == 10 and digits[0] in "6789":
+        return f"+91{digits}"
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+{digits}"
+    return digits
+
+
 def _login_key(request: Request, identifier: str) -> str:
-    ip = request.client.host if request.client else "unknown"
-    return f"{ip}|{identifier.strip().lower()}"
+    ip = client_ip(request) or "unknown"
+    return f"{ip}|{canonical_identifier(identifier)}"
 
 
 def _prune(key: str, now: float) -> List[float]:
@@ -148,6 +167,11 @@ async def login_with_password(payload: PasswordLoginRequest, request: Request):
         _record_login_failure(key)
         log_event(MODULE_AUTH, "LOGIN_FAILED", level="WARN", ip=client_ip(request), data={"method": "password"})
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=INVALID_CREDENTIALS)
+
+    if user_record.get("is_active") is False:
+        log_event(MODULE_AUTH, "LOGIN_BLOCKED_SUSPENDED", user_id=user_record.get("firebase_uid"), level="WARN",
+                  ip=client_ip(request), data={"method": "password"})
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account suspended")
 
     _clear_login_failures(key)
     log_event(MODULE_AUTH, "LOGIN_SUCCESS", user_id=user_record.get("firebase_uid"), ip=client_ip(request),

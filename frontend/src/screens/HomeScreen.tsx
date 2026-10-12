@@ -36,9 +36,10 @@ import { BottomNav, type TabKey } from "../components/app/BottomNav";
 import { Dialog } from "../components/ds/Dialog";
 import { AppButton } from "../components/ds/AppButton";
 import { getMyProfile } from "../services/profileService";
+import { incidentSyncService } from "../services/incidentSyncService";
 import { locationService } from "../modules/location/services/locationService";
 import { SosCountdownOverlay } from "../components/app/SosCountdownOverlay";
-import type { SOSTriggerSource } from "../services/sosOrchestratorService";
+import { getActiveIncidentId, type SOSTriggerSource } from "../services/sosOrchestratorService";
 
 export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
@@ -54,11 +55,18 @@ const QUICK_ACTIONS = [
   { label: "Register Face", icon: UserRoundPlus },
 ];
 
-const RECENT_ACTIVITY = [
-  { id: "1", kind: "journey", title: "Safe walk completed", detail: "Indiranagar to Koramangala • 18 min", time: "22m ago" },
-  { id: "2", kind: "sos", title: "Test SOS pulse", detail: "All 3 emergency contacts responded", time: "2h ago" },
-  { id: "3", kind: "report", title: "Area safety update", detail: "Street lighting issue reported in Sector 4", time: "1d ago" },
-];
+type ActivityItem = { id: string; kind: "sos" | "other"; title: string; detail: string; time: string };
+
+function timeAgo(iso?: string | null): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(t)) return "";
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1440) return `${Math.round(mins / 60)}h ago`;
+  return `${Math.round(mins / 1440)}d ago`;
+}
+
 
 function HeroSos({ pressed, onPress }: { pressed: boolean; onPress: () => void }) {
   const pulse = useRef(new Animated.Value(0)).current;
@@ -150,8 +158,32 @@ export function HomeScreen({
     };
   }, []);
 
+  // ── Recent activity: the user's real incident history (honest empty state when none) ──
+  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  useEffect(() => {
+    let alive = true;
+    incidentSyncService
+      .fetchUserIncidents()
+      .then(({ incidents }) => {
+        if (!alive) return;
+        setActivity(
+          incidents.slice(0, 3).map((inc) => ({
+            id: inc.id,
+            kind: "sos" as const,
+            title: `SOS ${String(inc.status || "").toLowerCase() || "incident"}`,
+            detail: `Triggered via ${String(inc.triggerSource || "button").toLowerCase().replace(/_/g, " ")}`,
+            time: timeAgo(inc.startedAt || inc.createdAt),
+          }))
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // ── Real-time area name lookup ────────────────────────────────
-  const [userAreaName, setUserAreaName] = useState<string>("Mandadam");
+  const [userAreaName, setUserAreaName] = useState<string>("");
 
   useEffect(() => {
     locationService
@@ -172,6 +204,13 @@ export function HomeScreen({
         }
       })
       .catch(() => {});
+  }, []);
+
+  // ── Active SOS: a way back to the running emergency screen ──────
+  const [sosActive, setSosActive] = useState<boolean>(() => !!getActiveIncidentId());
+  useEffect(() => {
+    const t = setInterval(() => setSosActive(!!getActiveIncidentId()), 2000);
+    return () => clearInterval(t);
   }, []);
 
   // ── Countdown overlay state ───────────────────────────────────
@@ -213,10 +252,10 @@ export function HomeScreen({
 
   const status =
     state === "monitoring"
-      ? { tone: "brand", title: "Safety Mode is on", sub: `${userAreaName} • arriving 9:36 PM` }
+      ? { tone: "brand", title: "Safety Mode is on", sub: userAreaName || "Tracking your journey" }
       : state === "caution"
-      ? { tone: "warning", title: "Extra care tonight", sub: `3 recent reports in ${userAreaName}` }
-      : { tone: "success", title: "You're in a safe area", sub: `${userAreaName} • updated just now` };
+      ? { tone: "warning", title: "Extra care tonight", sub: userAreaName ? `Recent reports near ${userAreaName}` : "Recent reports nearby" }
+      : { tone: "success", title: "Safety status", sub: userAreaName ? `Near ${userAreaName}` : "Locating you..." };
 
   return (
     <View style={styles.screen}>
@@ -247,6 +286,19 @@ export function HomeScreen({
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {sosActive ? (
+          <Pressable
+            onPress={onSos}
+            accessibilityRole="button"
+            accessibilityLabel="Return to active SOS"
+            style={[styles.statusPill, styles.statusWarning]}
+          >
+            <View style={styles.statusTextContainer}>
+              <Text style={styles.statusTitle}>SOS is active</Text>
+              <Text style={styles.statusSub}>Tap to return to the emergency screen</Text>
+            </View>
+          </Pressable>
+        ) : null}
         {/* Status Pill */}
         <View
           style={[
@@ -294,7 +346,7 @@ export function HomeScreen({
             </Text>
             <Text style={styles.safetyModeSub}>
               {state === "monitoring"
-                ? "2 contacts watching • tap to view"
+                ? "Tap to view your journey"
                 : "We watch over your journey until you arrive"}
             </Text>
           </View>
@@ -325,15 +377,11 @@ export function HomeScreen({
             <Text style={styles.loadingText}>Loading activity...</Text>
           ) : (
             <View style={styles.activityList}>
-              {RECENT_ACTIVITY.map((item) => {
-                const Icon =
-                  item.kind === "journey"
-                    ? RouteIcon
-                    : item.kind === "sos"
-                    ? Siren
-                    : item.kind === "report"
-                    ? Flag
-                    : AlertTriangle;
+              {activity.length === 0 ? (
+                <Text style={styles.loadingText}>No activity yet. Your SOS and journey history will appear here.</Text>
+              ) : null}
+              {activity.map((item) => {
+                const Icon = item.kind === "sos" ? Siren : AlertTriangle;
                 return (
                   <Card key={item.id} style={styles.activityCard}>
                     <View style={styles.activityIconWrap}>

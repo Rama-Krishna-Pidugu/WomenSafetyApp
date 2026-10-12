@@ -84,7 +84,7 @@ export function AdminUsersContent({ onBack }: { onBack?: () => void }) {
               <SkeletonLine style={{ width: "70%", marginTop: 12 }} />
             </Card>
           ) : users.length === 0 ? (
-            <EmptyState title="No users found" body="Try a different search, or seed demo data into your database." />
+            <EmptyState title="No users found" body="Try a different search." />
           ) : (
             <View style={styles.list}>
               {users.map((u) => (

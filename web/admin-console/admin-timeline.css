@@ -1,4 +1,4 @@
-#timelinePanel { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+#timelinePanel { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; box-shadow: var(--shadow); }
 #timelinePanel[hidden] { display: none; }
 .tl-steps { list-style: none; display: flex; gap: 6px; margin: 8px 0 16px; padding: 0; flex-wrap: wrap; }
 .tl-step { flex: 1 1 90px; text-align: center; padding: 6px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; border: 1px solid var(--line); color: var(--muted); }
@@ -7,7 +7,7 @@
 .tl-layout { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 20px; }
 @media (max-width: 760px) { .tl-layout { grid-template-columns: 1fr; } }
 .tl-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
-.tl-chip { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 4px 12px; font-size: 13px; }
+.tl-chip { cursor: pointer; font: inherit; font-size: 13px; border-radius: 999px; min-height: 32px; background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 4px 12px; font-size: 13px; }
 .tl-chip.on { background: var(--brand); color: var(--brand-fg); border-color: var(--brand); }
 .tl-day { margin: 16px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .tl-row { display: grid; grid-template-columns: 96px 14px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }

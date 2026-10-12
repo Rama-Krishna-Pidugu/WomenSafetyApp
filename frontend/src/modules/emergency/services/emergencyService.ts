@@ -9,6 +9,8 @@ import { API_ENDPOINTS } from '../../../api/apiEndpoints';
 import { networkMonitor } from '../../../api/networkMonitor';
 import { locationService } from '../../location/services/locationService';
 import { logger } from '../../../utils/logger';
+import { getCachedProfile } from '../../../services/profileService';
+import { isRetryableSyncError } from '../../../services/syncErrors';
 
 export type { EmergencySource, EmergencyPayload, EmergencyResponse };
 
@@ -51,12 +53,15 @@ export class EmergencyService {
       }
     }
 
-    if (!payload.userId) {
-      logger.warn('[EmergencyService] No userId provided — emergency may not be attributed correctly.');
+    // The backend only accepts an SOS for the caller's own users.id: use the cached profile's id when the
+    // caller did not pass one, and never fabricate a placeholder id.
+    const userId = payload.userId ?? getCachedProfile()?.id;
+    if (!userId) {
+      logger.warn('[EmergencyService] No user id available — skipping the backend dispatch.');
     }
 
     const fullPayload: EmergencyPayload = {
-      userId: payload.userId ?? 'anonymous',
+      userId: userId ?? '',
       timestamp: payload.timestamp || new Date().toISOString(),
       source,
       // Never invent coordinates: with no GPS fix the alert goes out without a position.
@@ -96,14 +101,24 @@ export class EmergencyService {
       notes: fullPayload.detectedKeyword || fullPayload.recognizedText || undefined,
     };
 
-    // POST to backend — queue offline if network fails
+    // POST to backend — queue offline only for failures that can succeed later (network, 5xx, auth hiccups)
+    if (!userId) {
+      response.status = 'QUEUED_OFFLINE';
+      return response;
+    }
     try {
       await apiClient.post(API_ENDPOINTS.EMERGENCY_SOS_TRIGGER, sosTriggerBody);
       logger.info('🚨 Emergency alert dispatched to backend successfully.');
     } catch (err) {
-      logger.error('[EmergencyService] Backend dispatch failed — queuing for retry:', err);
-      response.status = 'QUEUED_OFFLINE';
-      await networkMonitor.queueOfflineRequest('EMERGENCY_ALERT', API_ENDPOINTS.EMERGENCY_SOS_TRIGGER, sosTriggerBody);
+      if (isRetryableSyncError(err)) {
+        logger.warn('[EmergencyService] Backend dispatch failed — queuing for retry:', err);
+        response.status = 'QUEUED_OFFLINE';
+        await networkMonitor.queueOfflineRequest('EMERGENCY_ALERT', API_ENDPOINTS.EMERGENCY_SOS_TRIGGER, sosTriggerBody);
+      } else {
+        // The server understood and refused (e.g. 403/422): retrying can never succeed and would loop forever.
+        logger.error('[EmergencyService] Backend rejected the dispatch — not retrying:', err);
+        response.status = 'FAILED';
+      }
     }
 
     return response;

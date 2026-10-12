@@ -23,8 +23,11 @@ class DeviceService:
         return self.device_repo.register_device(payload)
 
     def _resolve_real_user_id(self, payload: DeviceRegisterRequest) -> None:
-        """Link the device to the real users.id via firebase_uid, so device rows point
-        at an actual authenticated user instead of a client-supplied/absent user_id."""
+        """Set payload.user_id from the caller's OWN users row (looked up by the verified firebase_uid).
+        Any client-supplied user_id is discarded: if the caller has no profile row yet, user_id is
+        None (the device is linked later via firebase_uid), so a token can never be attached to
+        another user's users.id."""
+        payload.user_id = None
         if not payload.firebase_uid:
             return
         try:

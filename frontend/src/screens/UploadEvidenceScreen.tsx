@@ -122,6 +122,10 @@ export function UploadEvidenceScreen({
 
   async function onUpload() {
     if (!file) return;
+    if (!incidentId) {
+      setError("Open this from an incident to attach evidence.");
+      return;
+    }
     setUploading(true);
     setError(null);
     try {
@@ -207,9 +211,10 @@ export function UploadEvidenceScreen({
           </Card>
         ) : null}
 
-        <AppButton size="lg" disabled={!file} loading={uploading} onPress={onUpload}>
+        <AppButton size="lg" disabled={!file || !incidentId} loading={uploading} onPress={onUpload}>
           Upload evidence
         </AppButton>
+        {!incidentId ? <Text style={styles.err}>No incident selected: open this screen from an incident to upload.</Text> : null}
         <Text style={styles.note}>Files are encrypted and uploaded to your private vault, attached to this incident.</Text>
       </ScrollView>
 

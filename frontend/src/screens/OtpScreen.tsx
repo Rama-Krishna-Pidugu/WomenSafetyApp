@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { View, Text, Pressable, TextInput, StyleSheet, Alert, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { signInWithPhoneNumber } from "@react-native-firebase/auth";
 import { getMyProfile, clearCurrentProfile } from "../services/profileService";
+import { auth, setPhoneConfirmation } from "../services/firebaseConfig";
 import { AuroraHalo } from "../components/ds/Aurora";
 import { AppButton } from "../components/ds/AppButton";
 import { NavBar } from "../components/ds/NavBar";
@@ -10,7 +12,11 @@ import { useAuth } from "../context";
 
 export type OtpScreenState = "empty" | "autofill" | "error" | "loading" | "success";
 
+// Design-preview code for the Storybook-style `state` props. It is NEVER accepted as a real
+// verification: the offline mock confirmation below only exists in dev builds with the flag set.
 const CORRECT = "482913";
+const MOCK_OTP_ENABLED =
+  typeof __DEV__ !== "undefined" && __DEV__ && process.env.EXPO_PUBLIC_ENABLE_MOCK_OTP === "1";
 
 function OtpBoxes({ code, invalid }: { code: string; invalid: boolean }) {
   return (
@@ -41,12 +47,15 @@ export function OtpScreen({
   confirmation,
   onBack,
   onVerified,
+  onResend,
 }: {
   state?: OtpScreenState;
   phone?: string;
   confirmation?: any;
   onBack?: () => void;
   onVerified?: (hasProfile?: boolean) => void;
+  /** Override for tests; by default Resend requests a new SMS code from Firebase. */
+  onResend?: () => Promise<unknown>;
 }) {
   const { isAuthenticated, user } = useAuth();
   const initial =
@@ -64,6 +73,31 @@ export function OtpScreen({
   );
   const [seconds, setSeconds] = useState(28);
   const inputRef = useRef<TextInput>(null);
+  const [activeConfirmationState, setActiveConfirmationState] = useState<any>(confirmation);
+  const [resending, setResending] = useState(false);
+
+  const handleResend = async () => {
+    if (resending) return;
+    setResending(true);
+    try {
+      if (onResend) {
+        await onResend();
+      } else {
+        const fresh = await signInWithPhoneNumber(auth, phone.replace(/\s+/g, ""));
+        if (fresh) {
+          setActiveConfirmationState(fresh);
+          setPhoneConfirmation(fresh);
+        }
+      }
+      setCode("");
+      setPhase("idle");
+      setSeconds(28);
+    } catch (err: any) {
+      Alert.alert("Couldn't resend the code", err?.message || "Please wait a moment and try again.");
+    } finally {
+      setResending(false);
+    }
+  };
 
   useEffect(() => {
     if (seconds <= 0) return;
@@ -79,7 +113,8 @@ export function OtpScreen({
     setPhase("loading");
     try {
       const activeConfirmation =
-        confirmation || (code === CORRECT ? { confirm: async () => ({ user: { uid: "mock-user" } }) } : null);
+        activeConfirmationState ||
+        (MOCK_OTP_ENABLED && code === CORRECT ? { confirm: async () => ({ user: { uid: "mock-user" } }) } : null);
       if (activeConfirmation && typeof activeConfirmation.confirm === "function") {
         await activeConfirmation.confirm(code);
         clearCurrentProfile();
@@ -141,7 +176,7 @@ export function OtpScreen({
                 Resend code in <Text style={styles.resendCount}>0:{String(seconds).padStart(2, "0")}</Text>
               </Text>
             ) : (
-              <Pressable onPress={() => setSeconds(28)}>
+              <Pressable onPress={handleResend} disabled={resending} accessibilityRole="button">
                 <Text style={styles.resendButton}>Resend code</Text>
               </Pressable>
             )}

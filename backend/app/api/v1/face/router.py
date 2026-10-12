@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from app.core.security import get_current_firebase_uid
 from app.db.database import get_supabase
 from app.services.face.face_service import FaceQualityError, face_service
-from app.services.system_log import MODULE_FACE, client_ip, log_event
+from app.core.security import client_ip
+from app.services.system_log import MODULE_FACE, log_event
 
 SELF_RELATIONSHIP = "self"
 SELF_VERIFIED_EVENT = "FACE_SELF_VERIFIED"
@@ -17,7 +18,11 @@ SELF_VERIFY_WINDOW = timedelta(minutes=5)
 # never locked out for succeeding; the cap exists to stop guessing/replay against the matcher.
 SOS_STOP_REJECTED_EVENT = "FACE_SOS_STOP_REJECTED"
 SOS_STOP_VERIFIED_EVENT = "FACE_SOS_STOP_VERIFIED"
-VERIFY_FAILED_EVENTS = ["FACE_VERIFY_NO_MATCH", "FACE_VERIFY_REJECTED_QUALITY", SOS_STOP_REJECTED_EVENT]
+# Only general (non-SOS) verification failures feed the cooldown below. purpose=sos_stop is NEVER
+# blocked by it: an attacker who can fail verifications must not be able to lock the owner out of
+# cancelling an SOS. SOS-stop is instead bounded by the strict threshold + the phone-side
+# consecutive_rejections counter (and every rejection is logged and uploaded as evidence).
+VERIFY_FAILED_EVENTS = ["FACE_VERIFY_NO_MATCH", "FACE_VERIFY_REJECTED_QUALITY"]
 VERIFY_MAX_FAILURES = 10
 VERIFY_WINDOW = timedelta(minutes=5)
 
@@ -33,6 +38,11 @@ VALID_PURPOSES = {PURPOSE_GENERAL, PURPOSE_SOS_STOP}
 SOS_STOP_THRESHOLD = 0.50
 SOS_STOP_OTHER_MARGIN = 0.05
 CONSECUTIVE_REJECTION_WINDOW = timedelta(hours=1)
+
+
+def _public_face(row: dict) -> dict:
+    """Allow-list of fields safe to return: NEVER the embedding (a biometric template)."""
+    return {k: row.get(k) for k in ("id", "name", "relationship", "created_at") if k in row}
 
 
 def _is_self(relationship) -> bool:
@@ -191,7 +201,7 @@ async def register_face(
     return {
         "success": True,
         "message": "Trusted face registered successfully.",
-        "face": result.data[0],
+        "face": _public_face(result.data[0]),
     }
 
 
@@ -343,8 +353,9 @@ async def verify_face(
     carries mismatch_capture_requested=true so the phone can upload the probe as evidence.
 
     This is a face-similarity check, NOT liveness detection: a held-up photo of an enrolled person could
-    pass. The image is processed in memory and never stored or logged. After 10 failed checks in 5 minutes
-    the user is locked out of verification until the oldest failure ages out.
+    pass. The image is processed in memory and never stored or logged. After 10 failed general checks in 5 minutes
+    general verification pauses until the oldest failure ages out (time-window cooldown); purpose=sos_stop is
+    never subject to it, so the owner can always try to cancel their own SOS.
     """
 
     purpose = (purpose_form or purpose_query or PURPOSE_GENERAL).strip().lower()
@@ -352,7 +363,9 @@ async def verify_face(
         raise HTTPException(status_code=400, detail="Invalid purpose.")
     sos_stop = purpose == PURPOSE_SOS_STOP
 
-    failures = _verify_failures(firebase_uid)
+    # Time-window cooldown (not a permanent lock): after VERIFY_MAX_FAILURES failures in VERIFY_WINDOW
+    # general verification pauses until the oldest failure ages out. Skipped entirely for sos_stop.
+    failures = [] if sos_stop else _verify_failures(firebase_uid)
     if len(failures) >= VERIFY_MAX_FAILURES:
         oldest = min(str(f.get("created_at")) for f in failures)
         try:

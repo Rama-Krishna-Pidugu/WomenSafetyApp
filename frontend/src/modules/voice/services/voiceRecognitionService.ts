@@ -237,7 +237,13 @@ export class VoiceRecognitionService {
       });
 
       const errorSub = ExpoSpeechRecognitionModule.addListener('error', (event: any) => {
-        logger.error('SpeechRecognition event: error', event);
+        // 'aborted' / 'no-speech' are routine (the recogniser restarts itself): log them quietly so they
+        // don't flood Sentry as errors.
+        if (event?.error === 'aborted' || event?.error === 'no-speech') {
+          logger.warn('SpeechRecognition event: error', event);
+        } else {
+          logger.error('SpeechRecognition event: error', event);
+        }
         let errMsg = event.message || event.error || 'Speech recognition error occurred.';
         const errCode = event.code;
         const errStr = typeof errMsg === 'string' ? errMsg.toLowerCase() : '';

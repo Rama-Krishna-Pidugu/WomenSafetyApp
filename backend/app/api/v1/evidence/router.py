@@ -19,6 +19,7 @@ from app.repositories.evidence_repository import (
     MAX_RETENTION_DAYS,
     MIN_RETENTION_DAYS,
     EvidenceRepository,
+    RetentionSettingsUnavailable,
 )
 from app.services.evidence.chain import verify_chain
 from app.services.evidence.face_tagging import MAX_TAG_BYTES, count_faces
@@ -31,6 +32,7 @@ from app.services.evidence.s3_service import (
     EVIDENCE_VIEW_TTL_SECONDS,
     ObjectNotFound,
     StorageNotConfigured,
+    delete_and_verify,
     get_evidence_storage,
 )
 
@@ -135,7 +137,7 @@ def _safe_name(name: str) -> str:
 def _record(row: Dict[str, Any], storage: Optional[EvidenceStorage] = None) -> EvidenceRecord:
     download_url = None
     if storage is not None and row.get("status") == "uploaded":
-        download_url = storage.presign_get(row["object_key"])
+        download_url = storage.presign_get(row["object_key"], EVIDENCE_VIEW_TTL_SECONDS)
     return EvidenceRecord(
         id=str(row["id"]),
         evidence_id=str(row["id"]),
@@ -152,7 +154,7 @@ def _record(row: Dict[str, Any], storage: Optional[EvidenceStorage] = None) -> E
         created_at=str(row["created_at"]) if row.get("created_at") else None,
         uploaded_at=str(row["uploaded_at"]) if row.get("uploaded_at") else None,
         download_url=download_url,
-        expires_in=storage.expires_in if download_url else None,
+        expires_in=EVIDENCE_VIEW_TTL_SECONDS if download_url else None,
     )
 
 
@@ -248,7 +250,7 @@ def presign_upload(
     evidence_id = str(uuid.uuid4())
     object_key = f"evidence/{uid}/{payload.incident_id}/{evidence_id}.{ext}"
     try:
-        presigned = storage.presign_put(object_key, payload.content_type, payload.sha256)
+        presigned = storage.presign_put(object_key, payload.content_type, payload.sha256, payload.size_bytes)
         EvidenceRepository().create(
             {
                 "id": evidence_id,
@@ -466,6 +468,8 @@ def set_retention(body: RetentionBody, uid: str = Depends(get_current_firebase_u
     try:
         days = EvidenceRepository().set_retention_days(uid, body.retention_days)
         return {"retention_days": days, "min_days": MIN_RETENTION_DAYS, "max_days": MAX_RETENTION_DAYS}
+    except RetentionSettingsUnavailable:
+        raise HTTPException(status_code=503, detail="Retention settings are not available yet")
     except Exception as err:
         raise to_http_error(err, "update evidence retention")
 
@@ -508,9 +512,10 @@ def get_evidence(
 def _delete_owned(uid: str, row: Dict[str, Any], storage: EvidenceStorage, request: Request, why: str) -> None:
     """Remove the object from S3, then the row, then close any admin window on that incident."""
     try:
-        storage.delete_object(row["object_key"])
+        delete_and_verify(storage, row["object_key"])
     except Exception as err:  # noqa: BLE001 - keep the row if the bytes could not be removed
-        logger.error(f"S3 delete failed for evidence {row['id']}: {err}")
+        # Never claim success while the object may remain (e.g. s3:DeleteObject not granted).
+        logger.error(f"S3 delete failed for evidence {row['id']}: {type(err).__name__}: {err}")
         raise HTTPException(status_code=502, detail="Could not delete the file from storage. Try again.")
     EvidenceRepository().delete(uid, str(row["id"]))
     admin_access.revoke_for_incident(row["incident_id"], user_id=uid, by=uid, why=why)
@@ -547,10 +552,25 @@ def delete_incident_evidence(
     """Delete everything captured for one incident."""
     try:
         rows = EvidenceRepository().list_for_incident(uid, incident_id)
+        deleted, failed = 0, []
         for row in rows:
-            _delete_owned(uid, row, storage, request, "incident evidence deleted by owner")
+            try:
+                _delete_owned(uid, row, storage, request, "incident evidence deleted by owner")
+                deleted += 1
+            except HTTPException:
+                failed.append(str(row["id"]))  # keep going: delete everything we can, report the rest
         admin_access.revoke_for_incident(incident_id, user_id=uid, by=uid, why="incident evidence deleted by owner")
-        return {"deleted": len(rows), "incident_id": incident_id}
+        if failed:
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "message": "Some files could not be deleted from storage. Try again.",
+                    "deleted": deleted,
+                    "failed": len(failed),
+                    "failed_ids": failed,
+                },
+            )
+        return {"deleted": deleted, "incident_id": incident_id}
     except HTTPException:
         raise
     except Exception as err:

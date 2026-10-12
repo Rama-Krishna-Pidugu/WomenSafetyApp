@@ -6,9 +6,9 @@
 
 import { AIMessage, AIConversationSession, AIQueryOptions, AISafetyIntent } from '../types/ai.types';
 import { createAIMessage, createConversationSession } from '../models/ai.models';
-import { intentAnalyzer } from '../utils/aiIntentAnalyzer';
+import { intentAnalyzer, containsPhrase } from '../utils/aiIntentAnalyzer';
 import { buildSystemPrompt } from '../utils/aiPromptBuilder';
-import { geminiService } from './geminiService';
+import { geminiService, type AIChatHistoryItem } from './geminiService';
 import { conversationRepository } from '../repositories/conversationRepository';
 import { locationService } from '../../location/services/locationService';
 import { nearbyPlacesService } from '../../location/services/nearbyPlacesService';
@@ -46,6 +46,8 @@ export class AIService {
     const intentAnalysis = intentAnalyzer.analyzeIntent(userText);
     const intent: AISafetyIntent = intentAnalysis.intent;
     const lower = userText.toLowerCase().trim();
+    // Whole-word/phrase matching: 'fir' must not match 'first', 'cop' must not match 'copy'.
+    const has = (phrase: string) => containsPhrase(lower, phrase);
 
     // RULE: chat is informational ONLY. A distress phrase never sends SMS, calls or contact
     // notifications from here; the UI shows [Start SOS] [Start Safe Journey] [Call 112] and the
@@ -54,6 +56,12 @@ export class AIService {
     if (distressDetected) {
       logger.warn('[AIService] Distress phrase in chat: showing safety actions (nothing is sent automatically).');
     }
+
+    // Conversation so far (before this message), sent to the AI so replies keep context.
+    const history: AIChatHistoryItem[] = session.messages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content && m.content.trim())
+      .slice(-10)
+      .map((m) => ({ role: m.role as 'user' | 'assistant', text: m.content.slice(0, 2000) }));
 
     const userMsg = createAIMessage('user', userText, intent);
     session.messages.push(userMsg);
@@ -64,13 +72,13 @@ export class AIService {
 
     // ── 1. Emergency Dispatch Intent ─────────────────────────────────────────
     if (
-      (intent === 'EMERGENCY' && !lower.includes('first aid')) ||
+      (intent === 'EMERGENCY' && !has('first aid')) ||
       lower === 'emergency' ||
       lower === 'emergency help' ||
-      lower.includes('sos') ||
-      lower.includes('save me') ||
-      lower.includes('attack') ||
-      (lower.includes('in danger') && !lower.includes('first aid'))
+      has('sos') ||
+      has('save me') ||
+      (has('attack') && !has('heart attack') && !has('panic attack') && !has('asthma attack')) ||
+      (has('in danger') && !has('first aid'))
     ) {
       aiResponseText = `EMERGENCY SUPPORT\n\nStay calm — you are not alone.\n\nNothing has been sent to your contacts. Use the buttons below: Start SOS (5-second cancellable countdown), Start Safe Journey, or Call 112.\n\nMove toward a well-lit, populated public area if you can. Dial 112 for police or 108 for ambulance immediately.`;
       suggestedActions = ['Call 112', 'Start Safety Journey', 'Share Location'];
@@ -78,25 +86,25 @@ export class AIService {
 
     // ── 2. Being Followed / Threat / Unsafe Natural Language Guidance ─────────
     else if (
-      lower.includes('following me') ||
-      lower.includes('being followed') ||
-      lower.includes('someone is following') ||
-      lower.includes('think someone is following') ||
-      lower.includes('followed') ||
-      lower.includes('feel unsafe') ||
-      lower.includes('feels unsafe') ||
-      lower.includes('i am scared') ||
-      lower.includes('am scared') ||
-      lower.includes('threatening') ||
-      lower.includes('threat') ||
-      lower.includes('stalker') ||
-      lower.includes('stalking') ||
-      lower.includes('cab driver') ||
-      lower.includes('taxi driver') ||
-      lower.includes('auto driver') ||
-      lower.includes('suspicious') ||
+      has('following me') ||
+      has('being followed') ||
+      has('someone is following') ||
+      has('think someone is following') ||
+      has('followed') ||
+      has('feel unsafe') ||
+      has('feels unsafe') ||
+      has('i am scared') ||
+      has('am scared') ||
+      has('threatening') ||
+      has('threat') ||
+      has('stalker') ||
+      has('stalking') ||
+      has('cab driver') ||
+      has('taxi driver') ||
+      has('auto driver') ||
+      has('suspicious') ||
       lower === 'safety guidance' ||
-      (intent === 'SAFETY_GUIDANCE' && !lower.includes('route') && !lower.includes('direction') && !lower.includes('location') && !lower.includes('where am i'))
+      (intent === 'SAFETY_GUIDANCE' && !(has('route') || has('routes')) && !(has('direction') || has('directions')) && !has('location') && !has('where am i'))
     ) {
       aiResponseText = `SAFETY GUIDANCE\n\nIf you think someone is following you or you feel unsafe:\n\n1. Move toward a crowded, well-lit public place.\n2. Do not go directly home or into isolated lanes.\n3. Enter an open shop, hotel, hospital, or safe public building.\n4. Share your live location with someone you trust.\n5. Call 112 if you feel threatened or in immediate danger.\n\nIf you are travelling, start Safety Journey so Aegis can monitor your route and emergency voice keywords in the background.`;
       suggestedActions = ['Start Safety Journey', 'Nearby Police', 'Share Location', 'Call 112'];
@@ -105,9 +113,9 @@ export class AIService {
     // ── 3. Real Nearby Police Station Discovery ──────────────────────────────
     else if (
       intent === 'POLICE_LOOKUP' ||
-      lower.includes('police') ||
-      lower.includes('cop') ||
-      lower.includes('thana') ||
+      has('police') ||
+      has('cop') ||
+      has('thana') ||
       lower === 'nearby police' ||
       lower === 'nearest police'
     ) {
@@ -133,10 +141,10 @@ export class AIService {
     // ── 4. Real Nearby Hospital Discovery ────────────────────────────────────
     else if (
       intent === 'HOSPITAL_LOOKUP' ||
-      lower.includes('hospital') ||
-      lower.includes('doctor') ||
-      lower.includes('clinic') ||
-      lower.includes('ambulance') ||
+      has('hospital') ||
+      has('doctor') ||
+      has('clinic') ||
+      has('ambulance') ||
       lower === 'nearby hospital'
     ) {
       const liveLoc = await locationService.getCurrentLocation();
@@ -159,7 +167,7 @@ export class AIService {
     }
 
     // ── 5. Directions Request ────────────────────────────────────────────────
-    else if (lower === 'directions' || lower.includes('get directions') || lower.includes('show directions')) {
+    else if (lower === 'directions' || has('get directions') || has('show directions')) {
       const liveLoc = await locationService.getCurrentLocation();
       if (!liveLoc) {
         aiResponseText = `DIRECTIONS & NAVIGATION
@@ -199,31 +207,59 @@ Tap [Directions] below to open live maps from your current location.`;
     }
 
     // ── 6. Safe Route Guidance ───────────────────────────────────────────────
-    else if (lower.includes('safe route') || lower === 'safe route' || lower.includes('route')) {
+    else if (has('safe route') || lower === 'safe route' || has('route')) {
       const liveLoc = await locationService.getCurrentLocation();
-      const address = liveLoc?.address?.formattedAddress || 'your current location';
-      aiResponseText = `SAFE ROUTE NAVIGATION\n\nCurrent Location:\n${address}\n\nSafe Route Guidance:\n• Main arterial roads (100 Ft Rd, CMH Rd) are well-lit and actively monitored.\n• Avoid unlit side cross-streets after dark.\n• Keep a trusted contact updated on your progress.\n\nRecommended Action:\nStart Safety Mode journey now to enable live GPS tracking, deviation alerts, and automatic SOS.`;
+      const where = liveLoc?.address?.formattedAddress
+        ? `Current Location:
+${liveLoc.address.formattedAddress}
+
+`
+        : `I can't read your location right now, so I can't check roads around you.
+
+`;
+      aiResponseText = `SAFE ROUTE NAVIGATION
+
+${where}General guidance (I can't verify lighting on specific roads):
+• Prefer main roads with traffic and open shops.
+• Avoid unlit side streets and shortcuts after dark.
+• Keep a trusted contact updated on your progress.
+
+Recommended Action:
+Start a Safety Mode journey to enable live GPS tracking, route-deviation checks and your contacts' updates.`;
       suggestedActions = ['Start Safety Journey', 'Nearby Police', 'Share Location'];
     }
 
     // ── 7. Share Location ───────────────────────────────────────────────────
-    else if (lower.includes('share location') || lower.includes('share my location') || lower.includes('where am i') || lower.includes('my location')) {
+    else if (has('share location') || has('share my location') || has('where am i') || has('my location')) {
       const liveLoc = await locationService.getCurrentLocation();
-      const lat = liveLoc?.coordinates.latitude || 12.9716;
-      const lon = liveLoc?.coordinates.longitude || 77.5946;
-      const address = liveLoc?.address?.formattedAddress || 'your current location';
-      aiResponseText = `LOCATION SHARING\n\nCurrent Coordinates:\n${lat.toFixed(5)}, ${lon.toFixed(5)}\n\nLocation:\n${address}\n\nStatus:\nYour live coordinates are verified. You can start Safety Journey to share your live tracking link with emergency contacts.`;
+      if (!liveLoc) {
+        aiResponseText = `LOCATION SHARING
+
+I can't get your location right now. Turn on location services and try again. You can still start Safety Journey once location is available.`;
+      } else {
+        const { latitude, longitude } = liveLoc.coordinates;
+        const address = liveLoc.address?.formattedAddress || 'Address unavailable';
+        aiResponseText = `LOCATION SHARING
+
+Current Coordinates (from your device GPS):
+${latitude.toFixed(5)}, ${longitude.toFixed(5)}
+
+Location:
+${address}
+
+Start Safety Journey to share a live tracking link with your emergency contacts.`;
+      }
       suggestedActions = ['Start Safety Journey', 'Nearby Police', 'Call 112'];
     }
 
     // ── 8. First Aid ────────────────────────────────────────────────────────
-    else if (intent === 'FIRST_AID' || lower.includes('first aid') || lower.includes('cpr')) {
+    else if (intent === 'FIRST_AID' || has('first aid') || has('cpr')) {
       aiResponseText = `FIRST AID GUIDANCE\n\n1. Ensure Safety:\nMove the person to a safe, sheltered position away from danger.\n\n2. Active Bleeding:\nApply firm, direct pressure with a clean cloth.\n\n3. Unconsciousness / Breathing Issues:\nKeep airway open, do not move head if neck injury is suspected.\n\nEmergency Helpline: Dial 108 for immediate medical ambulance dispatch.`;
       suggestedActions = ['Call Ambulance', 'CPR Steps', 'Nearby Hospital'];
     }
 
     // ── 9. Legal Rights ─────────────────────────────────────────────────────
-    else if (intent === 'LEGAL' || lower.includes('legal') || lower.includes('zero fir') || lower.includes('rights')) {
+    else if (intent === 'LEGAL' || has('legal') || has('zero fir') || has('rights')) {
       aiResponseText = `LEGAL RIGHTS & SUPPORT\n\n• Zero FIR:\nYou can file an FIR at any police station in India, regardless of jurisdiction or where the incident occurred.\n\n• Free Legal Aid & Counseling:\nNational Commission for Women (NCW) 24/7 Helpline: 7827-170-170\nWomen Helpline: 1091`;
       suggestedActions = ['Call NCW Helpline', 'Nearby Police', 'Legal Rights'];
     }
@@ -247,7 +283,8 @@ Tap [Directions] below to open live maps from your current location.`;
             systemPrompt,
             locationCtx
               ? { lat: locationCtx.gps.latitude, lng: locationCtx.gps.longitude, address: locationCtx.gps.address }
-              : undefined
+              : undefined,
+            history
           );
         } catch (geminiErr) {
           logger.info('[AIService] Gemini unavailable, using domain safety guidance.');

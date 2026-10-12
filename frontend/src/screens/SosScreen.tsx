@@ -28,6 +28,7 @@ import {
   triggerSOS,
   cancelSOS,
   getActiveIncidentId,
+  getActiveSosStartedAt,
   type SOSTriggerSource,
 } from "../services/sosOrchestratorService";
 import { contactStorageService } from "../services/contactStorageService";
@@ -99,6 +100,7 @@ export function SosScreen({
   triggerSource = "BUTTON",
   onEnd,
   onCancelConfirm,
+  onKeepRunning,
   onDone,
   onDeleteRecordings,
 }: {
@@ -107,6 +109,8 @@ export function SosScreen({
   triggerSource?: SOSTriggerSource;
   onEnd?: () => void;
   onCancelConfirm?: () => void;
+  /** "Keep it running": return to the active SOS screen (defaults to onDone for old callers). */
+  onKeepRunning?: () => void;
   onDone?: () => void;
   onDeleteRecordings?: () => void;
 }) {
@@ -183,8 +187,11 @@ export function SosScreen({
   useEffect(() => {
     if (state !== "active") return;
 
-    elapsedRef.current = 0;
-    setElapsedSecs(0);
+    // Re-opening the screen of a running SOS (Keep it running / notification tap / resume after a
+    // process kill) continues the real elapsed time instead of restarting at 00:00.
+    const startedAt = getActiveSosStartedAt();
+    elapsedRef.current = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0;
+    setElapsedSecs(elapsedRef.current);
     startTimer();
 
     let mounted = true;
@@ -231,7 +238,8 @@ export function SosScreen({
           <SuccessCheck size={96} />
           <Text style={styles.cancelledTitle}>Emergency ended</Text>
           <Text style={styles.cancelledSub}>
-            Your contacts have been told you're safe.
+            Your Safety Circle is notified that you ended the emergency (sent as soon as you are online if
+            you are offline now).
             {finalDuration ? ` Active for ${finalDuration}.` : ""}
           </Text>
           <Card style={styles.evidenceCard}>
@@ -345,13 +353,13 @@ export function SosScreen({
         open={state === "confirm"}
         onClose={() => undefined}
         title="End the emergency?"
-        body="Your contacts will be told you're safe and recording will stop. You can start again any time."
+        body="Your Safety Circle will be told the emergency has ended and recording will stop. You can start again any time."
         actions={
           <View style={styles.dialogActions}>
             <AppButton variant="destructive" onPress={onCancelConfirm}>
               Verify a trusted face
             </AppButton>
-            <AppButton variant="ghost" size="md" onPress={onDone}>
+            <AppButton variant="ghost" size="md" onPress={onKeepRunning ?? onDone}>
               Keep it running
             </AppButton>
           </View>

@@ -47,7 +47,8 @@ const CATEGORY_BY_BACKEND_KIND = Object.fromEntries(
 ) as Record<string, EmergencyServiceCategory>;
 // Order matters server-side: an element matching two kinds is filed under the first one.
 const BACKEND_KINDS = ["police", "hospital", "ambulance", "women_support", "ngo", "transport"].join(",");
-const BACKEND_TIMEOUT_MS = 3000;
+// Backend budget is ~12 s (cold Overpass); the client must wait at least that long.
+const BACKEND_TIMEOUT_MS = 13000;
 
 interface BackendPlace {
   id: string;
@@ -167,7 +168,9 @@ class EmergencyServicesServiceClass {
       timeout: BACKEND_TIMEOUT_MS,
     });
     const places: BackendPlace[] = res?.data?.places ?? [];
-    if (res?.data?.source === "unavailable" || places.length === 0) return null;
+    // "unavailable" = every upstream failed (try Overpass from the phone). An empty list from a
+    // working source is a valid answer: nothing is mapped in range.
+    if (res?.data?.source === "unavailable") return null;
 
     const out: NormalizedEmergencyService[] = [];
     for (const p of places) {

@@ -14,7 +14,7 @@ import { ListItem } from "../components/ds/ListItem";
 import { Badge } from "../components/ds/Badge";
 import { SuccessCheck } from "../components/ds/SuccessCheck";
 import { AuroraHalo } from "../components/ds/Aurora";
-import { PHONE_CONTACTS, type PhoneContact } from "../data/mock";
+import type { PhoneContact } from "../data/contactTypes";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
 import {
   ContactDetailsSheet,
@@ -82,17 +82,15 @@ function SetupShell({
 /* -------------------------------------------- 1. Name */
 
 export function SetupNameScreen({
-  state = "empty",
   onBack,
   onNext,
   onSkip,
 }: {
-  state?: "empty" | "filled";
   onBack?: () => void;
   onNext?: (name: string) => void;
   onSkip?: () => void;
 }) {
-  const [name, setName] = useState(state === "filled" ? "Rama Krishna" : "");
+  const [name, setName] = useState("");
   const ok = name.trim().length >= 2;
 
   return (
@@ -109,7 +107,7 @@ export function SetupNameScreen({
       }
     >
       <FieldLabel>Full name</FieldLabel>
-      <AppInput value={name} onChangeText={setName} placeholder="Rama Krishna" autoComplete="name" />
+      <AppInput value={name} onChangeText={setName} placeholder="Your full name" autoComplete="name" />
     </SetupShell>
   );
 }
@@ -119,17 +117,15 @@ export function SetupNameScreen({
 const BLOOD = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
 export function SetupBloodScreen({
-  state = "empty",
   onBack,
   onNext,
   onSkip,
 }: {
-  state?: "empty" | "selected";
   onBack?: () => void;
   onNext?: (bloodGroup: string) => void;
   onSkip?: () => void;
 }) {
-  const [value, setValue] = useState<string | null>(state === "selected" ? "O+" : null);
+  const [value, setValue] = useState<string | null>(null);
 
   return (
     <SetupShell
@@ -242,24 +238,19 @@ export function SetupDobScreen({ onBack, onNext }: { onBack?: () => void; onNext
 
 /* --------------------------------- 4. Emergency contacts */
 
-export type ContactsState = "empty" | "filled" | "max";
-
 export function SetupContactsScreen({
-  state,
+  initialContacts,
   onBack,
   onNext,
   onSkip,
 }: {
-  state?: ContactsState;
+  /** Pre-populated contacts (previews/tests). Production passes none. */
+  initialContacts?: PhoneContact[];
   onBack?: () => void;
   onNext?: () => void;
   onSkip?: () => void;
 }) {
-  const initial = useMemo(() => {
-    if (state === "filled") return PHONE_CONTACTS.slice(0, 2);
-    if (state === "max") return PHONE_CONTACTS.slice(0, 5);
-    return [];
-  }, [state]);
+  const initial = useMemo(() => initialContacts ?? [], [initialContacts]);
 
   const {
     contacts,
@@ -272,9 +263,9 @@ export function SetupContactsScreen({
     updateContact,
     removeContact,
     isMaxReached,
-  } = useEmergencyContacts(initial, { skipProfileFetch: !state });
+  } = useEmergencyContacts(initial, { skipProfileFetch: !initialContacts });
 
-  const effectivePermission = state ? "granted" : permissionStatus;
+  const effectivePermission = initialContacts ? "granted" : permissionStatus;
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -333,7 +324,7 @@ export function SetupContactsScreen({
     setSheetOpen(true);
   };
 
-  const availableList = permissionStatus === "granted" ? deviceContacts : PHONE_CONTACTS;
+  const availableList = permissionStatus === "granted" ? deviceContacts : [];
   const filteredResults = availableList.filter((c) =>
     c.name.toLowerCase().includes(query.trim().toLowerCase())
   );
@@ -473,20 +464,17 @@ export function SetupContactsScreen({
 /* ------------------------------------------ 5. Medical */
 
 export function SetupMedicalScreen({
-  state = "empty",
   onBack,
   onNext,
   onSkip,
 }: {
-  state?: "empty" | "filled";
   onBack?: () => void;
   onNext?: (medicalInfo: { allergies: string; conditions: string; notes: string }) => void;
   onSkip?: () => void;
 }) {
-  const filled = state === "filled";
-  const [allergies, setAllergies] = useState(filled ? "Penicillin, peanuts" : "");
-  const [conditions, setConditions] = useState(filled ? "Asthma" : "");
-  const [notes, setNotes] = useState(filled ? "Carries an inhaler in her bag." : "");
+  const [allergies, setAllergies] = useState("");
+  const [conditions, setConditions] = useState("");
+  const [notes, setNotes] = useState("");
 
   return (
     <SetupShell

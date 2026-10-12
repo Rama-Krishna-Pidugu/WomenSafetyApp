@@ -15,6 +15,30 @@ import { logger } from '../../utils/logger';
 interface CachedToken {
   token: string;
   expiresAt: number;
+  /** Whose token this is ("fb:<uid>" / "pw:<session token>"): a cache entry is only valid for it. */
+  owner: string;
+}
+
+type AuthResetHandler = () => void | Promise<void>;
+const authResetHandlers = new Set<AuthResetHandler>();
+
+/**
+ * Registers a callback run when the signed-in identity ends or changes (sign-out from anywhere,
+ * switching account). Used to drop per-user local queues so they are never replayed as another user.
+ */
+export function registerAuthResetHandler(handler: AuthResetHandler): () => void {
+  authResetHandlers.add(handler);
+  return () => authResetHandlers.delete(handler);
+}
+
+function runAuthResetHandlers(): void {
+  authResetHandlers.forEach((h) => {
+    try {
+      void Promise.resolve(h()).catch(() => undefined);
+    } catch {
+      /* a failing handler must not block sign-out */
+    }
+  });
 }
 
 // Don't serve a cached token that's about to expire — leave this much headroom.
@@ -83,6 +107,8 @@ function base64UrlDecodeToString(input: string): string {
 export class FirebaseAuthInfrastructureService {
   private listeners: AuthStateChangeCallback[] = [];
   private tokenCache: CachedToken | null = null;
+  private lastOwner: string | null = null;
+  private authWatcherStarted = false;
   /**
    * Eagerly hydrates firebaseConfig's in-memory password-session cache from AsyncStorage as
    * soon as this service exists, so a session persisted from a previous app run is visible to
@@ -167,7 +193,7 @@ export class FirebaseAuthInfrastructureService {
         await signOut(auth);
       }
       await clearPasswordSessionToken();
-      this.tokenCache = null;
+      this.resetSession();
 
       // Notified manually here (rather than relying solely on Firebase's own
       // onAuthStateChanged) because that native listener never fires at all for a
@@ -189,8 +215,18 @@ export class FirebaseAuthInfrastructureService {
    * Firebase/AsyncStorage work per request.
    */
   public async getIdToken(forceRefresh = false): Promise<string | null> {
+    this.ensureAuthWatcher();
     const now = Date.now();
-    if (!forceRefresh && this.tokenCache && this.tokenCache.expiresAt - now > CACHE_EXPIRY_BUFFER_MS) {
+    // Any change of identity (sign-out, other account) invalidates the cache before it is served,
+    // so a request can never go out as the previous user.
+    const owner = this.currentOwner();
+    this.noteOwner(owner);
+    if (
+      !forceRefresh &&
+      this.tokenCache &&
+      this.tokenCache.owner === owner &&
+      this.tokenCache.expiresAt - now > CACHE_EXPIRY_BUFFER_MS
+    ) {
       return this.tokenCache.token;
     }
 
@@ -198,7 +234,11 @@ export class FirebaseAuthInfrastructureService {
     if (firebaseUser) {
       const token = await firebaseUser.getIdToken(forceRefresh);
       const decodedExpiryMs = decodeJwtExpiryMs(token);
-      this.tokenCache = { token, expiresAt: decodedExpiryMs ?? now + FALLBACK_TOKEN_CACHE_TTL_MS };
+      this.tokenCache = {
+        token,
+        expiresAt: decodedExpiryMs ?? now + FALLBACK_TOKEN_CACHE_TTL_MS,
+        owner: `fb:${firebaseUser.uid}`,
+      };
       return token;
     }
 
@@ -208,8 +248,58 @@ export class FirebaseAuthInfrastructureService {
       return null;
     }
 
-    this.tokenCache = { token: passwordSessionToken, expiresAt: now + PASSWORD_SESSION_CACHE_TTL_MS };
+    this.noteOwner(`pw:${passwordSessionToken}`);
+    this.tokenCache = {
+      token: passwordSessionToken,
+      expiresAt: now + PASSWORD_SESSION_CACHE_TTL_MS,
+      owner: `pw:${passwordSessionToken}`,
+    };
     return passwordSessionToken;
+  }
+
+  /** Drops the cached token and runs the registered reset handlers (queues of the old user). */
+  public resetSession(): void {
+    this.tokenCache = null;
+    this.lastOwner = null;
+    runAuthResetHandlers();
+  }
+
+  private currentOwner(): string | null {
+    const user = auth.currentUser;
+    if (user) return `fb:${user.uid}`;
+    const pw = getActivePasswordSessionToken();
+    return pw ? `pw:${pw}` : null;
+  }
+
+  /** Records who is signed in; an identity that ENDS or CHANGES clears the cache and local queues. */
+  private noteOwner(owner: string | null): void {
+    if (owner === this.lastOwner) return;
+    const previous = this.lastOwner;
+    this.lastOwner = owner;
+    if (previous !== null) {
+      this.tokenCache = null;
+      runAuthResetHandlers();
+    }
+  }
+
+  /** Watches Firebase auth itself so sign-outs done anywhere (LoginScreen, ProfileScreens) reset us. */
+  private ensureAuthWatcher(): void {
+    if (this.authWatcherStarted) return;
+    this.authWatcherStarted = true;
+    try {
+      if (typeof onAuthStateChanged !== 'function') return;
+      onAuthStateChanged(auth, (firebaseUser) => {
+        if (!firebaseUser) {
+          // Signed out (or not signed in yet): nothing may be served from the previous identity.
+          this.tokenCache = null;
+          if (!getActivePasswordSessionToken()) this.noteOwner(null);
+        } else {
+          this.noteOwner(`fb:${firebaseUser.uid}`);
+        }
+      });
+    } catch {
+      /* auth unavailable (tests/web): the per-request owner check still protects the cache */
+    }
   }
 
   private buildSession(firebaseUser: User | null): AuthSession {

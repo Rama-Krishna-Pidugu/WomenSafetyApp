@@ -7,6 +7,10 @@ from app.db.database import get_supabase
 from app.core.logging import logger
 
 _CHANNEL_ENUM = frozenset({"PUSH", "SMS", "EMAIL"})
+# notifications.status is a Postgres enum; only these values are known to be accepted. Anything else
+# (e.g. MOCK = Firebase not configured, nothing delivered) is stored as FAILED so the insert succeeds.
+_DB_STATUSES = frozenset({"PENDING", "SENT", "DELIVERED", "FAILED"})
+HISTORY_MAX_LIMIT = 100
 
 
 def _is_uuid(value: str) -> bool:
@@ -42,7 +46,7 @@ class NotificationRepository:
                 data = {
                     "message": body,
                     "notification_type": notification_type if notification_type in _CHANNEL_ENUM else "PUSH",
-                    "status": status,
+                    "status": status if status in _DB_STATUSES else "FAILED",
                     "sent_at": datetime.utcnow().isoformat(),
                 }
                 if user_id:
@@ -82,7 +86,39 @@ class NotificationRepository:
 
         return log
 
-    def get_history(self, limit: int = 50) -> List[NotificationLog]:
+    def get_history(self, user_id: str, limit: int = 50) -> List[dict]:
+        """The caller's own notification rows, newest first. Supabase is the system of record; the
+        local SQLite copy is only a fallback when Supabase is not configured."""
+        limit = max(1, min(int(limit or 50), HISTORY_MAX_LIMIT))
+        if not user_id:
+            return []
+        supabase = get_supabase()
+        if supabase is not None:
+            try:
+                rows = (
+                    supabase.table("notifications").select("*").eq("user_id", user_id)
+                    .order("created_at", desc=True).limit(limit).execute().data or []
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.error(f"Supabase notification history failed: {e}")
+                raise
+            return [
+                {
+                    "id": str(r.get("id")),
+                    "user_id": r.get("user_id"),
+                    "incident_id": r.get("incident_id"),
+                    "notification_type": str(r.get("notification_type") or "PUSH"),
+                    "title": r.get("title") or str(r.get("notification_type") or "Notification"),
+                    "body": r.get("message") or "",
+                    "status": str(r.get("status") or ""),
+                    "message_id": None,
+                    "sent_at": r.get("sent_at") or r.get("created_at"),
+                }
+                for r in rows
+            ]
         if self.db:
-            return self.db.query(NotificationLog).order_by(NotificationLog.created_at.desc()).limit(limit).all()
+            return (
+                self.db.query(NotificationLog).filter(NotificationLog.user_id == user_id)
+                .order_by(NotificationLog.created_at.desc()).limit(limit).all()
+            )
         return []

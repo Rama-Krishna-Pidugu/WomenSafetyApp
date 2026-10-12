@@ -17,10 +17,10 @@ import { locationService } from "../modules/location/services/locationService";
 import { getShareUrl } from "../services/trackingLinkService";
 
 export function FamilyLiveTrackingScreen({
-  sessionId = "trk_demo",
-  destinationName = "Home · Nandi Layout",
-  destinationLat = 12.985,
-  destinationLng = 77.605,
+  sessionId,
+  destinationName,
+  destinationLat,
+  destinationLng,
   role = "viewer",
   sharedWith = [],
   onBack,
@@ -48,14 +48,18 @@ export function FamilyLiveTrackingScreen({
   const [speedKmh, setSpeedKmh] = useState<number | null>(null);
   const [isSos, setIsSos] = useState(false);
   const prevFix = useRef<{ lat: number; lng: number; at: number } | null>(null);
-  const destinationLocation: LatLng = useMemo(
-    () => ({ lat: destinationLat, lng: destinationLng }),
+  // A destination exists only when the caller really has one (no demo defaults).
+  const destinationLocation: LatLng | null = useMemo(
+    () =>
+      typeof destinationLat === "number" && typeof destinationLng === "number"
+        ? { lat: destinationLat, lng: destinationLng }
+        : null,
     [destinationLat, destinationLng]
   );
 
-  // Poll the RTDB snapshot every 4 s.
+  // Poll the live snapshot (GET /api/v1/tracking/live/{id}) every 4 s.
   useEffect(() => {
-    if (stopped) return;
+    if (stopped || !sessionId) return;
     let alive = true;
     const fetchLiveFeed = async () => {
       const data = await getLiveLocation(sessionId);
@@ -97,15 +101,17 @@ export function FamilyLiveTrackingScreen({
   const handleStopLiveTracking = useCallback(async () => {
     setStopped(true);
     setIsLiveActive(false);
-    await stopLiveLocationSharing(sessionId);
+    if (sessionId) await stopLiveLocationSharing(sessionId);
   }, [sessionId]);
 
   const handleShareTrackingLink = useCallback(async () => {
+    if (!sessionId) return;
     try {
       const trackingUrl = await getShareUrl(sessionId);
       const who = userName ? `${userName} is` : "I am";
+      const where = destinationName ? ` travelling to ${destinationName}` : " sharing a live location";
       await Share.share({
-        message: `🛡️ Live Safety Tracking: ${who} travelling to ${destinationName}. Track live location on map: ${trackingUrl}`,
+        message: `🛡️ Live Safety Tracking: ${who}${where}. Track live location on map: ${trackingUrl}`,
       });
     } catch {
       /* ignore */
@@ -113,7 +119,7 @@ export function FamilyLiveTrackingScreen({
   }, [sessionId, userName, destinationName]);
 
   const vm: TripViewModel = useMemo(() => {
-    const distKm = userLocation
+    const distKm = userLocation && destinationLocation
       ? locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, destinationLocation.lat, destinationLocation.lng)
       : null;
     const mode = computeTripMode({ hasFix: !!userLocation, active: isLiveActive, updatedAt, distanceKm: distKm }, now);
@@ -122,14 +128,14 @@ export function FamilyLiveTrackingScreen({
       eta = speedKmh != null && speedKmh >= 3 ? Math.max(1, Math.round((distKm / speedKmh) * 60)) : locationService.calculateETA(distKm, 15);
     }
     const age = updatedAt ? now - updatedAt : 0;
-    const total = origin ? haversineKm(origin, destinationLocation) : null;
+    const total = origin && destinationLocation ? haversineKm(origin, destinationLocation) : null;
     return {
       name: userName || "Someone",
       mode,
       isSos,
       statusLine: buildStatusLine({ mode, etaMinutes: eta, distanceKm: distKm, ageMs: age, now }),
       pillText: buildPillText(mode, age),
-      destinationName,
+      destinationName: destinationName ?? "",
       progressPercent: routeProgressPercent(distKm, total, mode),
       batteryLevel,
       speedKmh,
@@ -139,20 +145,44 @@ export function FamilyLiveTrackingScreen({
   }, [userLocation, isLiveActive, updatedAt, now, speedKmh, origin, destinationLocation, destinationName, userName, batteryLevel, isSos]);
 
   const mapLocation = userLocation ?? destinationLocation;
+
+  // No real session to show: never fall back to a demo session.
+  if (!sessionId) {
+    return (
+      <View style={[styles.screen, styles.emptyWrap]}>
+        {onBack ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={onBack} style={styles.backBtn}>
+            <ArrowLeft size={22} color={colors.foreground} />
+          </Pressable>
+        ) : null}
+        <Text style={styles.emptyTitle}>No live session</Text>
+        <Text style={styles.emptySub}>
+          Start sharing from Safe Route (or open a tracking link) to watch a live location here.
+        </Text>
+      </View>
+    );
+  }
   const initials = userName ? userName.split(" ").map((n) => n[0]).join("").slice(0, 2) : "?";
 
   return (
     <View style={styles.screen}>
       <View style={StyleSheet.absoluteFill}>
-        <LiveTrackingMapView
-          userLocation={mapLocation}
-          destination={destinationLocation}
-          origin={origin ?? undefined}
-          isFamilyView={role === "viewer"}
-          userAvatarInitials={initials}
-          height="100%"
-          isFullScreen
-        />
+        {mapLocation ? (
+          <LiveTrackingMapView
+            userLocation={mapLocation}
+            destination={destinationLocation ?? undefined}
+            origin={origin ?? undefined}
+            isFamilyView={role === "viewer"}
+            userAvatarInitials={initials}
+            height="100%"
+            isFullScreen
+          />
+        ) : (
+          <View style={styles.emptyWrap}>
+            <Text style={styles.emptyTitle}>Waiting for the first location</Text>
+            <Text style={styles.emptySub}>The map appears as soon as the sender's phone reports a position.</Text>
+          </View>
+        )}
       </View>
 
       {onBack ? (
@@ -201,6 +231,9 @@ export function FamilyLiveTrackingScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
+  emptyWrap: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 },
+  emptyTitle: { fontSize: 18, fontWeight: "700", color: colors.foreground, textAlign: "center" },
+  emptySub: { fontSize: 14, color: colors.mutedForeground, textAlign: "center", marginTop: 8 },
   backBtn: {
     position: "absolute",
     top: 48,

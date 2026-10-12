@@ -22,6 +22,7 @@ async def register_device(payload: DeviceRegisterRequest, current_uid: str = Dep
     # own account (prevents an attacker linking their device to a victim's user_id
     # and intercepting that victim's SOS alerts).
     payload.firebase_uid = current_uid
+    payload.user_id = None  # re-derived server-side from the caller's own users row
     try:
         service = DeviceService()
         device = service.register_device(payload)

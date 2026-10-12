@@ -9,10 +9,17 @@ import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { IncidentEventType, EventSource, IncidentEventRecord, EVENT_DISPLAY_CONFIG } from "../data/incidentEvents";
 import { logger } from '../utils/logger';
-import { gpsTrailService } from "./gpsTrailService";
+import { gpsTrailService, GPS_QUEUE_KEY } from "./gpsTrailService";
+import { isRetryableSyncError } from "./syncErrors";
+import { networkMonitor } from "../api/networkMonitor";
+import { registerAuthResetHandler } from "../infrastructure/auth/firebaseAuthService";
+import { AppState } from "react-native";
 
 const STORAGE_PENDING_EVENTS_KEY = "aegis_pending_timeline_events";
 const STORAGE_INCIDENTS_CACHE_KEY = "aegis_incidents_cache";
+/** Queued /emergency/incidents/sync calls (SOS start with first GPS fix, SOS end): replayed in order. */
+const STORAGE_PENDING_SYNCS_KEY = "aegis_pending_incident_syncs";
+const MAX_PENDING = 500;
 
 export interface IncidentDto {
   id: string;
@@ -169,6 +176,11 @@ class IncidentSyncService {
       const url = `${API_ENDPOINTS.INCIDENTS}/${payload.incidentId}/timeline`;
       await apiClient.post(url, eventBody);
     } catch (err) {
+      if (!isRetryableSyncError(err)) {
+        // The server rejected this event for good (4xx): queueing it would only re-fail forever.
+        console.warn("[IncidentSyncService] Timeline event rejected by server, dropping:", err);
+        return;
+      }
       console.warn("[IncidentSyncService] Server unreachable, queueing timeline event for offline retry:", err);
       await this.queuePendingEvent({
         clientEventId,
@@ -218,7 +230,10 @@ class IncidentSyncService {
     try {
       const list = await this.getPendingEvents();
       list.push(event);
-      await AsyncStorage.setItem(STORAGE_PENDING_EVENTS_KEY, JSON.stringify(list));
+      await AsyncStorage.setItem(
+        STORAGE_PENDING_EVENTS_KEY,
+        JSON.stringify(list.length > MAX_PENDING ? list.slice(list.length - MAX_PENDING) : list)
+      );
     } catch (err) {
       logger.error("[IncidentSyncService] Error saving pending event:", err);
     }
@@ -237,44 +252,149 @@ class IncidentSyncService {
   }
 
   /**
-   * Retry syncing pending offline events to backend
+   * Lifecycle sync (SOS start with the first GPS fix / SOS end): POSTs /emergency/incidents/sync,
+   * which creates or closes the incident row and fires the Safety Circle push. Idempotent on the
+   * server; queued and replayed when the failure is retryable (offline), dropped when the server
+   * rejects it for good.
+   */
+  async syncLifecycle(payload: Record<string, unknown>): Promise<boolean> {
+    try {
+      await apiClient.post(API_ENDPOINTS.EMERGENCY_INCIDENTS_SYNC, payload);
+      return true;
+    } catch (err) {
+      if (!isRetryableSyncError(err)) {
+        console.warn("[IncidentSyncService] Lifecycle sync rejected by server, dropping:", err);
+        return false;
+      }
+      console.warn("[IncidentSyncService] Lifecycle sync failed, queued for retry:", err);
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_PENDING_SYNCS_KEY);
+        const list: Record<string, unknown>[] = raw ? JSON.parse(raw) : [];
+        list.push(payload);
+        await AsyncStorage.setItem(
+          STORAGE_PENDING_SYNCS_KEY,
+          JSON.stringify(list.length > MAX_PENDING ? list.slice(list.length - MAX_PENDING) : list)
+        );
+      } catch (qErr) {
+        logger.error("[IncidentSyncService] Error saving pending lifecycle sync:", qErr);
+      }
+      return false;
+    }
+  }
+
+  private syncing = false;
+
+  /**
+   * Retry syncing everything that is queued: lifecycle syncs first (the incident row must exist),
+   * then timeline events, then GPS points. Non-retryable 4xx entries are parked (dropped);
+   * retryable ones stay queued.
    */
   async syncPendingEvents(): Promise<number> {
-    const list = await this.getPendingEvents();
-    if (list.length === 0) {
-      void gpsTrailService.flush().catch(() => undefined);
-      return 0;
-    }
+    if (this.syncing) return 0;
+    this.syncing = true;
+    try {
+      let syncedCount = 0;
 
-    const remaining: PendingTimelineEvent[] = [];
-    let syncedCount = 0;
-
-    for (const item of list) {
       try {
-        const url = `${API_ENDPOINTS.INCIDENTS}/${item.incidentId}/timeline`;
-        await apiClient.post(url, {
-          clientEventId: item.clientEventId,
-          eventType: item.eventType,
-          source: item.source,
-          severity: item.severity || "INFO",
-          title: item.title,
-          description: item.description,
-          metadata: item.metadata,
-          clientTimestamp: new Date(item.clientTimestamp).toISOString(),
-        });
-        syncedCount++;
-      } catch (err) {
-        remaining.push(item);
+        const raw = await AsyncStorage.getItem(STORAGE_PENDING_SYNCS_KEY);
+        const syncs: Record<string, unknown>[] = raw ? JSON.parse(raw) : [];
+        if (syncs.length > 0) {
+          const keep: Record<string, unknown>[] = [];
+          for (const payload of syncs) {
+            if (keep.length > 0) {
+              keep.push(payload); // preserve order behind an entry that is still failing
+              continue;
+            }
+            try {
+              await apiClient.post(API_ENDPOINTS.EMERGENCY_INCIDENTS_SYNC, payload);
+              syncedCount++;
+            } catch (err) {
+              if (isRetryableSyncError(err)) keep.push(payload);
+            }
+          }
+          await AsyncStorage.setItem(STORAGE_PENDING_SYNCS_KEY, JSON.stringify(keep));
+        }
+      } catch {
+        /* storage unavailable */
       }
-    }
 
-    await AsyncStorage.setItem(STORAGE_PENDING_EVENTS_KEY, JSON.stringify(remaining));
-    void gpsTrailService.flush().catch(() => undefined);
-    return syncedCount;
+      const list = await this.getPendingEvents();
+      const remaining: PendingTimelineEvent[] = [];
+      for (const item of list) {
+        try {
+          const url = `${API_ENDPOINTS.INCIDENTS}/${item.incidentId}/timeline`;
+          await apiClient.post(url, {
+            clientEventId: item.clientEventId,
+            eventType: item.eventType,
+            source: item.source,
+            severity: item.severity || "INFO",
+            title: item.title,
+            description: item.description,
+            metadata: item.metadata,
+            clientTimestamp: new Date(item.clientTimestamp).toISOString(),
+          });
+          syncedCount++;
+        } catch (err) {
+          if (isRetryableSyncError(err)) remaining.push(item);
+          // else: parked - a permanently rejected event must not sit in the queue forever
+        }
+      }
+      if (list.length > 0) {
+        await AsyncStorage.setItem(STORAGE_PENDING_EVENTS_KEY, JSON.stringify(remaining));
+      }
+      void gpsTrailService.flush().catch(() => undefined);
+      return syncedCount;
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  /** Drops every per-user local queue/cache (called on sign-out or account switch). */
+  async clearLocalQueues(): Promise<void> {
+    try {
+      await Promise.all(
+        [STORAGE_PENDING_EVENTS_KEY, STORAGE_PENDING_SYNCS_KEY, STORAGE_INCIDENTS_CACHE_KEY, GPS_QUEUE_KEY].map((k) =>
+          AsyncStorage.removeItem(k)
+        )
+      );
+    } catch {
+      /* best effort */
+    }
   }
 }
 
 export const incidentSyncService = new IncidentSyncService();
+
+// Sign-out / account switch: queued events belong to the previous user and must not be replayed.
+if (typeof registerAuthResetHandler === "function") {
+  registerAuthResetHandler(() => incidentSyncService.clearLocalQueues());
+}
+
+let syncStarted = false;
+/**
+ * Drains the offline queues now, on every connectivity regain and on app foreground. Idempotent;
+ * call at app start and again once auth is ready (a drain before sign-in just stays queued).
+ */
+export function startIncidentSyncService(): void {
+  if (!syncStarted) {
+    syncStarted = true;
+    try {
+      networkMonitor.onNetworkChange((online) => {
+        if (online) void incidentSyncService.syncPendingEvents().catch(() => undefined);
+      });
+    } catch (err) {
+      console.warn("[IncidentSyncService] Could not subscribe to network changes:", err);
+    }
+    try {
+      AppState.addEventListener("change", (state) => {
+        if (state === "active") void incidentSyncService.syncPendingEvents().catch(() => undefined);
+      });
+    } catch (err) {
+      console.warn("[IncidentSyncService] Could not subscribe to app state changes:", err);
+    }
+  }
+  void incidentSyncService.syncPendingEvents().catch(() => undefined);
+}
 
 /** Backward compatible helpers */
 export async function emitIncidentEvent(evt: Parameters<IncidentSyncService["emitEvent"]>[0]): Promise<void> {
@@ -293,6 +413,11 @@ export async function syncIncidentEvent(payload: any): Promise<void> {
       occurredAt: typeof payload.occurredAt === "number" ? payload.occurredAt : undefined,
     });
   }
+}
+
+/** SOS start (with the first GPS fix) / end: /emergency/incidents/sync, queued if offline. */
+export async function syncIncidentLifecycle(payload: any): Promise<void> {
+  await incidentSyncService.syncLifecycle(payload);
 }
 
 export async function fetchIncidentHistory(firebaseUid?: string): Promise<any[]> {

@@ -5,8 +5,9 @@ Tables: public.safety_incidents, public.incident_timeline_events, public.inciden
 fallback: if Supabase is not configured the repository raises StoreNotConfigured and a database
 failure propagates to the caller. Everything is scoped by the Firebase UID of the caller.
 """
+import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from app.db.database import get_supabase
@@ -22,6 +23,29 @@ EVENTS = "incident_timeline_events"
 LOCATIONS = "incident_locations"
 
 VALID_STATUSES = {"CREATED", "ACTIVE", "ESCALATED", "CANCELLED", "RESOLVED", "CLOSED"}
+TERMINAL_STATUSES = ("RESOLVED", "CLOSED", "CANCELLED")
+LIVE_POSITIONS = "live_positions"
+
+
+def sos_stale_minutes() -> int:
+    """Minutes without any activity after which an ACTIVE incident counts as stale (default 30)."""
+    try:
+        return max(1, int(os.getenv("SOS_STALE_MINUTES", "30")))
+    except ValueError:
+        return 30
+
+
+def _parse_dt(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 class StoreNotConfigured(RuntimeError):
@@ -118,6 +142,17 @@ class IncidentRepository:
         )
         return self._to_incident_dict(created)
 
+    def set_first_location(self, incident_id: str, user_id: str, lat: Optional[float], lon: Optional[float]) -> None:
+        """Stamp the incident row with its first GPS fix when it has none (never overwrites). Best effort."""
+        if lat is None or lon is None:
+            return
+        try:
+            self._client().table(INCIDENTS).update(
+                {"latitude": lat, "longitude": lon, "updated_at": _now_iso()}
+            ).eq("id", incident_id).eq("user_id", user_id).is_("latitude", "null").execute()
+        except Exception:  # noqa: BLE001
+            pass
+
     def get_user_incidents(self, user_id: str) -> List[Dict[str, Any]]:
         result = (
             self._client()
@@ -148,6 +183,8 @@ class IncidentRepository:
             return None
         if row["user_id"] != user_id:
             raise PermissionError("Access denied to update this incident")
+        if new_status in TERMINAL_STATUSES and row.get("status") == new_status:
+            return self._to_incident_dict(row)  # idempotent: already closed with this status
 
         now = _now_iso()
         update: Dict[str, Any] = {"status": new_status, "updated_at": now}
@@ -282,8 +319,11 @@ class IncidentRepository:
     def add_location_track(
         self, incident_id: str, user_id: str, data: IncidentLocationCreate
     ) -> Dict[str, Any]:
-        if not self.get_incident_by_id(incident_id, user_id):
+        incident = self.get_incident_by_id(incident_id, user_id)
+        if not incident:
             raise LookupError("Incident not found")
+        if incident.get("latitude") is None or incident.get("longitude") is None:
+            self.set_first_location(incident_id, user_id, data.latitude, data.longitude)
         row = {
             "incident_id": incident_id,
             "user_id": user_id,
@@ -328,6 +368,60 @@ class IncidentRepository:
             "first_at": rows_first[0]["recorded_at"] if rows_first else None,
             "last_at": rows_last[0]["recorded_at"] if rows_last else None,
         }
+
+    # ------------------------------------------------------------------ stale cleanup
+    def _last_activity(self, row: Dict[str, Any]) -> Optional[datetime]:
+        """Latest of the incident's own update, its newest timeline event, GPS breadcrumb and live position."""
+        client = self._client()
+        incident_id = row["id"]
+        stamps = [_parse_dt(row.get("updated_at")), _parse_dt(row.get("started_at")), _parse_dt(row.get("created_at"))]
+        probes = (
+            (EVENTS, "incident_id", "server_timestamp"),
+            (LOCATIONS, "incident_id", "recorded_at"),
+            (LIVE_POSITIONS, "session_id", "updated_at"),
+        )
+        for table, key, col in probes:
+            try:
+                data = client.table(table).select(col).eq(key, incident_id).order(col, desc=True).limit(1).execute().data
+            except Exception:  # noqa: BLE001 - a missing table must not block the cleanup
+                continue
+            if data:
+                stamps.append(_parse_dt(data[0].get(col)))
+        stamps = [s for s in stamps if s]
+        return max(stamps) if stamps else None
+
+    def close_stale_incidents(self, max_age_minutes: Optional[int] = None, now: Optional[datetime] = None) -> List[str]:
+        """Close ACTIVE incidents with no activity (incident update, timeline, GPS, live position) for
+        `max_age_minutes` (default SOS_STALE_MINUTES = 30). Returns the closed incident ids."""
+        minutes = max_age_minutes if max_age_minutes is not None else sos_stale_minutes()
+        now = now or datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=minutes)
+        rows = self._client().table(INCIDENTS).select("*").eq("status", "ACTIVE").execute().data or []
+        closed: List[str] = []
+        for row in rows:
+            last = self._last_activity(row)
+            if last is not None and last > cutoff:
+                continue
+            ts = now.isoformat()
+            self._client().table(INCIDENTS).update(
+                {"status": "CLOSED", "ended_at": ts, "updated_at": ts}
+            ).eq("id", row["id"]).eq("status", "ACTIVE").execute()
+            try:
+                self.add_timeline_event(
+                    row["id"], row["user_id"],
+                    TimelineEventCreate(
+                        clientEventId=f"auto-close-{row['id']}",
+                        eventType="INCIDENT_CLOSED", source="SYSTEM", severity="INFO",
+                        title="Incident auto-closed",
+                        description=f"No activity for {minutes} minutes; closed automatically.",
+                        metadata={"newStatus": "CLOSED", "autoClosed": True},
+                    ),
+                    ensure_incident=False,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            closed.append(row["id"])
+        return closed
 
     # ------------------------------------------------------------------ system / admin reads
     def get_incident_any(self, incident_id: str) -> Optional[Dict[str, Any]]:

@@ -37,7 +37,11 @@ import {
 } from "../services/photoEvidenceService";
 import { SosCountdownHost } from "../modules/safetyMode/SosCountdownHost";
 import { requestSosCountdown } from "../modules/safetyMode/sosCountdownStore";
-import type { SOSTriggerSource } from "../services/sosOrchestratorService";
+import { getActiveIncidentId, resumeActiveSOS, type SOSTriggerSource } from "../services/sosOrchestratorService";
+import { startIncidentSyncService } from "../services/incidentSyncService";
+import { startLiveLocationSharing, getActiveSharingSessionId } from "../services/liveLocationSharing";
+import { generateTrackingSessionId } from "../services/trackingLinkService";
+import * as Notifications from "expo-notifications";
 import { SafetyCircleScreen } from "../screens/SafetyCircleScreen";
 import { SosScreen, type SosState } from "../screens/SosScreen";
 import { SafeRouteScreen } from "../screens/SafeRouteScreen";
@@ -60,7 +64,7 @@ import { AdminIncidentsScreen } from "../screens/AdminIncidentsScreen";
 import { VoiceTriggerConfigScreen, VoiceTrainingScreen } from "../modules/voice";
 import { loadAdminSession, adminLogout } from "../data/adminAuth";
 import { type TabKey } from "../components/app/BottomNav";
-import { saveProfile, clearCurrentProfile, getMyProfile } from "../services/profileService";
+import { saveProfile, clearCurrentProfile, getMyProfile, formatMedicalNotes } from "../services/profileService";
 import { contactStorageService } from "../services/contactStorageService";
 import { startEvidenceUploadService } from "../services/evidenceUploadService";
 import { API_BASE_URL } from "../api/config";
@@ -124,6 +128,7 @@ export type RootStackParamList = {
     destinationName?: string;
     destinationLat?: number;
     destinationLng?: number;
+    role?: "viewer" | "sender";
   } | undefined;
 };
 
@@ -150,6 +155,8 @@ function markPermissionsWalkthroughDone(): void {
  * (offline) we let them through rather than lock them out of safety features.
  */
 async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment") => void }) {
+  // Auth is ready here: drain anything queued while signed out / offline.
+  startIncidentSyncService();
   try {
     const { faces } = await faceRepository.getTrustedFaces();
     navigation.replace(faces.length === 0 ? "FaceEnrollment" : "Home");
@@ -157,6 +164,27 @@ async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment")
     console.warn("Face enrolment check failed, continuing to Home:", err);
     navigation.replace("Home");
   }
+}
+
+/**
+ * SOS entry for buttons that are not the Home hero button (bottom-nav SOS, Safety Mode, live
+ * tracking). A running SOS is simply reopened; otherwise the cancellable countdown runs first, so a
+ * pocket touch can be cancelled before anything is sent.
+ */
+function startSosFromButton(navigation: { navigate: (...args: any[]) => void }) {
+  if (getActiveIncidentId()) {
+    navigation.navigate("Sos", { state: "active" });
+    return;
+  }
+  requestSosCountdown({ source: "BUTTON", durationSecs: 4, reason: "SOS button" });
+}
+
+// Face verification pauses evidence capture; never leave it paused if the screen is slow or stuck.
+const VERIFICATION_HOLD_MAX_MS = 10_000;
+let verificationHoldTimer: ReturnType<typeof setTimeout> | null = null;
+function clearVerificationHoldTimer() {
+  if (verificationHoldTimer) clearTimeout(verificationHoldTimer);
+  verificationHoldTimer = null;
 }
 
 function SplashRouteScreen({ navigation }: P<"Splash">) {
@@ -358,11 +386,9 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
       <SetupMedicalScreen
         onBack={back}
         onNext={(info) => {
-          const parts: string[] = [];
-          if (info?.allergies?.trim()) parts.push(`Allergies: ${info.allergies.trim()}`);
-          if (info?.conditions?.trim()) parts.push(`Conditions: ${info.conditions.trim()}`);
-          if (info?.notes?.trim()) parts.push(`Notes: ${info.notes.trim()}`);
-          profileData.current.medical_notes = parts.length > 0 ? parts.join(" • ") : undefined;
+          // Same format (and separator) as profileService.parseMedicalNotes expects.
+          profileData.current.medical_notes =
+            formatMedicalNotes(info?.allergies ?? "", info?.conditions ?? "", info?.notes ?? "") ?? undefined;
           advanceTo("Done");
         }}
         onSkip={() => advanceTo("Done")}
@@ -398,7 +424,15 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
       onQuickAction={(action: string) => {
         if (action === "Safe Route") navigation.navigate("SafeRoute");
         else if (action === "Live Map") navigation.navigate("SafeRoute");
-        else if (action === "Share Live") navigation.navigate("FamilyLiveTracking", {});
+        else if (action === "Share Live") {
+          // Reuse the running share (e.g. an SOS stream) or start a real one: never a demo session.
+          let sessionId = getActiveSharingSessionId();
+          if (!sessionId) {
+            sessionId = generateTrackingSessionId("share");
+            void startLiveLocationSharing(sessionId);
+          }
+          navigation.navigate("FamilyLiveTracking", { sessionId, role: "sender" });
+        }
         else if (action === "Nearby Help") navigation.navigate("NearbyHelp");
         else if (action === "AI Assistant") navigation.navigate("Assistant");
         else if (action === "Report Area") navigation.navigate("Report");
@@ -430,7 +464,7 @@ function SafetyRouteScreen({ navigation }: P<"Safety">) {
       onNearby={() => navigation.navigate("NearbyHelp")}
       onContacts={() => navigation.navigate("Profile")}
       onAssistant={() => navigation.navigate("Assistant")}
-      onSos={() => navigation.navigate("Sos", { state: "active" })}
+      onSos={() => startSosFromButton(navigation)}
     />
   );
 }
@@ -439,7 +473,7 @@ function SafetyModeRouteScreen({ navigation }: P<"SafetyMode">) {
   return (
     <SafetyModeScreen
       onDone={() => navigation.navigate("Home")}
-      onSos={() => navigation.navigate("Sos", { state: "active" })}
+      onSos={() => startSosFromButton(navigation)}
     />
   );
 }
@@ -454,7 +488,7 @@ function HistoryRouteScreen({ navigation }: P<"History">) {
       }}
       onOpen={(incidentId?: string) => navigation.navigate("IncidentDetail", { incidentId })}
       onAssistant={() => navigation.navigate("Assistant")}
-      onSos={() => navigation.navigate("Sos", { state: "active" })}
+      onSos={() => startSosFromButton(navigation)}
     />
   );
 }
@@ -491,7 +525,7 @@ function ProfileRouteScreen({ navigation }: P<"Profile">) {
       onSettings={() => navigation.navigate("Settings")}
       onPrivacy={() => navigation.navigate("DataPrivacy")}
       onAssistant={() => navigation.navigate("Assistant")}
-      onSos={() => navigation.navigate("Sos", { state: "active" })}
+      onSos={() => startSosFromButton(navigation)}
       onManageContacts={() => navigation.navigate("ManageContacts")}
       onSafetyCircle={() => navigation.navigate("SafetyCircle")}
       onLoggedOut={() => navigation.reset({ index: 0, routes: [{ name: "Welcome" }] })}
@@ -557,9 +591,17 @@ function SosRouteScreen({ navigation, route }: P<"Sos">) {
       state={sosState}
       triggerSource={route.params?.triggerSource}
       onEnd={() => navigation.setParams({ state: "confirm" })}
+      onKeepRunning={() => navigation.setParams({ state: "active" })}
       onCancelConfirm={() => {
         // One hardware camera: free it from evidence capture before the face check opens it.
-        void pauseEvidenceCameraForVerification().finally(() => navigation.navigate("FaceVerification"));
+        void pauseEvidenceCameraForVerification().finally(() => {
+          clearVerificationHoldTimer();
+          verificationHoldTimer = setTimeout(() => {
+            verificationHoldTimer = null;
+            resumeEvidenceCameraAfterVerification(); // auto-resume: evidence must not stay paused
+          }, VERIFICATION_HOLD_MAX_MS);
+          navigation.navigate("FaceVerification");
+        });
       }}
       onDone={() => navigation.replace("Home")}
     />
@@ -574,6 +616,7 @@ function FaceVerificationRouteScreen({
   // give the camera back to evidence capture. On success the SOS is ending and cancelSOS stops it.
   useEffect(
     () => () => {
+      clearVerificationHoldTimer();
       if (!verified.current) resumeEvidenceCameraAfterVerification();
     },
     [],
@@ -583,6 +626,7 @@ function FaceVerificationRouteScreen({
       purpose="sos_stop"
       requireSelf
       onVerified={() => {
+        clearVerificationHoldTimer();
         verified.current = true; // cancelSOS (via the cancelled Sos state) stops the recorders
         // Back to the SOS screen in its "cancelled" state, which ends the incident (cancelSOS).
         navigation.popTo("Sos", { state: "cancelled" });
@@ -654,8 +698,9 @@ function FamilyLiveTrackingRouteScreen({ navigation, route }: P<"FamilyLiveTrack
       destinationName={route.params?.destinationName}
       destinationLat={route.params?.destinationLat}
       destinationLng={route.params?.destinationLng}
+      role={route.params?.role}
       onBack={() => navigation.goBack()}
-      onEmergencyAlert={() => navigation.navigate("Sos", { state: "active" })}
+      onEmergencyAlert={() => startSosFromButton(navigation)}
     />
   );
 }
@@ -721,7 +766,48 @@ function MobileApp() {
   // Evidence uploads: drain the persisted queue now, whenever connectivity returns and on foreground.
   useEffect(() => {
     startEvidenceUploadService();
+    // Offline incident events / GPS points / SOS start+end syncs: drain now and on connectivity regain.
+    startIncidentSyncService();
   }, []);
+
+  // A process kill during an SOS must not leave it orphaned: resume sharing and reopen the SOS
+  // screen (the user can end it from there). Waits until the navigator is ready and past login.
+  useEffect(() => {
+    let cancelled = false;
+    const tryResume = async () => {
+      for (let i = 0; i < 20 && !cancelled; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (!navigationRef.isReady()) continue;
+        const current = navigationRef.getCurrentRoute()?.name;
+        if (!current || current === "Splash") continue;
+        const id = await resumeActiveSOS().catch(() => null);
+        if (id && !cancelled && current !== "Sos") navigationRef.navigate("Sos", { state: "active" });
+        return;
+      }
+    };
+    void tryResume();
+    return () => {
+      cancelled = true;
+    };
+  }, [navigationRef]);
+
+  // Tapping the persistent "SOS Activated" notification opens the running SOS screen.
+  useEffect(() => {
+    let sub: { remove: () => void } | undefined;
+    try {
+      if (typeof Notifications.addNotificationResponseReceivedListener === "function") {
+        sub = Notifications.addNotificationResponseReceivedListener((response) => {
+          const data = response?.notification?.request?.content?.data as { incidentId?: string } | undefined;
+          if (data?.incidentId && navigationRef.isReady() && getActiveIncidentId()) {
+            navigationRef.navigate("Sos", { state: "active" });
+          }
+        });
+      }
+    } catch {
+      /* notifications unavailable */
+    }
+    return () => sub?.remove();
+  }, [navigationRef]);
 
   // Single shake path: the cancellable countdown (SosCountdownHost). Ignored while signed out
   // or when an SOS is already on screen, so a shake cannot restart or double-trigger it.
@@ -729,6 +815,8 @@ function MobileApp() {
     if (!navigationRef.isReady()) return;
     const current = navigationRef.getCurrentRoute()?.name;
     if (!current || current === "Sos" || AUTH_ROUTES_NO_SHAKE.has(current)) return;
+    // An SOS is already running (user is on Home/another screen): a shake must not start a second one.
+    if (getActiveIncidentId()) return;
     requestSosCountdown({ source: "SHAKE", durationSecs: 4, reason: "Shake detected" });
   });
 

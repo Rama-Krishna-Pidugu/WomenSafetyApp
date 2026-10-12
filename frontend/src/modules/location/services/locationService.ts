@@ -130,7 +130,8 @@ export class LocationService {
         };
       }
     } catch (err) {
-      logger.error('Reverse geocoding failed:', err);
+      // Best-effort: the geocoder is often unavailable (no Play services / rate limit); we fall back to coordinates.
+      logger.warn('Reverse geocoding failed:', err);
     }
 
     return {

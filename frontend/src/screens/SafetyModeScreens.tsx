@@ -660,7 +660,7 @@ export function JourneyActiveScreen({
   const initialDistRef = useRef<number | null>(null);
   const [promptSecsLeft, setPromptSecsLeft] = useState(0);
 
-  // Core coordinates (real journey data when monitoring, demo coordinates otherwise)
+  // Core coordinates (real journey data when monitoring, neutral map centre otherwise)
   const [userLocation, setUserLocation] = useState<LatLng>(mon?.lastFix ? { lat: mon.lastFix.lat, lng: mon.lastFix.lng } : NEUTRAL_CENTER);
   const destination: LatLng = mon
     ? { lat: mon.destination.lat, lng: mon.destination.lng }
@@ -684,12 +684,27 @@ export function JourneyActiveScreen({
   );
 
   // Real-time polling metrics
-  const [pollingSecAgo, setPollingSecAgo] = useState(3);
-  const [gpsAccuracy, setGpsAccuracy] = useState(8);
-  const [etaMinutes, setEtaMinutes] = useState(18);
-  const [distanceKm, setDistanceKm] = useState(5.4);
-  const [progressPercent, setProgressPercent] = useState(state === "offroute" ? 0.52 : 0.68);
-  const [batteryLevel] = useState(62);
+  const [pollingSecAgo, setPollingSecAgo] = useState<number | null>(null);
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [etaMinutes, setEtaMinutes] = useState<number | null>(null);
+  const [distanceKm, setDistanceKm] = useState<number | null>(null);
+  const [progressPercent, setProgressPercent] = useState<number | null>(null);
+  const [batteryLevel, setBatteryLevel] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const Battery = require("expo-battery");
+        const lvl = await Battery.getBatteryLevelAsync();
+        if (!cancelled && typeof lvl === "number" && lvl >= 0) setBatteryLevel(Math.round(lvl * 100));
+      } catch {
+        // Battery level unavailable: shown as an em dash.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [showSafeSpots, setShowSafeSpots] = useState(true);
   const [safeSpots, setSafeSpots] = useState<SafeSpotMarker[]>([]);
   const hasFix = !!mon?.lastFix;
@@ -713,7 +728,6 @@ export function JourneyActiveScreen({
   }, [hasFix, userLocation.lat, userLocation.lng]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [isSharingLive, setIsSharingLive] = useState(false);
-  const [showStatePicker, setShowStatePicker] = useState(false);
   const [showDebugModal, setShowDebugModal] = useState(false);
   const [behaviorReport, setBehaviorReport] = useState<BehaviorReport | null>(null);
 
@@ -741,13 +755,7 @@ export function JourneyActiveScreen({
       }
     })();
 
-    // Polling simulation timer (calm 1..4s tick)
-    const timer = setInterval(() => {
-      setPollingSecAgo((prev) => (prev >= 4 ? 1 : prev + 1));
-    }, 1000);
-
     return () => {
-      clearInterval(timer);
       unsubBehavior();
       if (NativeEmergencyModule?.stopForegroundNotification) {
         NativeEmergencyModule.stopForegroundNotification().catch(() => {});
@@ -760,8 +768,7 @@ export function JourneyActiveScreen({
     if (!mon) return;
     if (mon.lastFix) {
       setUserLocation({ lat: mon.lastFix.lat, lng: mon.lastFix.lng });
-      setGpsAccuracy(Math.round(mon.lastFix.accuracy ?? 8));
-      setPollingSecAgo(0);
+      setGpsAccuracy(mon.lastFix.accuracy != null ? Math.round(mon.lastFix.accuracy) : null);
     }
     if (initialDistRef.current === null && mon.distanceToDestinationM) {
       initialDistRef.current = mon.distanceToDestinationM;
@@ -778,6 +785,19 @@ export function JourneyActiveScreen({
     if (mon.stage >= 2) setAiSafetyStatus("HIGH_RISK");
     else if (mon.routeState === "off_route" || mon.stage === 1) setAiSafetyStatus("ATTENTION");
   }, [mon]);
+
+  // Seconds since the last real GPS fix.
+  const lastFixTs = mon?.lastFix?.ts ?? null;
+  useEffect(() => {
+    if (lastFixTs === null) {
+      setPollingSecAgo(null);
+      return;
+    }
+    const tick = () => setPollingSecAgo(Math.max(0, Math.round((Date.now() - lastFixTs) / 1000)));
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [lastFixTs]);
 
   // Countdown for the "Are you OK?" prompt.
   useEffect(() => {
@@ -860,7 +880,9 @@ export function JourneyActiveScreen({
           <Text style={styles.floatingTopTitle}>Safety Mode</Text>
           <View style={styles.transportTag}>
             <Car size={12} color={colors.primary} />
-            <Text style={styles.transportTagText}>Cab / Auto</Text>
+            <Text style={styles.transportTagText}>
+              {TRANSPORT.find((t) => t.id === currentJourney?.config.transport)?.label ?? "Journey"}
+            </Text>
           </View>
         </View>
 
@@ -872,7 +894,6 @@ export function JourneyActiveScreen({
 
       {/* ── 3. Floating Live Polling Status Pill ─────────────────────────────── */}
       <Pressable
-        onPress={() => setShowStatePicker(!showStatePicker)}
         style={[
           styles.pollingStatusPill,
           stateMeta.tone === "warning" && styles.pollingStatusPillWarning,
@@ -891,58 +912,12 @@ export function JourneyActiveScreen({
         />
         <Text style={styles.pollingStatusText}>
           {stateMeta.label}
-          {trackingState === "ACTIVE"
-            ? ` · Updated ${pollingSecAgo}s ago · GPS: ${gpsAccuracy}m`
+          {trackingState === "ACTIVE" && pollingSecAgo !== null
+            ? ` · Updated ${pollingSecAgo}s ago${gpsAccuracy !== null ? ` · GPS: ${gpsAccuracy}m` : ""}`
             : ""}
         </Text>
         <Sliders size={12} color={colors.mutedForeground} style={{ marginLeft: 4 }} />
       </Pressable>
-
-      {/* ── Location State Simulator (Testing / Demo dropdown) ──────────────── */}
-      {showStatePicker && (
-        <Card style={styles.statePickerCard}>
-          <Text style={styles.statePickerHeading}>Location State Demo Switcher</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.statePickerScroll}>
-            {(
-              [
-                "GPS_ACQUIRING",
-                "ACTIVE",
-                "UPDATING",
-                "WEAK_SIGNAL",
-                "UNAVAILABLE",
-                "OFFLINE",
-                "ROUTE_DEVIATION",
-                "SHARING_ACTIVE",
-                "SHARING_STOPPED",
-                "JOURNEY_COMPLETED",
-              ] as LocationTrackingState[]
-            ).map((st) => (
-              <Pressable
-                key={st}
-                onPress={() => {
-                  setTrackingState(st);
-                  if (st === "ROUTE_DEVIATION") setAiSafetyStatus("ATTENTION");
-                  else if (st === "JOURNEY_COMPLETED") setAiSafetyStatus("NORMAL");
-                  setShowStatePicker(false);
-                }}
-                style={[
-                  styles.stateChip,
-                  trackingState === st && styles.stateChipSelected,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.stateChipText,
-                    trackingState === st && styles.stateChipTextSelected,
-                  ]}
-                >
-                  {st}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </Card>
-      )}
 
       {/* ── 4. Floating Map Controls (Re-center, Zoom, Safe Spots) ───────────── */}
       <View style={styles.mapControlsWrap}>
@@ -994,8 +969,8 @@ export function JourneyActiveScreen({
             </View>
 
             <View style={styles.etaInfo}>
-              <Text style={styles.etaValue}>{etaMinutes} min</Text>
-              <Text style={styles.distanceValue}>{distanceKm} km</Text>
+              <Text style={styles.etaValue}>{etaMinutes !== null ? `${etaMinutes} min` : "—"}</Text>
+              <Text style={styles.distanceValue}>{distanceKm !== null ? `${distanceKm} km` : "—"}</Text>
             </View>
           </View>
 
@@ -1003,9 +978,11 @@ export function JourneyActiveScreen({
           <View style={styles.progressWrap}>
             <View style={styles.progressHeaderRow}>
               <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Journey in progress"}</Text>
-              <Text style={styles.progressPercentText}>{Math.round(progressPercent * 100)}% completed</Text>
+              <Text style={styles.progressPercentText}>
+                {progressPercent !== null ? `${Math.round(progressPercent * 100)}% completed` : ""}
+              </Text>
             </View>
-            <ProgressBar value={progressPercent} />
+            <ProgressBar value={progressPercent ?? 0} />
           </View>
 
           {/* AI Safety Status Banner */}
@@ -1091,18 +1068,18 @@ export function JourneyActiveScreen({
 
           <SafetyModeVoiceCard isConsentPreview={false} />
 
-          {/* Metrics Pill Grid (Required by tests: 9:36 PM, 62%) */}
+          {/* Live metrics: arrival time, battery and diagnostics */}
           <View style={styles.miniMetricsRow}>
             <View style={styles.miniMetric}>
               <Navigation size={13} color={colors.primary} />
               <Text style={styles.miniMetricValue}>
-                {mon ? new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "9:36 PM"}
+                {mon ? new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "—"}
               </Text>
               <Text style={styles.miniMetricLabel}>Arriving</Text>
             </View>
             <View style={styles.miniMetric}>
               <BatteryMedium size={13} color={colors.success} />
-              <Text style={styles.miniMetricValue}>62%</Text>
+              <Text style={styles.miniMetricValue}>{batteryLevel !== null ? `${batteryLevel}%` : "—"}</Text>
               <Text style={styles.miniMetricLabel}>Battery</Text>
             </View>
             <Pressable
@@ -1111,7 +1088,7 @@ export function JourneyActiveScreen({
               accessibilityLabel="Open Behavior Engine Diagnostics"
             >
               <Radio size={13} color={colors.accent} />
-              <Text style={styles.miniMetricValue}>4.5s</Text>
+              <Text style={styles.miniMetricValue}>View</Text>
               <Text style={styles.miniMetricLabel}>Diagnostics</Text>
             </Pressable>
           </View>
@@ -1299,26 +1276,28 @@ export function JourneyActiveScreen({
 }
 
 /* Journey Summary */
-export function JourneySummaryScreen({ onDone }: { onDone?: () => void }) {
+export type JourneySummary = { durationMin: number; distanceKm: number; contacts: number };
+
+export function JourneySummaryScreen({ onDone, summary }: { onDone?: () => void; summary?: JourneySummary | null }) {
   return (
     <View style={styles.summaryScreen}>
       <View style={styles.summaryContent}>
         <SuccessCheck />
-        <Text style={styles.summaryTitle}>You're home safe.</Text>
-        <Text style={styles.summarySub}>Your emergency contacts have been notified that you've arrived safely.</Text>
+        <Text style={styles.summaryTitle}>Journey ended</Text>
+        <Text style={styles.summarySub}>Monitoring has stopped and your location is no longer being tracked.</Text>
 
         <Card style={styles.summaryCard}>
           <View style={styles.summaryMetricsGrid}>
             <View>
-              <Text style={styles.summaryMetricValue}>28m</Text>
+              <Text style={styles.summaryMetricValue}>{summary ? `${summary.durationMin}m` : "—"}</Text>
               <Text style={styles.summaryMetricLabel}>Duration</Text>
             </View>
             <View>
-              <Text style={styles.summaryMetricValue}>8.4 km</Text>
+              <Text style={styles.summaryMetricValue}>{summary ? `${summary.distanceKm.toFixed(1)} km` : "—"}</Text>
               <Text style={styles.summaryMetricLabel}>Distance</Text>
             </View>
             <View>
-              <Text style={styles.summaryMetricValue}>3</Text>
+              <Text style={styles.summaryMetricValue}>{summary ? String(summary.contacts) : "—"}</Text>
               <Text style={styles.summaryMetricLabel}>Contacts shared</Text>
             </View>
           </View>
@@ -1332,6 +1311,21 @@ export function JourneySummaryScreen({ onDone }: { onDone?: () => void }) {
   );
 }
 
+function pathKm(points: Array<{ latitude: number; longitude: number }>): number {
+  let km = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
+    const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos((a.latitude * Math.PI) / 180) * Math.cos((b.latitude * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+    km += 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  }
+  return km;
+}
+
 /* Main Safety Mode Router Screen */
 export function SafetyModeScreen({
   onDone,
@@ -1340,7 +1334,8 @@ export function SafetyModeScreen({
   onDone?: () => void;
   onSos?: () => void;
 }) {
-  const { isJourneyActive, startJourney, endJourney } = useJourney();
+  const { isJourneyActive, startJourney, endJourney, currentJourney } = useJourney();
+  const [summary, setSummary] = useState<JourneySummary | null>(null);
 
   const [step, setStep] = useState<"destination" | "transport" | "contacts" | "consent" | "active" | "summary">(
     isJourneyActive ? "active" : "destination"
@@ -1442,6 +1437,13 @@ export function SafetyModeScreen({
   };
 
   const handleEnd = () => {
+    if (currentJourney) {
+      setSummary({
+        durationMin: Math.max(0, Math.round((Date.now() - Date.parse(currentJourney.startedAt)) / 60000)),
+        distanceKm: pathKm(currentJourney.locationHistory ?? []),
+        contacts: currentJourney.config.contacts.length,
+      });
+    }
     endJourney();
     setStep("summary");
   };
@@ -1475,7 +1477,7 @@ export function SafetyModeScreen({
   if (step === "active") {
     return <JourneyActiveScreen onEnd={handleEnd} onSos={onSos} onBack={onDone} />;
   }
-  return <JourneySummaryScreen onDone={onDone} />;
+  return <JourneySummaryScreen onDone={onDone} summary={summary} />;
 }
 
 const styles = StyleSheet.create({
@@ -1768,48 +1770,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "600",
     color: colors.foreground,
-  },
-
-  /* ── State Picker Dropdown (Demo/Testing) ─────── */
-  statePickerCard: {
-    position: "absolute",
-    top: Platform.OS === "ios" ? 154 : 132,
-    left: 20,
-    right: 20,
-    padding: 12,
-    zIndex: 20,
-    elevation: 8,
-  },
-  statePickerHeading: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: colors.mutedForeground,
-    marginBottom: 8,
-    textTransform: "uppercase",
-  },
-  statePickerScroll: {
-    flexDirection: "row",
-  },
-  stateChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: radii.md,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginRight: 6,
-  },
-  stateChipSelected: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
-  stateChipText: {
-    fontSize: 11,
-    fontWeight: "600",
-    color: colors.foreground,
-  },
-  stateChipTextSelected: {
-    color: colors.primaryForeground,
   },
 
   /* ── Floating Map Controls ─────────────────────── */

@@ -235,6 +235,8 @@ def _push_sos_to_circle(
         if _SESSION_ID_RE.match(incident_id):
             row = TrackingLinkRepository().create_or_get(uid, incident_id, None, incident_id, DEFAULT_TTL_HOURS)
             url = build_link_url(resolve_base_url(request), row["code"])
+        if url and event_type == "SOS_ACTIVATED":
+            body = f"{body} Live: {url}"
         js.notify_circle(
             uid, event_type, title, body,
             data={"incident_id": incident_id, "tracking_url": url, "latitude": lat, "longitude": lon,
@@ -251,7 +253,9 @@ def sync_incident_event(
     request: Request,
     current_uid: str = Depends(get_current_firebase_uid),
 ):
-    if payload.firebaseUid != current_uid:
+    # "me" lets app-password sessions (which have no client-side Firebase uid) sync as themselves;
+    # the incident is always owned by the authenticated caller, never by the payload.
+    if payload.firebaseUid not in (current_uid, "me"):
         raise HTTPException(status_code=403, detail="Cannot sync incidents for another user")
 
     event_type = re.sub(r"[^A-Z0-9]+", "_", (payload.step or "").upper()).strip("_")
@@ -266,7 +270,6 @@ def sync_incident_event(
     repo = IncidentRepository()
     try:
         incident = repo.get_incident_by_id(payload.clientIncidentId, current_uid)
-        newly_created = incident is None
         if incident is None:
             lat = payload.location.lat if payload.location else None
             lon = payload.location.lon if payload.location else None
@@ -281,6 +284,8 @@ def sync_incident_event(
                     dangerScore=score,
                 ),
             )
+        elif payload.location and (incident.get("latitude") is None or incident.get("longitude") is None):
+            repo.set_first_location(payload.clientIncidentId, current_uid, payload.location.lat, payload.location.lon)
         repo.add_timeline_event(
             payload.clientIncidentId,
             current_uid,
@@ -303,22 +308,39 @@ def sync_incident_event(
                 payload.clientIncidentId, current_uid, IncidentStatusUpdate(status=new_status)
             )
             if new_status in ("RESOLVED", "CLOSED", "CANCELLED"):
+                ended_body = (
+                    "{name} ended the SOS and has marked themselves safe."
+                    if new_status == "RESOLVED"
+                    else "{name} cancelled the SOS."
+                )
                 _push_sos_to_circle(
                     request, current_uid, payload.clientIncidentId, "SOS_CANCELLED",
-                    "✅ SOS ended", "{name} ended the SOS and has marked themselves safe.",
+                    "✅ SOS ended", ended_body,
                 )
+        elif new_status == "ACTIVE" and not repo._select_event_by_client_id(
+            current_uid, f"circle-push:{payload.clientIncidentId}"
+        ):
+            # First sync for this incident (even if the row already existed): tell the circle once.
+            repo.add_timeline_event(
+                payload.clientIncidentId,
+                current_uid,
+                TimelineEventCreate(
+                    clientEventId=f"circle-push:{payload.clientIncidentId}",
+                    eventType="SOS_CIRCLE_NOTIFIED", source="SOS", severity="INFO",
+                    title="Safety Circle notified",
+                ),
+                ensure_incident=False,
+            )
+            loc = payload.location
+            _push_sos_to_circle(
+                request, current_uid, payload.clientIncidentId, "SOS_ACTIVATED",
+                "🚨 SOS Activated", "{name} needs help. Open the live location - it updates every few seconds.",
+                loc.lat if loc else None, loc.lon if loc else None,
+            )
     except PermissionError:
         raise HTTPException(status_code=403, detail="Access denied to this incident")
     except Exception as err:
         raise to_http_error(err, "sync incident event")
-
-    if newly_created and new_status == "ACTIVE":
-        loc = payload.location
-        _push_sos_to_circle(
-            request, current_uid, payload.clientIncidentId, "SOS_ACTIVATED",
-            "🚨 SOS Activated", "{name} needs help. Open the live location - it updates every few seconds.",
-            loc.lat if loc else None, loc.lon if loc else None,
-        )
 
     return {"success": True, "data": {"incidentId": payload.clientIncidentId, "step": payload.step}}
 

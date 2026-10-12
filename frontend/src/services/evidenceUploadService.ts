@@ -16,13 +16,13 @@
 
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Crypto from "expo-crypto";
 import * as FileSystem from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
 import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { networkMonitor } from "../api/networkMonitor";
 import { emitIncidentEvent } from "./incidentSyncService";
+import { Sha256 } from "./evidenceHash";
 
 export type EvidenceKind = "audio" | "video" | "photo" | "intruder_face";
 export type UploadJobStatus = "queued" | "uploading" | "done" | "failed";
@@ -65,7 +65,9 @@ export interface EvidenceUploadJob {
   sha256: string;
   durationSec: number | null;
   status: UploadJobStatus;
+  /** Server-side/permanent-ish failures only; offline errors are counted in networkRetries instead. */
   attempts: number;
+  networkRetries?: number;
   nextAttemptAt: number;
   createdAt: number;
   evidenceId?: string;
@@ -81,6 +83,7 @@ export type EnqueueInput = Pick<
 
 const QUEUE_KEY = "@aegis_evidence_upload_queue_v1";
 const MAX_QUEUE_ATTEMPTS = 6;
+const MAX_TERMINAL_JOBS = 100;
 const IN_ATTEMPT_RETRIES = 3;
 const BASE_BACKOFF_MS = 1000;
 const MAX_QUEUE_BACKOFF_MS = 5 * 60 * 1000;
@@ -95,21 +98,36 @@ export const _internals = {
 // File helpers (real bytes, real SHA-256)
 // ──────────────────────────────────────────────────────────────
 
-function toHex(buf: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+/** Read size per chunk (a multiple of 64 so every chunk hashes without carry-over buffering). */
+export const HASH_CHUNK_BYTES = 512 * 1024;
 
-/** Reads the real file and returns {sizeBytes, sha256 (hex)}. Throws if the file is missing/empty. */
+/**
+ * Streams the real file in fixed-size chunks (never the whole file in memory) and returns
+ * {sizeBytes, sha256 (hex)}. Throws if the file is missing/empty.
+ */
 export async function hashFile(uri: string): Promise<{ sizeBytes: number; sha256: string }> {
   const info: any = await FileSystem.getInfoAsync(uri);
   if (!info || !info.exists) throw new Error(`File not found: ${uri}`);
-  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
-  const bytes = decode(base64);
-  if (!bytes.byteLength) throw new Error(`File is empty: ${uri}`);
-  const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes);
-  return { sizeBytes: bytes.byteLength, sha256: toHex(digest) };
+  const hasher = new Sha256();
+  let position = 0;
+  const known: number | null = typeof info.size === "number" && info.size > 0 ? info.size : null;
+  for (;;) {
+    const length = known !== null ? Math.min(HASH_CHUNK_BYTES, known - position) : HASH_CHUNK_BYTES;
+    if (length <= 0) break;
+    const base64 = await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+      position,
+      length,
+    });
+    if (!base64) break;
+    const bytes = new Uint8Array(decode(base64));
+    if (!bytes.byteLength) break;
+    hasher.update(bytes);
+    position += bytes.byteLength;
+    if (bytes.byteLength < length && known === null) break;
+  }
+  if (position === 0) throw new Error(`File is empty: ${uri}`);
+  return { sizeBytes: position, sha256: hasher.digestHex() };
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -130,20 +148,46 @@ export async function getUploadQueue(): Promise<EvidenceUploadJob[]> {
   }
 }
 
+/**
+ * Prunes only TERMINAL jobs (done / failed) beyond a cap, oldest first. Queued / uploading jobs are
+ * never dropped: they are the evidence still waiting to leave the device (often the start of the incident).
+ */
+export function pruneQueue(queue: EvidenceUploadJob[], maxTerminal = MAX_TERMINAL_JOBS): EvidenceUploadJob[] {
+  const terminal = queue.filter((j) => j.status === "done" || j.status === "failed");
+  if (terminal.length <= maxTerminal) return queue;
+  const drop = new Set(
+    [...terminal]
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(0, terminal.length - maxTerminal)
+      .map((j) => j.jobId)
+  );
+  return queue.filter((j) => !drop.has(j.jobId));
+}
+
 async function saveQueue(queue: EvidenceUploadJob[]): Promise<void> {
   try {
-    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue.slice(-200)));
+    await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(pruneQueue(queue)));
   } catch (err) {
     console.warn("[EvidenceUpload] Failed to persist queue:", err);
   }
 }
 
+/** Serialises every read-modify-write of the persisted queue (concurrent photo/video/audio enqueues). */
+let queueLock: Promise<unknown> = Promise.resolve();
+function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queueLock.then(fn, fn);
+  queueLock = run.catch(() => undefined);
+  return run;
+}
+
 async function updateJob(job: EvidenceUploadJob): Promise<void> {
-  const queue = await getUploadQueue();
-  const idx = queue.findIndex((j) => j.jobId === job.jobId);
-  if (idx >= 0) queue[idx] = job;
-  else queue.push(job);
-  await saveQueue(queue);
+  await withQueueLock(async () => {
+    const queue = await getUploadQueue();
+    const idx = queue.findIndex((j) => j.jobId === job.jobId);
+    if (idx >= 0) queue[idx] = { ...job };
+    else queue.push({ ...job });
+    await saveQueue(queue);
+  });
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -154,6 +198,24 @@ function isPermanent(err: any): boolean {
   const status: number | undefined = err?.status ?? err?.response?.status;
   if (typeof status !== "number") return false;
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/**
+ * True for connectivity problems (no route, DNS, timeout, aborted socket) as opposed to a server verdict.
+ * These never consume one of the job's attempts: evidence recorded offline must wait, not expire.
+ */
+export function isNetworkError(err: any): boolean {
+  try {
+    if (networkMonitor.isOnline && networkMonitor.isOnline() === false) return true;
+  } catch {
+    /* ignore */
+  }
+  const status = err?.status ?? err?.response?.status;
+  if (typeof status === "number") return false;
+  const code = String(err?.code ?? "");
+  if (/^(ERR_NETWORK|ECONNABORTED|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|ERR_INTERNET_DISCONNECTED)$/.test(code)) return true;
+  const msg = String(err?.message ?? err ?? "").toLowerCase();
+  return /network|offline|timed? ?out|internet|connection|connect to|unable to resolve|host|socket|unreachable|econn|dns/.test(msg);
 }
 
 function errMessage(err: unknown): string {
@@ -169,7 +231,8 @@ async function withRetries<T>(fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (isPermanent(err) || i === IN_ATTEMPT_RETRIES - 1) break;
+      // Offline: don't burn in-attempt retries, the queue re-drains when connectivity returns.
+      if (isPermanent(err) || isNetworkError(err) || i === IN_ATTEMPT_RETRIES - 1) break;
       await _internals.sleep(BASE_BACKOFF_MS * 2 ** i);
     }
   }
@@ -260,7 +323,6 @@ export async function processUploadQueue(opts: { ignoreBackoff?: boolean } = {})
       if (!opts.ignoreBackoff && job.nextAttemptAt > _internals.now()) continue;
 
       job.status = "uploading";
-      job.attempts += 1;
       await updateJob(job);
       try {
         await attemptUpload(job);
@@ -271,6 +333,16 @@ export async function processUploadQueue(opts: { ignoreBackoff?: boolean } = {})
       } catch (err) {
         const reason = errMessage(err);
         job.lastError = reason;
+        if (isNetworkError(err) && !isPermanent(err)) {
+          // Offline / unreachable: not an attempt. Keep retrying with capped backoff.
+          job.status = "queued";
+          job.networkRetries = (job.networkRetries ?? 0) + 1;
+          job.nextAttemptAt =
+            _internals.now() + Math.min(MAX_QUEUE_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** Math.min(job.networkRetries, 10));
+          await updateJob(job);
+          continue;
+        }
+        job.attempts += 1;
         if (isPermanent(err) || job.attempts >= MAX_QUEUE_ATTEMPTS) {
           job.status = "failed";
           await updateJob(job);
@@ -317,7 +389,7 @@ export function startEvidenceUploadService(): void {
   } catch (err) {
     console.warn("[EvidenceUpload] Could not subscribe to app state changes:", err);
   }
-  void processUploadQueue().catch(() => undefined);
+  void processUploadQueue({ ignoreBackoff: true }).catch(() => undefined);
 }
 
 /** Persists an upload job and starts processing in the background. Returns the job. */
@@ -378,16 +450,19 @@ export async function uploadEvidenceNow(input: EnqueueInput): Promise<EvidenceAp
 
 /** Retry jobs that previously failed permanently (user-initiated). */
 export async function retryFailedUploads(): Promise<void> {
-  const queue = await getUploadQueue();
-  for (const j of queue) {
-    if (j.status === "failed") {
-      j.status = "queued";
-      j.attempts = 0;
-      j.nextAttemptAt = _internals.now();
-      j.presign = undefined;
+  await withQueueLock(async () => {
+    const queue = await getUploadQueue();
+    for (const j of queue) {
+      if (j.status === "failed") {
+        j.status = "queued";
+        j.attempts = 0;
+        j.networkRetries = 0;
+        j.nextAttemptAt = _internals.now();
+        j.presign = undefined;
+      }
     }
-  }
-  await saveQueue(queue);
+    await saveQueue(queue);
+  });
   await processUploadQueue({ ignoreBackoff: true });
 }
 

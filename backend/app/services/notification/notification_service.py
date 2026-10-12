@@ -1,10 +1,11 @@
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
-from app.services.firebase.firebase_service import FirebaseService, is_invalid_token_error
+from app.services.firebase.firebase_service import FirebaseService, MOCK_PREFIX, is_invalid_token_error
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.device_repository import DeviceRepository
 from app.repositories.safety_event_repository import SafetyEventRepository
 from app.services.safety_circle.safety_circle_service import SafetyCircleService
+from app.repositories.user_repository import normalize_phone
 from app.core.logging import logger
 from app.services import sms_service
 
@@ -24,7 +25,7 @@ class NotificationService:
         body: str,
         data: Optional[Dict[str, Any]] = None,
         notification_type: str = "SOS_ALERT",
-        channel_id: str = "sos_channel",
+        channel_id: str = "sos-alerts",
         ttl: Optional[int] = 3600,
         priority: str = "high",
         user_id: Optional[str] = None,
@@ -50,9 +51,15 @@ class NotificationService:
         except Exception as e:
             status = "FAILED"
             error_detail = str(e)
-            logger.error(f"Failed to dispatch notification to {token[:15]}: {e}")
+            logger.error(f"Failed to dispatch notification to {token[:6]}...: {e}")
             if is_invalid_token_error(e):
                 self.device_repo.remove_invalid_token(token)
+
+        if status == "SENT" and (getattr(self.firebase_service, "is_mock", False) or str(message_id or "").startswith(MOCK_PREFIX)):
+            # Firebase is not configured: nothing left the server. Never report that as SENT.
+            status = "MOCK"
+            error_detail = "Firebase not configured; push not delivered"
+            message_id = None
 
         log = self.notification_repo.create_log(
             title=title,
@@ -80,7 +87,7 @@ class NotificationService:
         body: str,
         data: Optional[Dict[str, Any]] = None,
         notification_type: str = "SOS_ALERT",
-        channel_id: str = "sos_channel",
+        channel_id: str = "sos-alerts",
         ttl: Optional[int] = 3600,
         priority: str = "high",
         user_id: Optional[str] = None,
@@ -107,6 +114,9 @@ class NotificationService:
                 ttl=ttl
             )
             sent_ids = result["message_ids"]
+            if result.get("mock"):
+                status = "MOCK"
+                error_detail = "Firebase not configured; push not delivered"
             for invalid_token in result["invalid_tokens"]:
                 self.device_repo.remove_invalid_token(invalid_token)
         except Exception as e:
@@ -145,7 +155,7 @@ class NotificationService:
             body=body,
             data=data,
             notification_type="SOS_ALERT",
-            channel_id="sos_channel",
+            channel_id="sos-alerts",
             priority="high",
             ttl=86400
         )
@@ -275,6 +285,23 @@ class NotificationService:
             ttl=ttl
         )
 
+    def allowed_target_tokens(self, caller_user_id: str, caller_firebase_uid: Optional[str] = None) -> set:
+        """FCM tokens a caller may push to via the generic /notifications endpoints: their own devices
+        and the devices of registered users in their own Safety Circle. Nothing else."""
+        allowed = set(self.device_repo.get_active_tokens(caller_user_id))
+        if caller_firebase_uid:
+            allowed |= set(self.device_repo.get_active_tokens_for_firebase_uid(caller_firebase_uid))
+        circle_user_ids = []
+        for contact in self.safety_circle_service.get_active_circle(caller_user_id):
+            phone = contact.get("phone")
+            normalized = normalize_phone(phone) if phone else None
+            matched = self.safety_circle_service.user_repo.get_by_identifier(normalized) if normalized else None
+            if matched and normalize_phone(matched.get("phone")) == normalized:
+                circle_user_ids.append(matched["id"])
+        if circle_user_ids:
+            allowed |= set(self.device_repo.get_tokens_by_user_ids(circle_user_ids))
+        return allowed
+
     # ── Safety Circle dispatch ────────────────────────────────────────────────
     # Central entry point for "notify this user's trusted contacts about X". Resolves the
     # Safety Circle, respects per-event-type preferences, sends FCM to contacts who are
@@ -312,7 +339,7 @@ class NotificationService:
             body=body,
             data=data,
             notification_type=event_type,
-            channel_id="safety_circle_channel",
+            channel_id="sos-alerts",
             priority="high",
             user_id=user_id,
             incident_id=incident_id,

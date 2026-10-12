@@ -12,7 +12,8 @@ from app.api.v1.incidents.errors import to_http_error
 from app.core.security import get_current_firebase_uid
 from app.repositories.tracking_link_repository import DEFAULT_TTL_HOURS, MAX_TTL_HOURS, TrackingLinkRepository
 from app.services.base_url import resolve_base_url
-from app.services.system_log import MODULE_TRACKING, client_ip, log_event
+from app.core.security import client_ip
+from app.services.system_log import MODULE_TRACKING, log_event
 
 router = APIRouter(prefix="/tracking", tags=["Tracking Links"])
 

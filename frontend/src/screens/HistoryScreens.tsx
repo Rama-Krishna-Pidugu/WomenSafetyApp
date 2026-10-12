@@ -2,8 +2,6 @@ import { useState, useEffect } from "react";
 import { View, Text, Pressable, ScrollView, StyleSheet } from "react-native";
 import {
   Siren,
-  Route as RouteIcon,
-  Flag,
   AlertTriangle,
   Search,
   Download,
@@ -34,11 +32,6 @@ import {
   IncidentEventType,
 } from "../data/incidentEvents";
 import { fetchIncidentTimeline } from "../data/timelineService";
-
-const MOCK_INCIDENTS = [
-  { id: "mock-1", kind: "journey" as const, title: "Monitored walk", place: "Indiranagar to Koramangala", date: "10 Jun", status: "safe" as const },
-  { id: "mock-2", kind: "report" as const, title: "Area report", place: "5th Cross stretch", date: "04 Jun", status: "under-review" as const },
-];
 
 const STATUS = {
   resolved: { label: "Resolved", tone: "success" as const },
@@ -181,26 +174,12 @@ export function HistoryScreen({
               </>
             )}
 
-            <Text style={styles.monthHeader}>JUNE 2026</Text>
-            {MOCK_INCIDENTS.map((it) => {
-              const Icon = it.kind === "journey" ? RouteIcon : Flag;
-              const st = STATUS[it.status as keyof typeof STATUS] ?? STATUS.cancelled;
-              return (
-                <Pressable key={it.id} onPress={() => onOpen?.(it.id)} style={styles.incidentCard}>
-                  <View style={[styles.incidentIconWrap]}>
-                    <Icon size={20} color={colors.primary} />
-                  </View>
-                  <View style={styles.incidentTextWrap}>
-                    <View style={styles.incidentTopRow}>
-                      <Text style={styles.incidentTitle}>{it.title}</Text>
-                      <Text style={styles.incidentDate}>{it.date}</Text>
-                    </View>
-                    <Text style={styles.incidentPlace}>{it.place}</Text>
-                  </View>
-                  <Badge tone={st.tone as any}>{st.label}</Badge>
-                </Pressable>
-              );
-            })}
+            {!loadingIncidents && realSosIncidents.length === 0 ? (
+              <EmptyState
+                title="Nothing here yet"
+                body="Your SOS alerts will appear here as a simple timeline."
+              />
+            ) : null}
           </View>
         )}
       </ScrollView>

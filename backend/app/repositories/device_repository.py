@@ -45,8 +45,10 @@ class DeviceRepository:
                 "device_model": payload.model or existing_row.get("device_model"),
                 "os_version": payload.os_version or existing_row.get("os_version"),
                 "app_version": payload.app_version or existing_row.get("app_version"),
-                "firebase_uid": payload.firebase_uid or existing_row.get("firebase_uid"),
-                "user_id": payload.user_id or existing_row.get("user_id"),
+                # Ownership always follows the caller of THIS registration (never the previous row): a
+                # re-registration with a different token must not keep a previous owner's user_id.
+                "firebase_uid": payload.firebase_uid,
+                "user_id": payload.user_id,
                 "notification_enabled": (
                     payload.notification_enabled
                     if payload.notification_enabled is not None
@@ -110,6 +112,19 @@ class DeviceRepository:
             client.table(TABLE)
             .select("fcm_token")
             .eq("user_id", user_id)
+            .eq("is_active", True)
+            .eq("notification_enabled", True)
+            .not_.is_("fcm_token", "null")
+            .execute()
+        )
+        return [row["fcm_token"] for row in result.data or [] if row.get("fcm_token")]
+
+    def get_active_tokens_for_firebase_uid(self, firebase_uid: str) -> List[str]:
+        client = self._client()
+        result = (
+            client.table(TABLE)
+            .select("fcm_token")
+            .eq("firebase_uid", firebase_uid)
             .eq("is_active", True)
             .eq("notification_enabled", True)
             .not_.is_("fcm_token", "null")

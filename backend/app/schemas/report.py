@@ -46,3 +46,5 @@ class PublicIncidentReportResponse(BaseModel):
     media: List[ReportMedia] = []
     status: str = "PENDING"
     created_at: Optional[str] = None
+    # True once a moderator approved it. Unverified (PENDING) reports are shown but carry no media.
+    verified: bool = False

@@ -1,13 +1,14 @@
-// Admin authentication against the custom `admin_users` table (via user-service/admin/login).
-// Not Supabase Auth: login returns a signed session token that `callFn` sends as `x-admin-token`.
+// Admin authentication against the FastAPI admin login (POST /admin/auth/login).
+// Login returns a short-lived admin-scoped bearer token that `callAdmin` sends.
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { callFn } from "./functions";
+import { callAdmin } from "./adminApi";
 import { setAdminToken } from "./adminToken";
 
 const STORAGE_KEY = "aegis.admin.session";
 
 export type AdminIdentity = { id: string; email: string; full_name: string | null; role: string };
 type AdminSession = { token: string; admin: AdminIdentity };
+type LoginResponse = { access_token: string; expires_at?: string | number };
 
 let identity: AdminIdentity | null = null;
 
@@ -30,16 +31,21 @@ export async function loadAdminSession(): Promise<boolean> {
   }
 }
 
-/** Verify credentials against admin_users and start a session. Throws FunctionError on bad creds. */
+/** Verify credentials and start a session. Throws AdminApiError on bad credentials. */
 export async function adminLogin(email: string, password: string): Promise<AdminIdentity> {
-  const session = await callFn<AdminSession>("user-service/admin/login", {
+  const identifier = email.trim().toLowerCase();
+  const res = await callAdmin<LoginResponse>("/admin/auth/login", {
     method: "POST",
-    body: { email: email.trim().toLowerCase(), password },
+    body: { identifier, password },
+    auth: false,
   });
+  // The login response carries only the token; the identity is what the admin typed.
+  const admin: AdminIdentity = { id: identifier, email: identifier, full_name: null, role: "admin" };
+  const session: AdminSession = { token: res.access_token, admin };
   setAdminToken(session.token);
-  identity = session.admin;
+  identity = admin;
   await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-  return session.admin;
+  return admin;
 }
 
 /** Clear the session (in memory + persisted). */

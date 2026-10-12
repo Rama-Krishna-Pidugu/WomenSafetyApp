@@ -17,7 +17,6 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Vibration, Platform } from 'react-native';
-import { emergencyService } from '../../../services/emergencyService';
 import {
   ActiveJourney,
   JourneyConfig,
@@ -867,17 +866,8 @@ export class JourneyService {
     logger.warn(`[VoiceTriggerTiming] Voice SOS distress activated: "${opts.keyword}" (${Math.round(opts.confidence * 100)}%) in ${latencyMs}ms total latency.`);
     const f = this.lastFix;
 
-    // Immediately notify emergencyService so EmergencyContext is updated
-    void emergencyService.triggerEmergency('VOICE', {
-      detectedKeyword: opts.keyword,
-      recognizedText: opts.recognizedText,
-      confidence: opts.confidence,
-      language: opts.language,
-      location: f ? { latitude: f.lat, longitude: f.lng, address: 'Live Journey Fix' } : undefined,
-      journeyId: j.journeyId,
-    }).catch((err) => {
-      logger.warn('[JourneyService] emergencyService notification note:', err);
-    });
+    // No backend SOS dispatch here: the 5 s cancellable countdown below owns it (triggerSOS). Posting it
+    // earlier sent a real alert before the user could cancel, and with no user id it was rejected (403).
 
     void journeyApi.event(j.journeyId, {
       type: 'JOURNEY_VOICE_DISTRESS',

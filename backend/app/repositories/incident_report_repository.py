@@ -1,4 +1,5 @@
 import math
+import secrets
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -6,6 +7,25 @@ from app.db.database import get_supabase
 from app.core.logging import logger
 
 TABLE = "crowd_reports"
+
+# Moderation vocabulary (database/schema/0017_crowd_reports_fix.sql). The public feed shows PENDING
+# reports flagged unverified (media withheld until approved) and APPROVED ones; REJECTED never.
+STATUS_PENDING = "PENDING"
+STATUS_APPROVED = "APPROVED"
+STATUS_REJECTED = "REJECTED"
+APPROVED_LIKE = {"APPROVED", "REVIEWED", "RESOLVED"}  # legacy values count as approved
+FEED_SCAN_LIMIT = 1000  # PostgREST's own cap; the bbox keeps the candidate set well below this
+
+
+def to_public(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Anonymous feed shape: no user_id; media only once a moderator approved the report."""
+    status = str(row.get("status") or STATUS_PENDING).upper()
+    approved = status in APPROVED_LIKE
+    out = {k: row.get(k) for k in ("id", "report_type", "description", "latitude", "longitude", "address", "created_at")}
+    out["media"] = (row.get("media") or []) if approved else []
+    out["status"] = status
+    out["verified"] = approved
+    return out
 MEDIA_BUCKET = "crowd-report-media"
 
 EXTENSION_BY_CONTENT_TYPE = {
@@ -64,7 +84,9 @@ class IncidentReportRepository:
         self._ensure_bucket(client)
 
         extension = EXTENSION_BY_CONTENT_TYPE.get(content_type, "bin")
-        path = f"{user_id}/{uuid.uuid4()}.{extension}"
+        # The bucket is public and URLs appear in the anonymous feed, so the object path must not
+        # contain anything that identifies the reporter (never users.id): random prefix only.
+        path = f"{secrets.token_urlsafe(16)}/{uuid.uuid4()}.{extension}"
 
         try:
             client.storage.from_(MEDIA_BUCKET).upload(
@@ -134,7 +156,9 @@ class IncidentReportRepository:
             .lte("latitude", latitude + lat_delta)
             .gte("longitude", longitude - lng_delta)
             .lte("longitude", longitude + lng_delta)
+            .neq("status", STATUS_REJECTED)
             .order("created_at", desc=True)
+            .limit(FEED_SCAN_LIMIT)
             .execute()
         )
         rows = result.data or []
@@ -144,4 +168,11 @@ class IncidentReportRepository:
             for row in rows
             if _haversine_km(latitude, longitude, row["latitude"], row["longitude"]) <= radius_km
         ]
-        return nearby[:limit]
+        return [to_public(r) for r in nearby[:limit]]
+
+    def count_recent_by_user(self, user_id: str, since_iso: str) -> int:
+        result = (
+            self._client().table(TABLE).select("id", count="exact")
+            .eq("user_id", user_id).gte("created_at", since_iso).limit(1).execute()
+        )
+        return int(result.count if result.count is not None else len(result.data or []))

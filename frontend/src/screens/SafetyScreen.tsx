@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { View, Text, Pressable, ScrollView, StyleSheet } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 import { LinearGradient } from "expo-linear-gradient";
@@ -19,24 +19,30 @@ import { ListItem } from "../components/ds/ListItem";
 import { SectionHeader } from "../components/ds/SectionHeader";
 import { BottomNav, type TabKey } from "../components/app/BottomNav";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
+import { locationService } from "../modules/location/services/locationService";
+import { riskApi, type RiskLevel } from "../modules/risk/riskApi";
+import { RISK_LABELS } from "../modules/risk/RiskBadge";
+import { emergencyServicesService, calculateHaversineDistanceKm } from "../services/emergency/emergencyServicesService";
 
-export type SafetyState = "default" | "elevated" | "loading";
+export type SafetyState = "default" | "loading";
 
-const RISK = {
-  default: { score: 22, label: "Low risk", tone: "success" as const, note: "Indiranagar · 9:41 PM" },
-  elevated: { score: 64, label: "Elevated risk", tone: "warning" as const, note: "Indiranagar · after 10 PM" },
-  loading: { score: 0, label: "Reading your area", tone: "brand" as const, note: "" },
-};
+type RiskView =
+  | { status: "loading" }
+  | { status: "unavailable"; reason: string }
+  | { status: "ready"; score: number; level: RiskLevel; insufficient: boolean; reasons: string[] };
 
-const CRIME_ZONES = [
-  { id: "1", name: "100 Ft Road Rear Alley", detail: "Low street lighting · 2 reports", level: "high" },
-  { id: "2", name: "Metro Station Exit 3", detail: "Under construction area", level: "medium" },
-];
+const NO_LOCATION = "Turn on location to see your area's safety picture.";
 
-const HELP_PLACES = [
-  { id: "1", name: "Indiranagar Police Station", kind: "police", distance: "400 m", open: true },
-  { id: "2", name: "Manipal Hospital Emergency", kind: "hospital", distance: "1.2 km", open: true },
-];
+function levelTone(level: RiskLevel): "success" | "warning" | "brand" {
+  return level === "LOW" ? "success" : "warning";
+}
+
+type ZoneRow = { id: string; name: string; detail: string; level: RiskLevel };
+type HelpRow = { id: string; name: string; kind: "police" | "hospital"; distance: string; open?: boolean };
+
+function formatDistance(km: number): string {
+  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`;
+}
 
 const SAFETY_TIPS = [
   { id: "t1", title: "Share your live route early", body: "Sending journey tracking before getting into a cab gives your trusted contacts time to check in.", minutes: 2 },
@@ -84,9 +90,86 @@ export function SafetyScreen({
   onAssistant?: () => void;
   onSos?: () => void;
 }) {
-  const risk = RISK[state];
+  const [risk, setRisk] = useState<RiskView>({ status: "loading" });
+  const [zones, setZones] = useState<ZoneRow[]>([]);
+  const [zonesNote, setZonesNote] = useState<string | null>(null);
+  const [helpPlaces, setHelpPlaces] = useState<HelpRow[] | null>(null);
   const { contacts, refreshContacts } = useEmergencyContacts();
   const emergencyContacts = [...contacts].sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
+
+  useEffect(() => {
+    if (state === "loading") return;
+    let cancelled = false;
+    (async () => {
+      const loc = await locationService.getCurrentLocation().catch(() => null);
+      if (cancelled) return;
+      if (!loc) {
+        setRisk({ status: "unavailable", reason: NO_LOCATION });
+        setZonesNote(NO_LOCATION);
+        setHelpPlaces([]);
+        return;
+      }
+      const { latitude, longitude } = loc.coordinates;
+      const now = new Date();
+      riskApi
+        .score(latitude, longitude, now)
+        .then((r) => {
+          if (cancelled) return;
+          setRisk({
+            status: "ready",
+            score: r.score,
+            level: r.level,
+            insufficient: r.insufficient_data,
+            reasons: r.reasons ?? [],
+          });
+        })
+        .catch(() => {
+          if (!cancelled) setRisk({ status: "unavailable", reason: "Risk data is unavailable right now." });
+        });
+      riskApi
+        .zones(latitude, longitude, 5, now)
+        .then((z) => {
+          if (cancelled) return;
+          const rows = (z.cells ?? [])
+            .filter((c) => c.level === "HIGH" || c.level === "CRITICAL")
+            .map((c) => ({
+              id: c.id,
+              name: `Higher-risk area, ${formatDistance(calculateHaversineDistanceKm(latitude, longitude, c.lat, c.lng))} away`,
+              detail: c.reasons?.length ? c.reasons.join(" · ") : RISK_LABELS[c.level],
+              level: c.level,
+            }))
+            .slice(0, 3);
+          setZones(rows);
+          setZonesNote(
+            rows.length
+              ? null
+              : z.insufficient_data
+              ? "Not enough community data in this area yet."
+              : "No higher-risk areas reported nearby."
+          );
+        })
+        .catch(() => {
+          if (!cancelled) setZonesNote("Risk data is unavailable right now.");
+        });
+      emergencyServicesService
+        .search({ latitude, longitude, radiusMeters: 5000 })
+        .then((res) => {
+          if (cancelled) return;
+          const pick = (t: "POLICE" | "HOSPITAL", kind: "police" | "hospital") =>
+            res.services
+              .filter((x) => x.type === t)
+              .slice(0, 2)
+              .map((x) => ({ id: x.id, name: x.name, kind, distance: formatDistance(x.distanceKm), open: x.isOpen }));
+          setHelpPlaces([...pick("POLICE", "police"), ...pick("HOSPITAL", "hospital")]);
+        })
+        .catch(() => {
+          if (!cancelled) setHelpPlaces([]);
+        });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state]);
 
   useFocusEffect(
     useCallback(() => {
@@ -104,14 +187,35 @@ export function SafetyScreen({
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Risk Card */}
         <Card style={styles.riskCard}>
-          <RiskDial score={risk.score} tone={risk.tone} />
-          <View style={styles.riskTextWrap}>
-            <Badge tone={risk.tone === "warning" ? "warning" : "success"}>{risk.label}</Badge>
-            <Text style={styles.riskHeading}>
-              {risk.tone === "warning" ? "Prefer lit roads tonight" : "This area is calm right now"}
-            </Text>
-            <Text style={styles.riskNote}>{risk.note}</Text>
-          </View>
+          {risk.status === "ready" && !risk.insufficient ? (
+            <>
+              <RiskDial score={risk.score} tone={levelTone(risk.level)} />
+              <View style={styles.riskTextWrap}>
+                <Badge tone={levelTone(risk.level) === "warning" ? "warning" : "success"}>{RISK_LABELS[risk.level]}</Badge>
+                <Text style={styles.riskHeading}>
+                  {risk.level === "LOW" ? "This area looks calm right now" : "Prefer lit, busy roads"}
+                </Text>
+                {risk.reasons.length ? <Text style={styles.riskNote}>{risk.reasons.join(" · ")}</Text> : null}
+              </View>
+            </>
+          ) : (
+            <View style={styles.riskTextWrap}>
+              <Text style={styles.riskHeading}>
+                {risk.status === "loading"
+                  ? "Reading your area"
+                  : risk.status === "ready"
+                  ? "Not enough data for this area"
+                  : "Area risk unavailable"}
+              </Text>
+              <Text style={styles.riskNote}>
+                {risk.status === "unavailable"
+                  ? risk.reason
+                  : risk.status === "ready"
+                  ? "We only show a score when enough community reports exist."
+                  : ""}
+              </Text>
+            </View>
+          )}
         </Card>
 
         {/* Safety Mode Banner */}
@@ -130,13 +234,13 @@ export function SafetyScreen({
         <View style={styles.section}>
           <SectionHeader title="Zones to avoid nearby" action="Map" />
           <Card style={styles.zonesCard}>
-            {CRIME_ZONES.map((z) => (
+            {zones.map((z) => (
               <ListItem
                 key={z.id}
                 icon={
                   <Flame
                     size={18}
-                    color={z.level === "high" ? colors.emergency : colors.warning}
+                    color={z.level === "CRITICAL" ? colors.emergency : colors.warning}
                     strokeWidth={2}
                   />
                 }
@@ -144,6 +248,7 @@ export function SafetyScreen({
                 subtitle={z.detail}
               />
             ))}
+            {zones.length === 0 ? <ListItem title={zonesNote ?? "Checking your area"} /> : null}
           </Card>
         </View>
 
@@ -151,7 +256,7 @@ export function SafetyScreen({
         <View style={styles.section}>
           <SectionHeader title="Safe places nearby" action="See all" />
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.horizontalScroll}>
-            {HELP_PLACES.map((p) => (
+            {(helpPlaces ?? []).map((p) => (
               <Pressable key={p.id} onPress={onNearby} style={styles.placeCard}>
                 <View style={styles.placeIconWrap}>
                   {p.kind === "hospital" ? (
@@ -161,10 +266,13 @@ export function SafetyScreen({
                   )}
                 </View>
                 <Text style={styles.placeName}>{p.name}</Text>
-                <Text style={styles.placeDetail}>{p.distance} · {p.open ? "Open now" : "Closed"}</Text>
+                <Text style={styles.placeDetail}>{p.distance}{p.open === undefined ? "" : p.open ? " · Open now" : " · Closed"}</Text>
               </Pressable>
             ))}
           </ScrollView>
+          {helpPlaces !== null && helpPlaces.length === 0 ? (
+            <Text style={styles.riskNote}>No nearby help found. Open Nearby help to search again.</Text>
+          ) : null}
         </View>
 
         {/* Quick Links */}

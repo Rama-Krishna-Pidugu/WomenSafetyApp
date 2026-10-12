@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status, HTTPException
+from fastapi import APIRouter, Depends, Query, status, HTTPException
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -14,34 +14,59 @@ from app.schemas.notification import (
 )
 from app.services.notification.notification_service import NotificationService
 from app.repositories.notification_repository import NotificationRepository
+from app.repositories.user_repository import UserRepository
 from app.db.session import get_db
 from app.core.security import get_current_firebase_uid
 
 router = APIRouter(prefix="/notifications", tags=["Notification Infrastructure"])
 
+def _caller_or_403(uid: str) -> dict:
+    """The caller's own users row (resolved from the verified token, never from the request body)."""
+    try:
+        caller = UserRepository().get_by_firebase_uid(uid)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
+    if not caller:
+        raise HTTPException(status_code=403, detail="Complete your profile first")
+    return caller
+
+
+def _authorize_tokens(service: NotificationService, caller: dict, uid: str, tokens: List[str]) -> None:
+    """A caller may push only to their own devices or devices of their own Safety Circle."""
+    try:
+        allowed = service.allowed_target_tokens(caller["id"], uid)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable")
+    if not tokens or any(t not in allowed for t in tokens):
+        raise HTTPException(status_code=403, detail="You can only notify your own devices or your Safety Circle")
+
+
 @router.post("/send", status_code=status.HTTP_201_CREATED)
 async def send_single_notification(
     payload: NotificationSendRequest,
     db: Session = Depends(get_db),
-    _uid: str = Depends(get_current_firebase_uid),
+    uid: str = Depends(get_current_firebase_uid),
 ):
     """
-    Send push notification to a single FCM device token or user.
+    Send a push to one FCM token. The token must belong to the caller or to a member of the
+    caller's Safety Circle; the logged user_id is always the verified caller (body user_id ignored).
     """
     if not payload.fcm_token:
         raise HTTPException(status_code=400, detail="fcm_token is required for single notification delivery")
 
+    caller = _caller_or_403(uid)
     service = NotificationService(db)
+    _authorize_tokens(service, caller, uid, [payload.fcm_token])
     result = service.send_notification(
         token=payload.fcm_token,
         title=payload.title,
         body=payload.body,
         data=payload.data,
         notification_type=payload.notification_type or "SOS_ALERT",
-        channel_id=payload.channel_id or "sos_channel",
+        channel_id=payload.channel_id or "sos-alerts",
         ttl=payload.ttl,
         priority=payload.priority or "high",
-        user_id=payload.user_id
+        user_id=caller["id"],
     )
     return result
 
@@ -49,12 +74,15 @@ async def send_single_notification(
 async def send_multicast_notification(
     payload: MulticastNotificationRequest,
     db: Session = Depends(get_db),
-    _uid: str = Depends(get_current_firebase_uid),
+    uid: str = Depends(get_current_firebase_uid),
 ):
     """
-    Send multicast push notifications to multiple FCM device tokens.
+    Send push notifications to several FCM tokens - every token must belong to the caller or the
+    caller's Safety Circle, otherwise the whole request is rejected with 403.
     """
+    caller = _caller_or_403(uid)
     service = NotificationService(db)
+    _authorize_tokens(service, caller, uid, list(payload.fcm_tokens))
     result = service.send_multicast(
         tokens=payload.fcm_tokens,
         title=payload.title,
@@ -62,21 +90,26 @@ async def send_multicast_notification(
         data=payload.data,
         notification_type=payload.notification_type or "SOS_ALERT",
         priority=payload.priority or "high",
-        ttl=payload.ttl
+        ttl=payload.ttl,
+        user_id=caller["id"],
     )
     return result
 
 @router.get("/history", response_model=List[NotificationLogResponse])
 async def get_notification_history(
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db),
-    _uid: str = Depends(get_current_firebase_uid),
+    uid: str = Depends(get_current_firebase_uid),
 ):
     """
-    Retrieve history log of sent notifications.
+    The caller's own notification history (max 100 rows), newest first.
     """
+    caller = _caller_or_403(uid)
     repo = NotificationRepository(db)
-    return repo.get_history(limit=limit)
+    try:
+        return repo.get_history(caller["id"], limit=limit)
+    except Exception:
+        raise HTTPException(status_code=503, detail="Notification history temporarily unavailable")
 
 
 # ── SOS SMS fallback ─────────────────────────────────────────────────────────

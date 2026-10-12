@@ -11,13 +11,10 @@ import { EmptyState } from "../components/ds/EmptyState";
 import { NavBar } from "../components/ds/NavBar";
 import { Screen } from "../components/ds/Screen";
 import { REPORT_TYPE_META } from "../components/app/reportMeta";
-import { fetchMyReports, fetchNearbyReports, type IncidentReport } from "../data/reports";
+import { fetchMyReports, fetchNearbyReports, type IncidentReport } from "../services/reportService";
 import { timeAgo } from "../data/format";
 
 type FeedTab = "nearby" | "mine";
-
-// Same default as MapPicker.tsx — Bengaluru.
-const FALLBACK_COORDS = { lat: 12.9719, lng: 77.5937 };
 
 export function CommunityReportsScreen({
   onBack,
@@ -40,15 +37,15 @@ export function CommunityReportsScreen({
       if (activeTab === "mine") {
         setReports(await fetchMyReports());
       } else {
-        let coords = FALLBACK_COORDS;
+        // Real position only: with no location we cannot list nearby reports, and say so.
         const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.granted) {
-          try {
-            const pos = await Location.getCurrentPositionAsync({});
-            coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          } catch {
-            /* fall back to default */
-          }
+        if (!perm.granted) throw new Error("Turn on location to see reports near you.");
+        let coords: { lat: number; lng: number };
+        try {
+          const pos = await Location.getCurrentPositionAsync({});
+          coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        } catch {
+          throw new Error("Couldn't read your location. Try again in a moment.");
         }
         setReports(await fetchNearbyReports(coords.lat, coords.lng, 5));
       }
@@ -124,7 +121,7 @@ export function CommunityReportsScreen({
               const meta = REPORT_TYPE_META[r.report_type];
               const Icon = meta?.Icon ?? MapPin;
               const iconColor = meta?.color ?? colors.primary;
-              const photo = r.media?.find((m) => m.type === "photo");
+              const photo = r.media?.find((m) => m.type === "PHOTO");
               return (
                 <Card key={r.id} style={styles.reportCard}>
                   <View style={styles.reportTopRow}>
@@ -134,13 +131,13 @@ export function CommunityReportsScreen({
                     <View style={styles.reportTextWrap}>
                       <Text style={styles.reportTitle}>{meta?.label ?? r.report_type}</Text>
                       <Text style={styles.reportMeta} numberOfLines={1}>
-                        {r.address || `${r.lat.toFixed(4)}, ${r.lng.toFixed(4)}`}
+                        {r.address || `${r.latitude.toFixed(4)}, ${r.longitude.toFixed(4)}`}
                         {r.created_at ? ` · ${timeAgo(r.created_at)}` : ""}
                       </Text>
                     </View>
                     {tab === "mine" ? (
-                      <Badge tone={r.status === "resolved" ? "success" : r.status === "reviewed" ? "brand" : "neutral"}>
-                        {r.status}
+                      <Badge tone={r.status.toLowerCase() === "resolved" ? "success" : r.status.toLowerCase() === "reviewed" ? "brand" : "neutral"}>
+                        {r.status.toLowerCase()}
                       </Badge>
                     ) : null}
                   </View>

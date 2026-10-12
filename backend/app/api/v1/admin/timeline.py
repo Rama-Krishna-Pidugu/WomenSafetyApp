@@ -14,7 +14,8 @@ from app.api.v1.admin.router import require_admin
 from app.api.v1.incidents.errors import to_http_error
 from app.repositories.incident_repository import IncidentRepository
 from app.schemas.incident import TimelineEventCreate
-from app.services.system_log import MODULE_ADMIN, client_ip, log_event
+from app.core.security import client_ip
+from app.services.system_log import MODULE_ADMIN, log_event
 from app.services.timeline_categories import (
     LIVE_STATUSES,
     RESPONSE_STATUS_LABELS,

@@ -16,6 +16,11 @@ router = APIRouter(prefix="/tracking", tags=["Live Tracking"])
 TABLE = "live_positions"
 SESSION_PATTERN = r"^[A-Za-z0-9_-]{16,128}$"
 MAX_WRITES_PER_SECOND = 5
+# The track page is unauthenticated (anyone with the session id), so a position must not stay
+# retrievable forever: an ended session expires 6 h after its last update, and even a session
+# still flagged active expires 24 h after its last update (phone dead / app killed).
+INACTIVE_TTL_MS = 6 * 3600 * 1000
+ACTIVE_TTL_MS = 24 * 3600 * 1000
 _recent_writes: Dict[str, Deque[float]] = defaultdict(deque)
 
 
@@ -92,10 +97,14 @@ def read_live(response: Response, session_id: str = Path(..., pattern=SESSION_PA
     if not rows:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown session")
     r = rows[0]
+    updated_ms = _epoch_ms(r.get("updated_at"))
+    age_ms = int(time.time() * 1000) - updated_ms
+    if age_ms > (ACTIVE_TTL_MS if r.get("active") else INACTIVE_TTL_MS):
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="This tracking session has expired")
     return {
         "lat": r["lat"],
         "lng": r["lng"],
-        "updatedAt": _epoch_ms(r.get("updated_at")),
+        "updatedAt": updated_ms,
         "active": bool(r.get("active")),
         "isSos": bool(r.get("is_sos")),
         "userName": r.get("user_name"),

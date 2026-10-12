@@ -6,6 +6,7 @@ from typing import Set
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.v1.auth.router import (
+    canonical_identifier,
     INVALID_CREDENTIALS,
     _DUMMY_HASH,
     _check_login_allowed,
@@ -26,7 +27,8 @@ from app.core.security import (
 from app.repositories.incident_repository import get_client
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import PasswordLoginRequest
-from app.services.system_log import MODULE_ADMIN, MODULE_AUTH, client_ip, log_event
+from app.core.security import client_ip
+from app.services.system_log import MODULE_ADMIN, MODULE_AUTH, log_event
 
 auth_router = APIRouter(prefix="/auth")
 
@@ -35,13 +37,19 @@ def admin_uids() -> Set[str]:
     return {u.strip() for u in (settings.ADMIN_UIDS or "").split(",") if u.strip()}
 
 
-def is_admin_uid(uid: str) -> bool:
+class AdminStoreError(RuntimeError):
+    """The admin/user store could not be queried - distinct from 'not an admin'."""
+
+
+def check_admin_uid(uid: str) -> bool:
+    """True/False for admin status; raises AdminStoreError when the answer cannot be determined."""
     try:
         # A suspended account loses admin rights immediately, whichever way it was granted.
         users = get_client().table("users").select("is_active").eq("firebase_uid", uid).limit(1).execute().data
-        if users and users[0].get("is_active") is False:
-            return False
-    except Exception:  # noqa: BLE001 - cannot confirm the account is active => not an admin
+    except Exception as err:  # noqa: BLE001
+        logger.error(f"is_admin_uid: users lookup failed: {err}")
+        raise AdminStoreError(str(err)) from err
+    if users and users[0].get("is_active") is False:
         return False
     if uid in admin_uids():
         return True
@@ -51,16 +59,29 @@ def is_admin_uid(uid: str) -> bool:
             .limit(1).execute().data
         )
         return bool(rows)
-    except Exception:  # noqa: BLE001 - table/column missing or store down => not an admin
+    except Exception as err:  # noqa: BLE001 - table/column missing or store down
+        logger.error(f"is_admin_uid: admin_users lookup failed (treated as not admin): {err}")
+        raise AdminStoreError(str(err)) from err
+
+
+def is_admin_uid(uid: str, raise_on_error: bool = False) -> bool:
+    """Per-request guard variant: any store error means 'not admin' (fail closed) but is logged.
+    With raise_on_error=True (login) a store error raises AdminStoreError so it can be reported as 503."""
+    try:
+        return check_admin_uid(uid)
+    except AdminStoreError:
+        if raise_on_error:
+            raise
         return False
 
 
+ADMIN_UNAVAILABLE = "Admin service is temporarily unavailable (not a credentials problem). Please try again shortly."
 LOGIN_FAILED_EVENT = "ADMIN_LOGIN_FAILED"
 
 
 def _identifier_hash(identifier: str) -> str:
     """Salted SHA-256 of the normalised identifier: lets failures be counted without storing it."""
-    return hashlib.sha256(_app_session_secret() + b"|admin-login|" + identifier.strip().lower().encode()).hexdigest()
+    return hashlib.sha256(_app_session_secret() + b"|admin-login|" + canonical_identifier(identifier).encode()).hexdigest()
 
 
 def _persistent_failures(ident_hash: str) -> list:
@@ -119,13 +140,18 @@ async def admin_login(payload: PasswordLoginRequest, request: Request):
         user_record = UserRepository().get_by_identifier(payload.identifier)
     except RuntimeError as err:
         logger.error(f"Admin login unavailable: {err}")
-        raise HTTPException(status_code=503, detail="Service temporarily unavailable") from err
+        raise HTTPException(status_code=503, detail=ADMIN_UNAVAILABLE) from err
 
     stored_hash = user_record.get("password_hash") if user_record else None
     password_ok = verify_password(payload.password, stored_hash or _DUMMY_HASH)
     uid = user_record.get("firebase_uid") if user_record else None
     # The admin lookup runs for every request shape (same cost for unknown and registered accounts).
-    admin_lookup = is_admin_uid(uid or "-")
+    try:
+        admin_lookup = is_admin_uid(uid or "-", raise_on_error=True)
+    except AdminStoreError as err:
+        # Not a credentials problem: do NOT count it against the login budget, and say so (503).
+        logger.error(f"Admin login unavailable: {err}")
+        raise HTTPException(status_code=503, detail=ADMIN_UNAVAILABLE) from err
     admin_ok = bool(uid) and admin_lookup
     if not (user_record and stored_hash and password_ok and admin_ok):
         _record_login_failure(key)

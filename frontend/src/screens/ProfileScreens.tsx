@@ -40,7 +40,7 @@ import { PrivacyStatusCard } from "../modules/privacy/PrivacyStatusCard";
 import { BottomSheet } from "../components/ds/BottomSheet";
 import { ListItem } from "../components/ds/ListItem";
 import { AppInput, FieldLabel } from "../components/ds/Field";
-import { PHONE_CONTACTS, type PhoneContact } from "../data/mock";
+import type { PhoneContact } from "../data/contactTypes";
 import { useEmergencyContacts } from "../hooks/useEmergencyContacts";
 import {
   ContactDetailsSheet,
@@ -349,7 +349,7 @@ export function ManageContactsScreen({ onBack }: { onBack?: () => void }) {
     setSheetOpen(true);
   };
 
-  const availableList = permissionStatus === "granted" ? deviceContacts : PHONE_CONTACTS;
+  const availableList = permissionStatus === "granted" ? deviceContacts : [];
   const filteredResults = availableList.filter((c) =>
     c.name.toLowerCase().includes(query.trim().toLowerCase())
   );

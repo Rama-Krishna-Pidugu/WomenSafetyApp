@@ -2,12 +2,29 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from app.core.logging import logger
 from app.repositories.incident_repository import get_client
 
 TABLE = "incident_evidence"
 DEFAULT_RETENTION_DAYS = 365
 MIN_RETENTION_DAYS = 30
 MAX_RETENTION_DAYS = 730
+
+
+SETTINGS_TABLE = "evidence_settings"
+
+
+class RetentionSettingsUnavailable(RuntimeError):
+    """evidence_settings does not exist yet (migration 0014 not applied)."""
+
+
+def _table_missing(err: Exception) -> bool:
+    text = f"{type(err).__name__} {err}".lower()
+    return (
+        "pgrst205" in text
+        or "42p01" in text
+        or ("evidence_settings" in text and ("does not exist" in text or "could not find" in text or "schema cache" in text))
+    )
 
 
 class EvidenceRepository:
@@ -121,12 +138,38 @@ class EvidenceRepository:
         raise last_err or RuntimeError("could not extend evidence chain")
 
     def get_retention_days(self, user_id: str) -> int:
-        result = get_client().table("evidence_settings").select("*").eq("user_id", user_id).limit(1).execute()
-        return int(result.data[0]["retention_days"]) if result.data else DEFAULT_RETENTION_DAYS
+        """The user's retention days; DEFAULT_RETENTION_DAYS when unset or the settings table is absent."""
+        try:
+            result = get_client().table(SETTINGS_TABLE).select("*").eq("user_id", user_id).limit(1).execute()
+            return int(result.data[0]["retention_days"]) if result.data else DEFAULT_RETENTION_DAYS
+        except Exception as err:  # noqa: BLE001 - never block retention / the UI on a missing optional table
+            if not _table_missing(err):
+                logger.warning(f"evidence_settings read failed, using default: {type(err).__name__}")
+            else:
+                logger.warning("evidence_settings table missing (migration 0014 pending): using default retention")
+            return DEFAULT_RETENTION_DAYS
 
     def set_retention_days(self, user_id: str, days: int) -> int:
-        get_client().table("evidence_settings").upsert(
-            {"user_id": user_id, "retention_days": days, "updated_at": datetime.now(timezone.utc).isoformat()},
-            on_conflict="user_id",
-        ).execute()
+        try:
+            get_client().table(SETTINGS_TABLE).upsert(
+                {"user_id": user_id, "retention_days": days, "updated_at": datetime.now(timezone.utc).isoformat()},
+                on_conflict="user_id",
+            ).execute()
+        except Exception as err:  # noqa: BLE001
+            if _table_missing(err):
+                raise RetentionSettingsUnavailable(str(err)) from err
+            raise
         return days
+
+    def list_stale_unfinished(self, older_than_iso: str, limit: int = 500) -> List[Dict[str, Any]]:
+        """pending / failed rows created before the cutoff (abandoned uploads), across all users."""
+        result = (
+            get_client()
+            .table(TABLE)
+            .select("*")
+            .in_("status", ["pending", "failed"])
+            .lt("created_at", older_than_iso)
+            .limit(limit)
+            .execute()
+        )
+        return result.data or []

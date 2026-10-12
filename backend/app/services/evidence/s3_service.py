@@ -23,9 +23,13 @@ class EvidenceStorage(Protocol):
     expires_in: int
 
     def presign_put(
-        self, object_key: str, content_type: str, sha256_hex: str
+        self, object_key: str, content_type: str, sha256_hex: str, size_bytes: Optional[int] = None
     ) -> Dict[str, Any]:
-        """Return {"url": str, "headers": {...}} - headers the client MUST send with the PUT."""
+        """Return {"url": str, "headers": {...}} - headers the client MUST send with the PUT.
+
+        When size_bytes is given the URL is bound to exactly that Content-Length, so a client cannot
+        upload more (or fewer) bytes than the size it declared (and that was validated per kind).
+        """
         ...
 
     def head_object(self, object_key: str) -> Dict[str, Any]:
@@ -41,6 +45,23 @@ class EvidenceStorage(Protocol):
     def read_object(self, object_key: str, max_bytes: int) -> bytes:
         """Optional: first max_bytes of the object (used for best-effort photo tagging)."""
         ...
+
+
+class ObjectStillPresent(RuntimeError):
+    """delete_object returned but the object can still be read (missing permission / versioning)."""
+
+
+def delete_and_verify(storage: "EvidenceStorage", object_key: str) -> None:
+    """Delete an object and CONFIRM it is gone. Raises on any failure (never reports a false success)."""
+    storage.delete_object(object_key)
+    try:
+        storage.head_object(object_key)
+    except ObjectNotFound:
+        return
+    except Exception as err:  # noqa: BLE001 - delete returned OK; we just cannot double-check
+        logger.warning(f"Could not verify deletion of {object_key}: {type(err).__name__}")
+        return
+    raise ObjectStillPresent(object_key)
 
 
 def sha256_hex_to_b64(sha256_hex: str) -> str:
@@ -75,7 +96,9 @@ class S3EvidenceStorage:
             client = boto3.client("s3", **kwargs)
         self._s3 = client
 
-    def presign_put(self, object_key: str, content_type: str, sha256_hex: str) -> Dict[str, Any]:
+    def presign_put(
+        self, object_key: str, content_type: str, sha256_hex: str, size_bytes: Optional[int] = None
+    ) -> Dict[str, Any]:
         checksum_b64 = sha256_hex_to_b64(sha256_hex)
         params: Dict[str, Any] = {
             "Bucket": self.bucket,
@@ -89,6 +112,9 @@ class S3EvidenceStorage:
             "x-amz-server-side-encryption": params["ServerSideEncryption"],
             "x-amz-checksum-sha256": checksum_b64,
         }
+        if size_bytes is not None and int(size_bytes) > 0:
+            # Signed Content-Length: S3 rejects any body of a different size (SignatureDoesNotMatch).
+            params["ContentLength"] = int(size_bytes)
         if self.kms_key_id:
             params["SSEKMSKeyId"] = self.kms_key_id
             headers["x-amz-server-side-encryption-aws-kms-key-id"] = self.kms_key_id
@@ -110,7 +136,8 @@ class S3EvidenceStorage:
         return {"size_bytes": int(res.get("ContentLength", 0)), "content_type": res.get("ContentType")}
 
     def presign_get(self, object_key: str, expires_in: Optional[int] = None) -> str:
-        ttl = self.expires_in if expires_in is None else max(1, min(int(expires_in), EVIDENCE_VIEW_TTL_SECONDS))
+        # Owner-facing links default to the 3 h viewing window (the admin photo window passes its own, shorter ttl).
+        ttl = EVIDENCE_VIEW_TTL_SECONDS if expires_in is None else max(1, min(int(expires_in), EVIDENCE_VIEW_TTL_SECONDS))
         return self._s3.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": object_key},

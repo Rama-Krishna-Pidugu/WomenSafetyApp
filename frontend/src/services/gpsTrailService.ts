@@ -7,6 +7,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiClient } from "../api/apiClient";
 import { API_ENDPOINTS } from "../api/apiEndpoints";
+import { isRetryableSyncError } from "./syncErrors";
 
 export const GPS_QUEUE_KEY = "aegis_pending_gps_trail";
 export const MOVING_INTERVAL_MS = 10_000;
@@ -135,8 +136,9 @@ class GpsTrailService {
               timestamp: p.timestamp,
             });
             okCount++;
-          } catch {
-            break;
+          } catch (err) {
+            if (isRetryableSyncError(err)) break; // offline / 5xx: keep order, retry later
+            okCount++; // rejected for good (4xx): park (drop) this point and keep going
           }
         }
         if (okCount > 0) {

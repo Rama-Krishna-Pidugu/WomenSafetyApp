@@ -14,7 +14,15 @@
   /* Vertical bars. data = [{label, value}], opts = {title, cls}. */
   function bars(host, data, opts) {
     opts = opts || {};
-    var W = 640, H = 220, L = 34, B = 26, T = 10, R = 8;
+    if (!data.length || !data.some(function (d) { return d.value > 0; })) {
+      var empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = opts.empty || "No data in this range yet.";
+      host.appendChild(empty);
+      return;
+    }
+    var axis = opts.axis || function (l) { return String(l).slice(5); };
+    var W = 640, H = 220, L = 34, B = 26, T = 14, R = 8;
     var max = Math.max(1, Math.max.apply(null, data.map(function (d) { return d.value; })));
     var root = svg("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "class": "chart",
       "aria-label": opts.title || "Bar chart" });
@@ -34,7 +42,10 @@
       root.appendChild(bar);
       if (i % every === 0) {
         root.appendChild(svg("text", { x: x + bw / 2, y: H - 8, "text-anchor": "middle", "class": "chart-axis" },
-          String(d.label).slice(5)));
+          axis(d.label)));
+      }
+      if (data.length <= 12 && d.value) {
+        root.appendChild(svg("text", { x: x + bw / 2, y: H - B - h - 4, "text-anchor": "middle", "class": "chart-val" }, d.value));
       }
     });
     host.appendChild(root);

@@ -116,7 +116,7 @@
     h.clear(panel);
     var head = h.el("div", null, "row between");
     head.appendChild(h.el("h2", "Incident timeline"));
-    var close = h.el("button", "Close", "ghost small");
+    var close = h.el("button", "Close", "btn ghost small");
     close.addEventListener("click", function () { h.clear(panel); panel.hidden = true; });
     head.appendChild(close);
     panel.appendChild(head);

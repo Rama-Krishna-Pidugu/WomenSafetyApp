@@ -25,6 +25,14 @@ def handler(event: Any = None, context: Any = None) -> Dict[str, Any]:
         logger.warning(f"watchdog: firebase init failed: {err}")
     try:
         summary = run_watchdog()
+        # Close SOS incidents nobody has touched for SOS_STALE_MINUTES so a forgotten or crashed SOS does not
+        # stay 'active' on the admin board forever. Best effort: it must never fail the journey sweep.
+        try:
+            from app.repositories.incident_repository import IncidentRepository
+
+            summary["stale_incidents_closed"] = len(IncidentRepository().close_stale_incidents())
+        except Exception as err:  # noqa: BLE001
+            logger.warning(f"watchdog: stale incident cleanup failed: {err}")
         logger.info("watchdog summary " + json.dumps(summary))
         return {"ok": True, **summary}
     except Exception:

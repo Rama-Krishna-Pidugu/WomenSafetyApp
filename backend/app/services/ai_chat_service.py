@@ -111,7 +111,11 @@ def chat(
     contents = [
         {"role": "model" if h.get("role") == "assistant" else "user", "parts": [{"text": h["text"]}]}
         for h in (history or [])[-10:]
+        if h.get("text")
     ]
+    # Gemini expects the conversation to open with a user turn (the app's greeting is an assistant turn).
+    while contents and contents[0]["role"] == "model":
+        contents.pop(0)
     contents.append({"role": "user", "parts": [{"text": message}]})
     body = {
         "system_instruction": {"parts": [{"text": _build_system_prompt(context)}]},

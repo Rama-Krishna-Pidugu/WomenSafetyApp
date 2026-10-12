@@ -1,5 +1,7 @@
-import { View, Text, ScrollView, StyleSheet } from "react-native";
-import { Bell, Route as RouteIcon, AlertTriangle, CheckCircle2, Siren } from "lucide-react-native";
+import { useEffect, useState } from "react";
+import { View, Text, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
+import { apiClient } from "../api/apiClient";
+import { Route as RouteIcon, AlertTriangle, CheckCircle2, Siren } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { EmptyState } from "../components/ds/EmptyState";
 import { NavBar } from "../components/ds/NavBar";
@@ -16,11 +18,54 @@ export interface NotificationItem {
   unread: boolean;
 }
 
-const NOTIFICATIONS: NotificationItem[] = [
-  { id: "1", title: "Area safety update", body: "3 reports of low street lighting submitted in Indiranagar 5th Block.", time: "10m ago", tone: "warning", unread: true },
-  { id: "2", title: "Amma started watching", body: "Amma is tracking your live route to Home.", time: "1h ago", tone: "brand", unread: false },
-  { id: "3", title: "Test SOS successful", body: "Pulse test reached all 3 trusted contacts.", time: "3h ago", tone: "success", unread: false },
-];
+interface NotificationLogDto {
+  id: string;
+  notification_type: string;
+  title: string;
+  body: string;
+  status?: string;
+  sent_at?: string | null;
+}
+
+function toneFor(type: string): NotificationTone {
+  switch (type) {
+    case "SOS_ALERT":
+      return "emergency";
+    case "GUARDIAN_ALERT":
+    case "AI_ALERT":
+    case "LOW_BATTERY":
+      return "warning";
+    case "SAFE_ARRIVAL":
+      return "success";
+    default:
+      return "brand";
+  }
+}
+
+function relativeTime(iso?: string | null): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+export function mapNotification(n: NotificationLogDto): NotificationItem {
+  return {
+    id: n.id,
+    title: n.title,
+    body: n.body,
+    time: relativeTime(n.sent_at),
+    tone: toneFor(n.notification_type),
+    unread: false,
+  };
+}
 
 export function NotificationsScreen({
   state = "default",
@@ -29,25 +74,62 @@ export function NotificationsScreen({
   state?: NotificationsState;
   onBack?: () => void;
 }) {
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const [loading, setLoading] = useState(state !== "empty");
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (state === "empty") return;
+    let cancelled = false;
+    setLoading(true);
+    apiClient
+      .get<NotificationLogDto[]>("/api/v1/notifications/history", { params: { limit: 50 } })
+      .then((res) => {
+        if (cancelled) return;
+        setItems(Array.isArray(res.data) ? res.data.map(mapNotification) : []);
+        setFailed(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setItems([]);
+        setFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state]);
+
+  const showEmpty = state === "empty" || (!loading && items.length === 0);
+
   return (
     <View style={styles.screen}>
       <NavBar
         title="Notifications"
         onBack={onBack}
-        action={state === "default" ? <Text style={styles.readAllText}>Read all</Text> : null}
       />
 
-      {state === "empty" ? (
+      {loading ? (
+        <View style={styles.emptyWrap}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      ) : showEmpty ? (
         <View style={styles.emptyWrap}>
           <EmptyState
-            title="Nothing needs you"
-            body="Alerts about your journeys, contacts and nearby reports will appear here."
+            title={failed ? "Couldn't load notifications" : "Nothing needs you"}
+            body={
+              failed
+                ? "Check your connection and try again later."
+                : "Alerts about your journeys, contacts and nearby reports will appear here."
+            }
           />
         </View>
       ) : (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
           <View style={styles.list}>
-            {NOTIFICATIONS.map((n: NotificationItem) => {
+            {items.map((n: NotificationItem) => {
               const Icon =
                 n.tone === "warning"
                   ? AlertTriangle
@@ -90,7 +172,6 @@ export function NotificationsScreen({
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  readAllText: { fontSize: 14, fontWeight: "600", color: colors.primary },
   emptyWrap: { flex: 1, justifyContent: "center" },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 24 },

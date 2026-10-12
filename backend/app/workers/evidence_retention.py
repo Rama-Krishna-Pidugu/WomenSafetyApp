@@ -12,10 +12,17 @@ from typing import Any, Dict, Optional
 from app.core.logging import logger
 from app.repositories.evidence_repository import MIN_RETENTION_DAYS, EvidenceRepository
 from app.repositories.incident_repository import get_client
-from app.services.evidence.s3_service import EvidenceStorage, get_evidence_storage
+from app.services.evidence.s3_service import (
+    EvidenceStorage,
+    ObjectNotFound,
+    delete_and_verify,
+    get_evidence_storage,
+)
 from app.services.system_log import MODULE_EVIDENCE, log_event
 
 CLOSED_STATUSES = ("RESOLVED", "CLOSED", "CANCELLED")
+# A presigned upload that never completed after this long is abandoned (the phone retried for hours).
+PENDING_ABANDON_HOURS = 48
 
 
 def _parse(value: Any) -> Optional[datetime]:
@@ -36,7 +43,8 @@ def run_retention(
     now = now or datetime.now(timezone.utc)
     storage = storage or get_evidence_storage()
     repo = repo or EvidenceRepository()
-    summary = {"incidents_checked": 0, "purged": 0, "failed": 0, "errors": 0}
+    summary = {"incidents_checked": 0, "purged": 0, "failed": 0, "errors": 0,
+               "abandoned_removed": 0, "abandoned_recovered": 0}
 
     cutoff = (now - timedelta(days=MIN_RETENTION_DAYS)).isoformat()
     incidents = (
@@ -62,7 +70,7 @@ def run_retention(
                 continue
             for row in repo.list_for_incident(uid, inc["id"]):
                 try:
-                    storage.delete_object(row["object_key"])
+                    delete_and_verify(storage, row["object_key"])
                 except Exception as err:  # noqa: BLE001 - keep the row, retry next run
                     summary["failed"] += 1
                     logger.error(f"retention: S3 delete failed for {row['id']}: {err}")
@@ -78,8 +86,52 @@ def run_retention(
             summary["errors"] += 1
             logger.error(f"retention failed for incident {inc.get('id')}: {err}")
 
+    _sweep_abandoned(now, storage, repo, summary)
+
     log_event(MODULE_EVIDENCE, "EVIDENCE_RETENTION_RUN", data=summary)
     return summary
+
+
+def _sweep_abandoned(
+    now: datetime, storage: EvidenceStorage, repo: EvidenceRepository, summary: Dict[str, int]
+) -> None:
+    """Resolve pending/failed rows nobody finished.
+
+    * object present with the declared size -> the bytes did arrive (only /complete was lost): mark the row
+      uploaded so the evidence is NOT lost (S3 already verified the SHA-256 on PUT);
+    * object absent -> delete the dead row;
+    * object present but wrong size / failed row -> delete the object and the row.
+    Any failure leaves the row for the next run. Never raises.
+    """
+    try:
+        cutoff = (now - timedelta(hours=PENDING_ABANDON_HOURS)).isoformat()
+        stale = repo.list_stale_unfinished(cutoff)
+    except Exception as err:  # noqa: BLE001
+        summary["errors"] += 1
+        logger.error(f"retention: could not list abandoned uploads: {err}")
+        return
+    for row in stale:
+        uid = row.get("user_id")
+        try:
+            try:
+                head = storage.head_object(row["object_key"])
+            except ObjectNotFound:
+                head = None
+            if (
+                head is not None
+                and row.get("status") == "pending"
+                and int(head["size_bytes"]) == int(row["size_bytes"])
+            ):
+                repo.update(uid, str(row["id"]), {"status": "uploaded", "uploaded_at": now.isoformat(), "fail_reason": None})
+                summary["abandoned_recovered"] += 1
+                continue
+            if head is not None:
+                delete_and_verify(storage, row["object_key"])
+            repo.delete(uid, str(row["id"]))
+            summary["abandoned_removed"] += 1
+        except Exception as err:  # noqa: BLE001 - retry next run
+            summary["failed"] += 1
+            logger.error(f"retention: abandoned cleanup failed for {row.get('id')}: {err}")
 
 
 def handler(event: Any = None, context: Any = None) -> Dict[str, Any]:

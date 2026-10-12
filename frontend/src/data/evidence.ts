@@ -8,7 +8,12 @@ import {
   type EvidenceApiRecord,
   type EvidenceKind,
 } from "../services/evidenceUploadService";
+import { apiClient } from "../api/apiClient";
+import { API_ENDPOINTS } from "../api/apiEndpoints";
 import type { Evidence, EvidenceAccessLog, EvidenceType, SecureRetrieval } from "./models";
+
+/** Lifetime of owner-facing signed links, seconds (backend: EVIDENCE_VIEW_TTL_SECONDS). */
+export const EVIDENCE_VIEW_TTL_SECONDS = 3 * 60 * 60;
 
 const KIND_TO_TYPE: Record<EvidenceKind, EvidenceType> = { audio: "audio", video: "video", photo: "image", intruder_face: "image" };
 const TYPE_TO_KIND: Partial<Record<EvidenceType, EvidenceKind>> = { audio: "audio", video: "video", image: "photo" };
@@ -46,7 +51,8 @@ export async function listEvidence(params?: { type?: EvidenceType; incidentId?: 
 /** Returns the row plus the short-lived download URL issued by the backend. */
 export async function getEvidence(id: string): Promise<SecureRetrieval> {
   const rec = await getEvidenceRecord(id);
-  const expiresIn = (rec.expires_in as number) ?? 900;
+  // Owner-facing view links last 3 h (matches GET /evidence/mine); the backend reports the real value.
+  const expiresIn = (rec.expires_in as number) ?? EVIDENCE_VIEW_TTL_SECONDS;
   return {
     evidence: toEvidence(rec),
     signedUrl: rec.download_url ?? "",
@@ -55,13 +61,31 @@ export async function getEvidence(id: string): Promise<SecureRetrieval> {
   };
 }
 
-/** The backend does not expose an evidence access log yet. */
-export async function getAccessLog(_id: string): Promise<EvidenceAccessLog[]> {
-  return [];
+/** Owner-only audit trail from GET /evidence/{id}/access-log (the backend never returns IPs). */
+export async function getAccessLog(id: string): Promise<EvidenceAccessLog[]> {
+  const res = await apiClient.get<Array<{ id?: string; evidence_id?: string; action?: string; accessed_at?: string }>>(
+    `${API_ENDPOINTS.evidenceById(id)}/access-log`
+  );
+  const rows = Array.isArray(res.data) ? res.data : [];
+  return rows.map((r, i) => ({
+    id: String(r.id ?? `${id}-${i}`),
+    evidence_id: r.evidence_id ?? id,
+    accessed_by: null,
+    action: r.action ?? "view",
+    signed_url_expires_at: null,
+    accessed_at: r.accessed_at ?? new Date().toISOString(),
+    ip: null,
+  }));
 }
 
-export async function deleteEvidence(_id: string): Promise<void> {
-  throw new Error("Deleting evidence is not supported: evidence is retained for the incident record.");
+/** DELETE /evidence/{id}: removes the S3 object and the row; rejects (502) if the file could not be removed. */
+export async function deleteEvidence(id: string): Promise<void> {
+  try {
+    await apiClient.delete(API_ENDPOINTS.evidenceById(id));
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail ?? err?.data?.detail;
+    throw new Error(typeof detail === "string" ? detail : err?.message ?? "Could not delete evidence");
+  }
 }
 
 /**

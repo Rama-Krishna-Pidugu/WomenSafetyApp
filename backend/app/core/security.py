@@ -152,9 +152,65 @@ async def get_current_firebase_identity(
 ) -> FirebaseIdentity:
     """Verify the bearer token, and remember the caller on the request for the audit log."""
     identity = await _verify_identity(authorization)
+    if is_account_suspended(identity.uid):
+        logger.warning("Rejected request from suspended account")
+        raise HTTPException(status_code=403, detail="Account suspended")
     if request is not None:
         request.state.uid = identity.uid
     return identity
+
+
+# ── Suspension enforcement ───────────────────────────────────────────────────
+# users.is_active=False means an admin suspended the account. Cached briefly so a request
+# storm costs one lookup per uid per TTL, not one per request. Fails OPEN on store errors
+# (an outage must not lock every victim out of SOS); a suspended user only gets in via a
+# stale cache entry for at most SUSPENSION_CACHE_TTL_SECONDS.
+SUSPENSION_CACHE_TTL_SECONDS = 60
+_SUSPENSION_CACHE_MAX = 5000
+_suspension_cache: dict = {}  # uid -> (expires_monotonic, suspended)
+
+
+def clear_suspension_cache() -> None:
+    _suspension_cache.clear()
+
+
+def is_account_suspended(uid: str) -> bool:
+    now = time.monotonic()
+    hit = _suspension_cache.get(uid)
+    if hit and hit[0] > now:
+        return hit[1]
+    suspended = False
+    try:
+        from app.repositories.incident_repository import get_client
+
+        rows = get_client().table("users").select("is_active").eq("firebase_uid", uid).limit(1).execute().data
+        suspended = bool(rows) and rows[0].get("is_active") is False
+    except Exception as err:  # noqa: BLE001 - fail open, see above
+        logger.warning(f"Suspension lookup failed (allowing request): {err}")
+        return False
+    if len(_suspension_cache) >= _SUSPENSION_CACHE_MAX:
+        _suspension_cache.clear()
+    _suspension_cache[uid] = (now + SUSPENSION_CACHE_TTL_SECONDS, suspended)
+    return suspended
+
+
+# ── Client IP ────────────────────────────────────────────────────────────────
+def client_ip(request: Optional[Request]) -> Optional[str]:
+    """Caller IP. X-Forwarded-For is attacker-controlled, so it is NEVER used. Behind AWS
+    API Gateway / Lambda Function URL (Mangum puts the Lambda event in scope['aws.event']) the
+    trustworthy value is requestContext sourceIp, which the gateway sets itself. Otherwise the
+    direct socket peer is used."""
+    if request is None:
+        return None
+    try:
+        event = request.scope.get("aws.event") or {}
+        ctx = event.get("requestContext") or {}
+        ip = ((ctx.get("http") or {}).get("sourceIp")) or ((ctx.get("identity") or {}).get("sourceIp"))
+        if ip:
+            return str(ip)[:64]
+    except Exception:  # noqa: BLE001
+        pass
+    return request.client.host[:64] if request.client else None
 
 
 async def _verify_identity(authorization: Optional[str]) -> FirebaseIdentity:

@@ -21,14 +21,14 @@
  *   getActiveIncidentId()   → string | null
  */
 
-import { Platform, PermissionsAndroid } from "react-native";
+import { Platform, PermissionsAndroid, Linking } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import { contactStorageService } from "./contactStorageService";
 import { sendSilentSms, makeSilentCall } from "./sosNativeService";
 import { auth } from "./firebaseConfig";
-import { syncIncidentEvent } from "./incidentSyncService";
+import { syncIncidentEvent, syncIncidentLifecycle } from "./incidentSyncService";
 import { gpsTrailService } from "./gpsTrailService";
 import { API_BASE_URL } from "../api/config";
 import { generateTrackingSessionId, getShareUrl } from "./trackingLinkService";
@@ -87,6 +87,12 @@ const MAX_STORED_INCIDENTS = 50;
 const LIVE_LOCATION_INTERVAL_MS = 10_000; // 10 seconds
 const LIVE_LOCATION_DISTANCE_M = 10;      // 10 metres
 
+const ACTIVE_SOS_KEY = "@aegis_active_sos_v1";
+/** GPS fix and display-name lookups must never hold the SMS back for longer than this. */
+const PIPELINE_STEP_TIMEOUT_MS = 5_000;
+/** A persisted active SOS older than this is closed on resume instead of resumed. */
+const MAX_RESUME_AGE_MS = 12 * 60 * 60 * 1000;
+
 const SOS_NOTIFICATION_CHANNEL_ID = "sos-alerts";
 const SOS_NOTIFICATION_ID_PREFIX = "sos-active-";
 
@@ -95,7 +101,51 @@ const SOS_NOTIFICATION_ID_PREFIX = "sos-active-";
 // ──────────────────────────────────────────────────────────────
 
 let activeIncidentId: string | null = null;
+let activeStartedAt = 0;
 let locationWatcher: Location.LocationSubscription | null = null;
+// Resolves once the backend incident row exists (first sync carrying the first GPS fix), so later
+// timeline events never race ahead and create the row without a location.
+let backendStarted: Promise<void> = Promise.resolve();
+let releaseBackendStarted: () => void = () => undefined;
+
+function beginBackendStart(): void {
+  backendStarted = new Promise<void>((resolve) => {
+    releaseBackendStarted = resolve;
+  });
+}
+
+/** Resolves with `fallback` if `promise` does not settle in `ms` (or rejects). */
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      }
+    );
+  });
+}
+
+async function persistActiveSos(id: string, source: SOSTriggerSource, startTime: number): Promise<void> {
+  try {
+    await AsyncStorage.setItem(ACTIVE_SOS_KEY, JSON.stringify({ id, source, startTime }));
+  } catch {
+    // best effort
+  }
+}
+
+async function clearPersistedActiveSos(): Promise<void> {
+  try {
+    await AsyncStorage.removeItem(ACTIVE_SOS_KEY);
+  } catch {
+    // best effort
+  }
+}
 
 // ──────────────────────────────────────────────────────────────
 // Helpers
@@ -153,9 +203,12 @@ async function acquireLocation(): Promise<SOSLocation | null> {
         pos = await Location.getLastKnownPositionAsync({ maxAge: 20_000, requiredAccuracy: 100 });
       }
       if (!pos && typeof Location.getCurrentPositionAsync === "function") {
-        pos = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        });
+        // A cold GPS can take minutes: cap it and fall through to the last known position.
+        pos = await withTimeout<Location.LocationObject | null>(
+          Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+          PIPELINE_STEP_TIMEOUT_MS,
+          null
+        );
       }
 
       if (pos) {
@@ -243,22 +296,37 @@ let videoRecordingStarted = false;
 async function syncStepToBackend(inc: SOSIncident, rawStep: string, data?: Record<string, unknown>): Promise<void> {
   if (SERVICE_EMITTED_STEPS.has(rawStep)) return;
   const step = BACKEND_STEP_NAMES[rawStep] ?? rawStep;
-  const firebaseUid = auth.currentUser?.uid;
-  if (!firebaseUid) return;
+  // Password-login sessions have no Firebase uid on the client: "me" = the authenticated caller.
+  const firebaseUid = auth.currentUser?.uid ?? "me";
+
+  const payload = {
+    clientIncidentId: inc.id,
+    firebaseUid,
+    source: inc.source,
+    status: inc.status,
+    startedAt: inc.startTime,
+    endedAt: inc.endTime,
+    location: inc.location,
+    step,
+    stepData: data,
+    occurredAt: Date.now(),
+  };
 
   try {
-    await syncIncidentEvent({
-      clientIncidentId: inc.id,
-      firebaseUid,
-      source: inc.source,
-      status: inc.status,
-      startedAt: inc.startTime,
-      endedAt: inc.endTime,
-      location: inc.location,
-      step,
-      stepData: data,
-      occurredAt: Date.now(),
-    });
+    if (step === "SOS_TRIGGERED") {
+      // Creates the incident row with the first GPS fix and notifies the Safety Circle.
+      await syncIncidentLifecycle(payload);
+      return;
+    }
+    // Everything else waits (bounded) for the start call so the row carries the first fix.
+    if (activeIncidentId === inc.id || step !== "SOS_ENDED") {
+      await withTimeout(backendStarted, 15_000, undefined);
+    }
+    if (step === "SOS_ENDED") {
+      await syncIncidentLifecycle(payload); // closes the row (PATCH-equivalent), queued if offline
+      return;
+    }
+    await syncIncidentEvent(payload);
   } catch (err) {
     console.warn(`[sosOrchestrator] Backend sync failed for step ${step}:`, err);
   }
@@ -267,7 +335,8 @@ async function syncStepToBackend(inc: SOSIncident, rawStep: string, data?: Recor
 async function appendLog(
   incidentId: string,
   step: string,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  opts: { awaitSync?: boolean } = {}
 ): Promise<void> {
   const updated = await patchIncident(incidentId, (inc) => ({
     ...inc,
@@ -277,9 +346,14 @@ async function appendLog(
     ],
   }));
   if (updated) {
-    void syncStepToBackend(updated, step, data);
+    const sync = syncStepToBackend(updated, step, data);
+    if (opts.awaitSync) await withTimeout(sync, 8_000, undefined);
+    else void sync;
   }
 }
+
+/** False only when Android reported SEND_SMS as not granted; true everywhere else / when unknown. */
+let smsPermissionGranted = true;
 
 async function ensureAndroidPermissions(): Promise<void> {
   if (Platform.OS !== "android") return;
@@ -293,7 +367,9 @@ async function ensureAndroidPermissions(): Promise<void> {
     if (typeof Platform.Version === "number" && Platform.Version >= 33) {
       permissions.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
     }
-    await PermissionsAndroid.requestMultiple(permissions);
+    const result = await PermissionsAndroid.requestMultiple(permissions);
+    const sms = (result as Record<string, string> | undefined)?.[PermissionsAndroid.PERMISSIONS.SEND_SMS];
+    smsPermissionGranted = sms === undefined || sms === "granted";
   } catch (err) {
     console.warn("[sosOrchestrator] Android permissions request error:", err);
   }
@@ -319,7 +395,7 @@ async function showSOSActiveNotification(incidentId: string): Promise<void> {
       identifier: `${SOS_NOTIFICATION_ID_PREFIX}${incidentId}`,
       content: {
         title: "🚨 SOS Activated",
-        body: "Emergency alerts sent. Tap to open SOS screen. Shake to cancel.",
+        body: "Emergency alerts sent. Tap to open the SOS screen; hold 'end emergency' there to stop.",
         data: { incidentId },
         sticky: true,
       },
@@ -351,6 +427,11 @@ export function getActiveIncidentId(): string | null {
   return activeIncidentId;
 }
 
+/** Start time (epoch ms) of the active SOS, or 0 when none is active. */
+export function getActiveSosStartedAt(): number {
+  return activeIncidentId ? activeStartedAt : 0;
+}
+
 /**
  * Returns all stored SOS incidents from AsyncStorage, newest first.
  */
@@ -368,164 +449,21 @@ export async function getIncidentById(id: string): Promise<SOSIncident | undefin
 }
 
 /**
- * Main SOS trigger — runs the full emergency pipeline.
- *
- * @param source - 'BUTTON' (user pressed the SOS button) or 'SHAKE' (shake trigger)
- * @returns The incidentId (use to track / cancel this incident)
+ * Starts everything that runs for the lifetime of an SOS: the 4.5 s live-location stream, the GPS
+ * trail and the position watcher. Shared by triggerSOS and resumeActiveSOS.
  */
-export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
-  notifySosStarted();
-  // Module 18: fresh incident, fresh behavior-analysis buffer.
-  behaviorAnalysisService.reset();
-
-  // Claim the incident id before any await so a cancel that arrives early can find it.
-  const incidentId = generateIncidentId();
-  activeIncidentId = incidentId;
-
-  // Ensure native Android runtime permissions (SEND_SMS, CALL_PHONE, POST_NOTIFICATIONS)
-  await ensureAndroidPermissions();
-
-  // ── Step 1: Create incident record immediately ──────────────
-  const incident: SOSIncident = {
-    id: incidentId,
-    source,
-    startTime: Date.now(),
-    status: "active",
-    location: null,
-    contactsNotified: [],
-    timeline: [
-      { step: "SOS_TRIGGERED", timestamp: Date.now(), data: { source, triggerSource: source } },
-    ],
-  };
-
-  const incidents = await readIncidents();
-  incidents.unshift(incident);
-  await writeIncidents(incidents);
-  // True (and the record closed) when the user cancelled while the pipeline was still starting.
-  const aborted = async (): Promise<boolean> => {
-    if (activeIncidentId === incidentId) return false;
-    await patchIncident(incidentId, (inc) =>
-      inc.status === "active" ? { ...inc, status: "cancelled", endTime: Date.now() } : inc
-    );
-    return true;
-  };
-  if (await aborted()) return incidentId;
-  void syncStepToBackend(incident, "SOS_TRIGGERED", { source, triggerSource: source });
-  // triggerSOS runs once the countdown has completed and the incident record exists.
-  await appendLog(incidentId, "SOS_ACTIVATED", { source, triggerSource: source });
-
-  // ── Step 2: Get location (with fallback) ────────────────────
-  const location = await acquireLocation();
-  await patchIncident(incidentId, (inc) => ({ ...inc, location }));
-  if (location) {
-    await appendLog(incidentId, "LOCATION_ACQUIRED", {
-      lat: location.lat,
-      lon: location.lon,
-      accurate: location.accurate,
-    });
-  }
-
-  // ── Step 3: Load emergency contacts ────────────────────────
-  const contacts = await contactStorageService.getStoredEmergencyContacts();
-  const phones = contacts
-    .map((c) => (c.phone ?? "").replace(/\s+/g, ""))
-    .filter(Boolean);
-
-  // ── Step 4: Build SOS message with live location links ─────
-  const mapsLink = location
-    ? `https://maps.google.com/?q=${location.lat},${location.lon}`
-    : "Location acquiring...";
-  // Stable short link from the backend; 3 s cap then offline fallback so the SMS is never delayed.
-  const trackingLink = await getShareUrl(incidentId, { incidentId, timeoutMs: 3000 });
-  const timeStr = new Date().toLocaleTimeString("en-IN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-  
-  const senderName = await resolveUserDisplayName();
-  const needsHelp = senderName ? `${senderName} needs immediate help!` : "I need immediate help!";
-  const message =
-    `🚨 SOS EMERGENCY ALERT from Aegis Safety App\n` +
-    `${needsHelp} (${timeStr})\n` +
-    `Live Map: ${mapsLink}\n` +
-    `Live Stream: ${trackingLink}\n` +
-    `Coords: ${location ? `${location.lat.toFixed(5)}, ${location.lon.toFixed(5)}` : "Acquiring..."}\n` +
-    `Please call me or dispatch emergency services immediately.`;
-
-  // The user may have cancelled while location / link were resolving: do not alert contacts then.
-  if (await aborted()) return incidentId;
-
-  // ── Step 5: Send silent SMS to all contacts ─────────────────
-  if (phones.length > 0) {
-    const smsSent = await sendSilentSms(phones, message);
-    await appendLog(incidentId, "SMS_SENT", {
-      numbers: phones,
-      success: smsSent,
-      message,
-    });
-    await patchIncident(incidentId, (inc) => ({
-      ...inc,
-      contactsNotified: phones,
-    }));
-    await appendLog(incidentId, "CONTACTS_NOTIFIED", { count: phones.length, smsSuccess: smsSent });
-  } else {
-    await appendLog(incidentId, "SMS_SKIPPED", { reason: "No contacts configured" });
-  }
-
-  // ── Step 6: Call primary contact silently ───────────────────
-  if (phones.length > 0) {
-    // Short delay so SMS is dispatched before we lock the phone in a call
-    await new Promise((r) => setTimeout(r, 800));
-    if (await aborted()) return incidentId;
-    const callPlaced = await makeSilentCall(phones[0]);
-    await appendLog(incidentId, "CALL_PLACED", {
-      number: phones[0],
-      success: callPlaced,
-    });
-  }
-
-  // ── Step 7: Show persistent notification ───────────────────
-  if (await aborted()) return incidentId;
-  await setupNotificationChannel();
-  await showSOSActiveNotification(incidentId);
-
-  // ── Step 7.5: Module 6 & 7 Automatic Audio, Photo & Video Evidence ───
-  // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
-  // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
-  // None of these may block or abort the SOS pipeline.
-  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
-  // (two recorders at once conflict on Android). Photos are then taken on an interval.
-  videoRecordingStarted = false;
-  try {
-    if (await startSosVideoRecording(incidentId)) {
-      videoRecordingStarted = true;
-      const startedAt = Date.now();
-      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
-      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
-    } else {
-      await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
-    }
-  } catch (videoErr) {
-    console.warn("[sosOrchestrator] Video recording start error:", videoErr);
-  }
-
-  try {
-    if (activeIncidentId === incidentId) {
-      startSosPhotoInterval(incidentId);
-      await appendLog(incidentId, "PHOTO_INTERVAL_STARTED", { intervalSeconds: PHOTO_INTERVAL_SECONDS });
-    }
-  } catch (photoErr) {
-    console.warn("[sosOrchestrator] Photo interval start error:", photoErr);
-  }
-
-  // ── Step 8: Start 4.5s live location watch & live SMS updates ───
-  if (await aborted()) return incidentId;
+async function startTracking(incidentId: string, senderName: string | undefined): Promise<void> {
   void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
   gpsTrailService.start(incidentId);
 
+  // Never leave a previous watcher behind (resume / defensive): it would keep writing for a dead SOS.
+  if (locationWatcher) {
+    locationWatcher.remove();
+    locationWatcher = null;
+  }
+
   try {
-    locationWatcher = await Location.watchPositionAsync(
+    const watcher = await Location.watchPositionAsync(
       {
         accuracy: Location.Accuracy.BestForNavigation,
         timeInterval: LIVE_LOCATION_INTERVAL_MS,
@@ -558,7 +496,7 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
         // No repeat SMS here: contacts get ONE SMS with the stable tracking link (Step 5) and
         // watch the same page update every ~4.5 s via liveLocationSharing.
 
-        // Module 18: AI Behavior Analysis — best-effort, never blocks the location watcher
+        // Module 18: AI Behavior Analysis - best-effort, never blocks the location watcher
         behaviorAnalysisService
           .evaluate({ lat: loc.lat, lon: loc.lon, timestampMs: loc.timestamp })
           .then((alert) => {
@@ -566,32 +504,292 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
             return appendLog(incidentId, alert.eventType, { detail: alert.detail });
           })
           .catch(() => {
-            // Best-effort — a failed behavior check must never affect the SOS pipeline.
+            // Best-effort - a failed behavior check must never affect the SOS pipeline.
           });
       }
     );
     if (activeIncidentId !== incidentId) {
       // Cancelled while the watcher was being created: cancelSOS ran before it existed.
-      locationWatcher?.remove();
-      locationWatcher = null;
+      watcher.remove();
       void stopLiveLocationSharing(incidentId);
-      return incidentId;
+      return;
     }
+    locationWatcher = watcher;
     await appendLog(incidentId, "LIVE_TRACKING_STARTED", {});
   } catch (err) {
     await appendLog(incidentId, "LIVE_TRACKING_FAILED", {
       reason: String(err),
     });
   }
+}
+
+/**
+ * Main SOS trigger - runs the full emergency pipeline. Re-entrant safe: while an SOS is active a
+ * second trigger (second shake, second tap) returns the running incident instead of starting
+ * another pipeline (which would orphan the first one's location watcher).
+ *
+ * @param source - 'BUTTON' (user pressed the SOS button) or 'SHAKE' (shake trigger)
+ * @returns The incidentId (use to track / cancel this incident)
+ */
+export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
+  if (activeIncidentId) return activeIncidentId;
+
+  notifySosStarted();
+  // Module 18: fresh incident, fresh behavior-analysis buffer.
+  behaviorAnalysisService.reset();
+
+  // Claim the incident id before any await so a cancel that arrives early can find it.
+  const incidentId = generateIncidentId();
+  activeIncidentId = incidentId;
+  activeStartedAt = Date.now();
+  beginBackendStart();
+  void persistActiveSos(incidentId, source, activeStartedAt);
+
+  // Ensure native Android runtime permissions (SEND_SMS, CALL_PHONE, POST_NOTIFICATIONS)
+  await ensureAndroidPermissions();
+
+  // Step 1: Create incident record immediately
+  const incident: SOSIncident = {
+    id: incidentId,
+    source,
+    startTime: activeStartedAt,
+    status: "active",
+    location: null,
+    contactsNotified: [],
+    timeline: [
+      { step: "SOS_TRIGGERED", timestamp: Date.now(), data: { source, triggerSource: source } },
+    ],
+  };
+
+  const incidents = await readIncidents();
+  incidents.unshift(incident);
+  await writeIncidents(incidents);
+  // True (and the record closed) when the user cancelled while the pipeline was still starting.
+  const aborted = async (): Promise<boolean> => {
+    if (activeIncidentId === incidentId) return false;
+    releaseBackendStarted();
+    await patchIncident(incidentId, (inc) =>
+      inc.status === "active" ? { ...inc, status: "cancelled", endTime: Date.now() } : inc
+    );
+    return true;
+  };
+  if (await aborted()) return incidentId;
+  // triggerSOS runs once the countdown has completed and the incident record exists.
+  void appendLog(incidentId, "SOS_ACTIVATED", { source, triggerSource: source });
+
+  // Step 2: Get location (bounded; falls back to the last known fix)
+  const location = await acquireLocation();
+  await patchIncident(incidentId, (inc) => ({ ...inc, location }));
+
+  // Create the backend incident row WITH the first GPS fix and notify the circle (not awaited, so
+  // the SMS below is never delayed; later timeline events wait for it so the row is never
+  // "no location yet").
+  void (async () => {
+    try {
+      const current = (await getIncidentById(incidentId)) ?? { ...incident, location };
+      await syncStepToBackend(current, "SOS_TRIGGERED", { source, triggerSource: source });
+    } finally {
+      releaseBackendStarted();
+    }
+  })();
+
+  if (location) {
+    await appendLog(incidentId, "LOCATION_ACQUIRED", {
+      lat: location.lat,
+      lon: location.lon,
+      accurate: location.accurate,
+    });
+  }
+
+  // Steps 3-4: contacts, tracking link and display name in parallel; each bounded so none of them
+  // can hold the SMS back.
+  const cachedName = getCachedProfile()?.full_name?.trim() || "";
+  const [contacts, trackingLink, resolvedName] = await Promise.all([
+    contactStorageService.getStoredEmergencyContacts().catch(() => []),
+    // Stable short link from the backend; 3 s cap then offline fallback.
+    getShareUrl(incidentId, { incidentId, timeoutMs: 3000 }),
+    cachedName
+      ? Promise.resolve(cachedName)
+      : withTimeout(resolveUserDisplayName(), PIPELINE_STEP_TIMEOUT_MS, ""),
+  ]);
+  const phones = contacts
+    .map((c) => (c.phone ?? "").replace(/\s+/g, ""))
+    .filter(Boolean);
+  const mapsLink = location
+    ? `https://maps.google.com/?q=${location.lat},${location.lon}`
+    : "Location acquiring...";
+  const timeStr = new Date().toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
+  const senderName = resolvedName;
+  const needsHelp = senderName ? `${senderName} needs immediate help!` : "I need immediate help!";
+  const message =
+    `🚨 SOS EMERGENCY ALERT from Aegis Safety App\n` +
+    `${needsHelp} (${timeStr})\n` +
+    `Live Map: ${mapsLink}\n` +
+    `Live Stream: ${trackingLink}\n` +
+    `Coords: ${location ? `${location.lat.toFixed(5)}, ${location.lon.toFixed(5)}` : "Acquiring..."}\n` +
+    `Please call me or dispatch emergency services immediately.`;
+
+  // The user may have cancelled while location / link were resolving: do not alert contacts then.
+  if (await aborted()) return incidentId;
+
+  // Step 5: Send silent SMS to all contacts
+  if (phones.length > 0) {
+    const smsSent = smsPermissionGranted ? await sendSilentSms(phones, message) : false;
+    await appendLog(incidentId, "SMS_SENT", {
+      numbers: phones,
+      success: smsSent,
+      message,
+    });
+    if (!smsSent) {
+      // Never silent: record why, then hand the pre-filled message to the system SMS composer so
+      // the user can still send it with one tap.
+      await appendLog(incidentId, "SMS_FAILED", {
+        reason: smsPermissionGranted ? "native SMS send failed" : "SEND_SMS permission not granted",
+        fallback: "system_sms_composer",
+        count: phones.length,
+      });
+      try {
+        const sep = Platform.OS === "ios" ? "&" : "?";
+        await Linking.openURL(`sms:${phones.join(",")}${sep}body=${encodeURIComponent(message)}`);
+      } catch (composerErr) {
+        console.warn("[sosOrchestrator] SMS composer fallback failed:", composerErr);
+      }
+    }
+    await patchIncident(incidentId, (inc) => ({
+      ...inc,
+      contactsNotified: phones,
+    }));
+    await appendLog(incidentId, "CONTACTS_NOTIFIED", { count: phones.length, smsSuccess: smsSent });
+  } else {
+    await appendLog(incidentId, "SMS_SKIPPED", { reason: "No contacts configured" });
+  }
+
+  // Step 6: Call primary contact silently
+  if (phones.length > 0) {
+    // Short delay so SMS is dispatched before we lock the phone in a call
+    await new Promise((r) => setTimeout(r, 800));
+    if (await aborted()) return incidentId;
+    const callPlaced = await makeSilentCall(phones[0]);
+    await appendLog(incidentId, "CALL_PLACED", {
+      number: phones[0],
+      success: callPlaced,
+    });
+  }
+
+  // Step 7: Show persistent notification
+  if (await aborted()) return incidentId;
+  await setupNotificationChannel();
+  await showSOSActiveNotification(incidentId);
+
+  // Step 7.5: Module 6 & 7 Automatic Audio, Photo & Video Evidence
+  // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
+  // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
+  // None of these may block or abort the SOS pipeline.
+  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
+  // (two recorders at once conflict on Android). Photos are then taken on an interval.
+  videoRecordingStarted = false;
+  try {
+    const videoStarted = await startSosVideoRecording(incidentId);
+    if (activeIncidentId !== incidentId) {
+      // Cancelled while the recorder was awaiting permissions: cancelSOS found nothing to stop,
+      // so a recorder that started late would be orphaned. Stop it here.
+      if (videoStarted && activeIncidentId === null) {
+        try {
+          await stopSosVideoRecording();
+        } catch (lateErr) {
+          console.warn("[sosOrchestrator] Late video recorder stop error:", lateErr);
+        }
+      }
+      await aborted();
+      return incidentId;
+    }
+    if (videoStarted) {
+      videoRecordingStarted = true;
+      const startedAt = Date.now();
+      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
+      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
+    } else {
+      await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
+    }
+  } catch (videoErr) {
+    console.warn("[sosOrchestrator] Video recording start error:", videoErr);
+  }
+
+  try {
+    if (activeIncidentId === incidentId) {
+      startSosPhotoInterval(incidentId);
+      await appendLog(incidentId, "PHOTO_INTERVAL_STARTED", { intervalSeconds: PHOTO_INTERVAL_SECONDS });
+    }
+  } catch (photoErr) {
+    console.warn("[sosOrchestrator] Photo interval start error:", photoErr);
+  }
+
+  // Step 8: live location stream + GPS trail + watcher
+  if (await aborted()) return incidentId;
+  await startTracking(incidentId, senderName || undefined);
 
   return incidentId;
+}
+
+/**
+ * Resumes an SOS that was running when the process was killed: restores the active state and
+ * restarts live sharing / GPS trail so contacts keep seeing the position, and returns the incident
+ * id so the UI can reopen the SOS screen (where the user can end it). A stale record
+ * (older than 12 h) is closed on the backend instead. Returns null when nothing is to resume.
+ */
+export async function resumeActiveSOS(): Promise<string | null> {
+  if (activeIncidentId) return activeIncidentId;
+  let persisted: { id: string; source: SOSTriggerSource; startTime: number } | null = null;
+  try {
+    const raw = await AsyncStorage.getItem(ACTIVE_SOS_KEY);
+    persisted = raw ? JSON.parse(raw) : null;
+  } catch {
+    persisted = null;
+  }
+  if (!persisted?.id) return null;
+
+  const stored = await getIncidentById(persisted.id);
+  if (stored && stored.status !== "active") {
+    await clearPersistedActiveSos();
+    return null;
+  }
+  if (Date.now() - persisted.startTime > MAX_RESUME_AGE_MS) {
+    const base: SOSIncident = stored ?? {
+      id: persisted.id,
+      source: persisted.source ?? "BUTTON",
+      startTime: persisted.startTime,
+      status: "active",
+      location: null,
+      contactsNotified: [],
+      timeline: [],
+    };
+    await syncStepToBackend({ ...base, status: "cancelled", endTime: Date.now() }, "SOS_ENDED", {
+      reason: "stale_on_resume",
+    });
+    await patchIncident(persisted.id, (inc) => ({ ...inc, status: "cancelled", endTime: Date.now() }));
+    await clearPersistedActiveSos();
+    return null;
+  }
+
+  activeIncidentId = persisted.id;
+  activeStartedAt = persisted.startTime;
+  releaseBackendStarted();
+  notifySosStarted();
+  await appendLog(persisted.id, "SOS_RESUMED", { reason: "process_restart" });
+  await startTracking(persisted.id, getCachedProfile()?.full_name?.trim() || undefined);
+  return persisted.id;
 }
 
 /**
  * Cancels an active SOS incident:
  *   - Stops the live location watcher
  *   - Dismisses the SOS notification
- *   - Marks the incident as resolved in AsyncStorage
+ *   - Marks the incident as resolved in AsyncStorage and closes it on the backend
  *   - Clears the active incident ID
  *
  * @param incidentId - The ID returned by triggerSOS()
@@ -604,7 +802,9 @@ export async function cancelSOS(
   // Clear first so an in-flight triggerSOS notices the cancel and stops its remaining steps.
   if (activeIncidentId === incidentId) {
     activeIncidentId = null;
+    activeStartedAt = 0;
   }
+  void clearPersistedActiveSos();
   notifySosEnded();
   // Stop 4.5s live location sharing stream
   void stopLiveLocationSharing(incidentId);
@@ -672,5 +872,6 @@ export async function cancelSOS(
   }));
   // cancelSOS is only reached when the user ends the SOS (SosScreen passes "resolved").
   await appendLog(incidentId, "SOS_CANCELLED", { status });
-  await appendLog(incidentId, "SOS_ENDED", { status });
+  // Closes the backend incident (RESOLVED/CANCELLED) and tells the circle; queued if offline.
+  await appendLog(incidentId, "SOS_ENDED", { status }, { awaitSync: true });
 }

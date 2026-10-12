@@ -10,11 +10,14 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from app.api.admin_web import _TRACK_CSP
+
 router = APIRouter(tags=["tracking"], include_in_schema=False)
 
 TRACK_HTML_PATH = Path(__file__).resolve().parent.parent / "static" / "track.html"
 
 _SECURITY_HEADERS = {
+    "Content-Security-Policy": _TRACK_CSP,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",

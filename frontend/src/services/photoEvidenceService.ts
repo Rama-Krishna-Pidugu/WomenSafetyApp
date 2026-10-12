@@ -8,6 +8,13 @@
  * Every file is hashed (SHA-256 of the actual bytes) and handed to evidenceUploadService
  * (S3 presigned upload, persistent offline queue).
  *
+ * Evidence is NOT copied into the device gallery: a visible album would let anyone holding the
+ * phone see or delete it. Files stay in app-private storage until uploaded.
+ *
+ * Audio is the primary evidence: startSosVideoRecording() always runs the independent expo-audio
+ * recorder (audioRecordingService) and treats video / photos as additive, so a denied camera
+ * permission, a backgrounded app or a failing camera never silences the microphone.
+ *
  * Safety rule: nothing here ever throws into, or blocks, the SOS flow. If the camera host is not
  * mounted or permission is denied, an EVIDENCE_UPLOAD_FAILED event is logged and the flow continues.
  * No placeholder/fake media is ever produced.
@@ -16,7 +23,7 @@
 import { Camera } from "expo-camera";
 import { emitIncidentEvent } from "./incidentSyncService";
 import { enqueueEvidenceUpload, hashFile } from "./evidenceUploadService";
-import { saveToGallery } from "./galleryService";
+import { startSosAudioRecording, stopSosAudioRecording } from "./audioRecordingService";
 
 export type CameraFacing = "front" | "back";
 
@@ -136,7 +143,6 @@ export async function captureEvidencePhoto(
       if (!opts.duringRecording) reportFailure(incidentId, "photo", "Camera returned no image", { facing });
       return null;
     }
-    void saveToGallery(pic.uri);
     const { sizeBytes, sha256 } = await hashFile(pic.uri);
     const fileName = `photo_${incidentId}_${facing}_${startedAt}.jpg`;
     const result: PhotoCaptureResult = {
@@ -186,7 +192,10 @@ export async function startSosPhotoCapture(incidentId: string): Promise<PhotoCap
 // Video (rear camera, rotating 60s segments, WITH audio)
 // ──────────────────────────────────────────────────────────────
 
-const MAX_CONSECUTIVE_VIDEO_FAILURES = 3;
+const MAX_REPORTED_VIDEO_FAILURES = 3;
+const VIDEO_RETRY_MAX_DELAY_MS = 30000;
+/** Face verification may hold the camera at most this long; video then resumes by itself. */
+export const VERIFICATION_HOLD_MAX_MS = 10000;
 const VIDEO_RETRY_DELAY_MS = 2000;
 
 interface VideoSession {
@@ -202,6 +211,8 @@ interface VideoSession {
   onPaused?: () => void;
   /** Resolved to let the loop continue after a pause (or to let it exit on stop). */
   resume?: () => void;
+  /** Interrupts the retry back-off sleep (stop). */
+  retryWake?: () => void;
 }
 
 let videoSession: VideoSession | null = null;
@@ -212,8 +223,6 @@ async function finaliseVideoSegment(
   startMs: number,
   index: number
 ): Promise<void> {
-  // Local copy in the gallery first: independent of hashing/upload and never fatal.
-  void saveToGallery(uri);
   try {
     const { sizeBytes, sha256 } = await hashFile(uri);
     const durationSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));
@@ -276,66 +285,112 @@ async function videoLoop(session: VideoSession): Promise<void> {
       // Stopped on purpose (verification / photo burst / end of SOS) before a file existed.
     } else {
       failures += 1;
-      reportFailure(session.incidentId, "video", error ?? "Camera returned no video", {
-        segment: index,
-        attempt: failures,
+      // Video is additive (audio keeps recording on its own): never give up for good, because the
+      // camera works again as soon as the app is foregrounded. Back off and stay quiet after a few reports.
+      if (failures <= MAX_REPORTED_VIDEO_FAILURES || failures % 20 === 0) {
+        reportFailure(session.incidentId, "video", error ?? "Camera returned no video", {
+          segment: index,
+          attempt: failures,
+        });
+      }
+      releaseCamera();
+      const delay = Math.min(VIDEO_RETRY_MAX_DELAY_MS, VIDEO_RETRY_DELAY_MS * 2 ** Math.min(failures - 1, 4));
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, delay);
+        session.retryWake = () => {
+          clearTimeout(t);
+          resolve();
+        };
       });
-      if (failures >= MAX_CONSECUTIVE_VIDEO_FAILURES) break;
-      await new Promise<void>((r) => setTimeout(r, VIDEO_RETRY_DELAY_MS));
+      session.retryWake = undefined;
     }
   }
   releaseCamera();
   session.onPaused?.();
 }
 
-/** Starts rear-camera video recording (with audio). Resolves true if started. Never throws. */
+/** Bumped by every stop so a start still awaiting permissions/recorders knows it was cancelled. */
+let startGeneration = 0;
+
+/**
+ * Starts SOS evidence recording. The independent microphone recorder ALWAYS runs (segmented, uploaded);
+ * rear-camera video is additive. Resolves true if audio OR video started. Never throws.
+ */
 export async function startSosVideoRecording(incidentId: string): Promise<boolean> {
   if (videoSession?.active) return true;
+  const gen = ++startGeneration;
+  const cancelled = () => gen !== startGeneration;
   try {
-    if (!controller) {
-      reportFailure(incidentId, "video", "Camera host is not mounted");
-      return false;
-    }
-    if (!(await ensureCameraPermission())) {
-      reportFailure(incidentId, "video", "Camera permission denied");
-      return false;
-    }
-    let mute = false;
+    // 1. Audio first: it must not depend on camera permission, the camera host or the foreground state.
+    let audioStarted = false;
     try {
-      const mic = await Camera.requestMicrophonePermissionsAsync();
-      if (!mic?.granted) mute = true;
-    } catch {
-      mute = true;
+      audioStarted = (await startSosAudioRecording(incidentId)) !== null;
+    } catch (err) {
+      reportFailure(incidentId, "audio", `Audio start failed: ${String(err)}`);
     }
-    if (mute) {
-      reportFailure(incidentId, "audio", "Microphone permission denied: video is recorded without audio");
+    if (cancelled()) {
+      await stopSosAudioRecording().catch(() => null);
+      return false;
     }
-    const session: VideoSession = {
-      incidentId,
-      active: true,
-      mute,
-      segments: [],
-      loop: Promise.resolve(),
-      paused: false,
-    };
-    videoSession = session;
-    session.loop = videoLoop(session).catch((err) =>
-      reportFailure(incidentId, "video", `Video loop crashed: ${String(err)}`)
-    );
-    void emitIncidentEvent({
-      type: "VIDEO_RECORDING_STARTED",
-      incidentId,
-      source: "EVIDENCE",
-      data: { facing: "back", segmentSeconds: VIDEO_SEGMENT_SECONDS, withAudio: !mute },
-    });
-    return true;
+
+    // 2. Video (additive).
+    let videoStarted = false;
+    try {
+      if (!controller) {
+        reportFailure(incidentId, "video", "Camera host is not mounted");
+      } else if (!(await ensureCameraPermission())) {
+        reportFailure(incidentId, "video", "Camera permission denied");
+      } else {
+        // With the microphone recorder running it is the only mic consumer: the video is recorded
+        // silent so the two never fight over the input (they conflict on Android).
+        let mute = audioStarted;
+        if (!mute) {
+          try {
+            const mic = await Camera.requestMicrophonePermissionsAsync();
+            if (!mic?.granted) mute = true;
+          } catch {
+            mute = true;
+          }
+          if (mute) {
+            reportFailure(incidentId, "audio", "Microphone permission denied: video is recorded without audio");
+          }
+        }
+        if (cancelled()) {
+          if (audioStarted) await stopSosAudioRecording().catch(() => null);
+          return false;
+        }
+        const session: VideoSession = {
+          incidentId,
+          active: true,
+          mute,
+          segments: [],
+          loop: Promise.resolve(),
+          paused: false,
+        };
+        videoSession = session;
+        session.loop = videoLoop(session).catch((err) =>
+          reportFailure(incidentId, "video", `Video loop crashed: ${String(err)}`)
+        );
+        void emitIncidentEvent({
+          type: "VIDEO_RECORDING_STARTED",
+          incidentId,
+          source: "EVIDENCE",
+          data: { facing: "back", segmentSeconds: VIDEO_SEGMENT_SECONDS, withAudio: !mute, audioRecorder: audioStarted },
+        });
+        videoStarted = true;
+      }
+    } catch (err) {
+      reportFailure(incidentId, "video", `Failed to start video: ${String(err)}`);
+    }
+    return audioStarted || videoStarted;
   } catch (err) {
-    reportFailure(incidentId, "video", `Failed to start video: ${String(err)}`);
+    reportFailure(incidentId, "video", `Failed to start evidence recording: ${String(err)}`);
     return false;
   }
 }
 
 let verificationHold = false;
+let verificationTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * Ends the current video segment cleanly (it is still hashed, saved and queued), releases the
@@ -372,10 +427,17 @@ function resumeVideoInternal(): void {
 /**
  * Hands the (single) camera to the face-verification screen: segments the running video
  * (nothing is lost), releases the hardware and blocks further evidence captures until
- * resumeEvidenceCameraAfterVerification(). Resolves once the camera is free. Never throws.
+ * resumeEvidenceCameraAfterVerification() or VERIFICATION_HOLD_MAX_MS, whichever comes first. Only the
+ * camera/video is paused: the microphone recorder keeps running. Resolves once the camera is free. Never throws.
  */
 export async function pauseEvidenceCameraForVerification(): Promise<void> {
   verificationHold = true;
+  // Safety net: never leave the camera suspended if the verification screen forgets to resume.
+  if (verificationTimer) clearTimeout(verificationTimer);
+  verificationTimer = setTimeout(() => {
+    verificationTimer = null;
+    resumeEvidenceCameraAfterVerification();
+  }, VERIFICATION_HOLD_MAX_MS);
   try {
     await pauseVideoInternal();
   } catch {
@@ -386,6 +448,10 @@ export async function pauseEvidenceCameraForVerification(): Promise<void> {
 /** Re-enables evidence capture; continues video recording if the SOS is still active. */
 export function resumeEvidenceCameraAfterVerification(): void {
   verificationHold = false;
+  if (verificationTimer) {
+    clearTimeout(verificationTimer);
+    verificationTimer = null;
+  }
   resumeVideoInternal();
 }
 
@@ -393,21 +459,38 @@ export function isVideoRecordingActive(): boolean {
   return !!videoSession?.active;
 }
 
-/** Stops recording, waits for the last segment to be hashed/queued, returns the last segment. */
+/**
+ * Stops BOTH recorders (video + microphone), waits for the last segments to be hashed/queued and
+ * returns the last video segment (null if no video was produced).
+ */
 export async function stopSosVideoRecording(): Promise<VideoRecordingResult | null> {
+  startGeneration += 1; // cancels a start still awaiting permissions
   verificationHold = false; // the SOS is over; nothing is waiting on the camera any more
+  if (verificationTimer) {
+    clearTimeout(verificationTimer);
+    verificationTimer = null;
+  }
+  const audioStop = stopSosAudioRecording().catch((err) => {
+    console.warn("[PhotoEvidenceService] audio stop failed:", err);
+    return null;
+  });
   const session = videoSession;
-  if (!session) return null;
+  if (!session) {
+    await audioStop;
+    return null;
+  }
   session.active = false;
   session.paused = false;
   videoSession = null;
   session.resume?.();
+  session.retryWake?.();
   try {
     controller?.stopRecording();
   } catch {
     /* ignore */
   }
   await session.loop;
+  await audioStop;
   if (session.segments.length === 0) {
     reportFailure(session.incidentId, "video", "Video recording stopped but no file was produced");
   }

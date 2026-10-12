@@ -248,9 +248,11 @@ def _parse_overpass(
     places: List[Dict[str, Any]] = []
     for element in elements:
         tags = element.get("tags") or {}
-        point_lat = element.get("lat") or (element.get("center") or {}).get("lat")
-        point_lng = element.get("lon") or (element.get("center") or {}).get("lon")
-        if not point_lat or not point_lng:
+        center = element.get("center") or {}
+        point_lat = element.get("lat") if element.get("lat") is not None else center.get("lat")
+        point_lng = element.get("lon") if element.get("lon") is not None else center.get("lon")
+        # `is None`, not falsiness: 0.0 is a valid latitude/longitude.
+        if point_lat is None or point_lng is None:
             continue
 
         kind = None
@@ -452,6 +454,9 @@ async def find_nearby_places(
     pending: Set[asyncio.Task] = {overpass_task, photon_task}
     elements: Optional[List[Dict[str, Any]]] = None
     mirror = ""
+    # Mirror that answered successfully but found nothing: a valid "no facilities here", which is
+    # NOT the same as "service unavailable".
+    overpass_empty_mirror = ""
     photon_places: List[Dict[str, Any]] = []
     loop = asyncio.get_running_loop()
     deadline = loop.time() + TOTAL_BUDGET_S
@@ -481,8 +486,11 @@ async def find_nearby_places(
                     continue
                 if task is overpass_task:
                     cand_elements, cand_mirror = result
-                    if cand_elements and _parse_overpass(cand_elements, selected_kinds, lat, lng, radius_m):
-                        elements, mirror = cand_elements, cand_mirror
+                    if cand_elements is not None:
+                        if _parse_overpass(cand_elements, selected_kinds, lat, lng, radius_m):
+                            elements, mirror = cand_elements, cand_mirror
+                        else:
+                            overpass_empty_mirror = cand_mirror
                 else:
                     photon_places = result
             if elements or _photon_is_rich(photon_places):
@@ -505,6 +513,9 @@ async def find_nearby_places(
     if not places and photon_places:
         places = photon_places
         source = "photon"
+    if not places and overpass_empty_mirror:
+        # Overpass answered: there really are no matching facilities in range.
+        source = f"overpass:{overpass_empty_mirror.split('/')[2]}"
 
     deduped: List[Dict[str, Any]] = []
     seen = set()

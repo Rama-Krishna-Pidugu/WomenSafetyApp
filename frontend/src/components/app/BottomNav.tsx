@@ -28,7 +28,14 @@ export function SosButton({ onPress, size = 68 }: { onPress?: () => void; size?:
   const ringOpacity = ring.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
 
   return (
-    <Pressable onPress={onPress} accessibilityLabel="Press and hold to send SOS" style={[styles.sosButton, { width: size, height: size }]}>
+    // A tap must never start an SOS (pocket / accidental touch): only a deliberate long press does.
+    <Pressable
+      onLongPress={onPress}
+      delayLongPress={700}
+      accessibilityLabel="Press and hold to send SOS"
+      accessibilityHint="Hold for a moment to start the SOS countdown"
+      style={[styles.sosButton, { width: size, height: size }]}
+    >
       <Animated.View
         style={[styles.sosRing, { transform: [{ scale: ringScale }], opacity: ringOpacity }]}
       />

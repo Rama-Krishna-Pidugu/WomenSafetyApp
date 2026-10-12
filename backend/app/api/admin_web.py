@@ -21,8 +21,8 @@ _CSP = "; ".join(
         "default-src 'none'",
         "script-src 'self' https://browser.sentry-cdn.com https://unpkg.com",
         "style-src 'self' https://unpkg.com",
-        "img-src 'self' data: https://*.amazonaws.com https://*.tile.openstreetmap.org",
-        "connect-src 'self' https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.firebaseio.com",
+        "img-src 'self' data: https://*.amazonaws.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
+        "connect-src 'self' https://*.ingest.sentry.io https://*.ingest.us.sentry.io",
         "base-uri 'none'",
         "form-action 'self'",
         "frame-ancestors 'none'",
@@ -64,15 +64,54 @@ async def admin_css() -> Response:
     )
 
 
-@router.get("/admin-console/admin-timeline.js")
-async def admin_timeline_js() -> Response:
-    return PlainTextResponse(
-        (STATIC / "admin-timeline.js").read_text(encoding="utf-8"), media_type="application/javascript", headers=_HEADERS
-    )
+def _asset(name: str, media_type: str, headers: dict) -> Response:
+    return PlainTextResponse((STATIC / name).read_text(encoding="utf-8"), media_type=media_type, headers=headers)
 
 
-@router.get("/admin-console/admin-timeline.css")
-async def admin_timeline_css() -> Response:
-    return PlainTextResponse(
-        (STATIC / "admin-timeline.css").read_text(encoding="utf-8"), media_type="text/css", headers=_HEADERS
-    )
+# Admin panel scripts / styles (name -> media type). Each is served at /admin-console/<name>.
+_ADMIN_ASSETS = {
+    "admin-timeline.js": "application/javascript",
+    "admin-timeline.css": "text/css",
+    "admin-charts.js": "application/javascript",
+    "admin-analytics.js": "application/javascript",
+    "admin-hotspots.js": "application/javascript",
+    "admin-response.js": "application/javascript",
+    "admin-contacts.js": "application/javascript",
+    "admin-health.js": "application/javascript",
+}
+
+
+def _register_admin_asset(name: str, media_type: str) -> None:
+    async def _serve() -> Response:
+        return _asset(name, media_type, _HEADERS)
+
+    router.add_api_route(f"/admin-console/{name}", _serve, methods=["GET"], name=f"admin_asset_{name}")
+
+
+for _name, _type in _ADMIN_ASSETS.items():
+    _register_admin_asset(_name, _type)
+
+# Public tracking page assets (no auth). Same CSP as vercel.json for /track.html.
+_TRACK_CSP = "; ".join(
+    [
+        "default-src 'none'",
+        "script-src 'self' https://unpkg.com",
+        "style-src 'self' https://unpkg.com",
+        "img-src 'self' data: blob: https://unpkg.com https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ]
+)
+_TRACK_HEADERS = {**_HEADERS, "Content-Security-Policy": _TRACK_CSP}
+
+
+@router.get("/track.css")
+async def track_css() -> Response:
+    return _asset("track.css", "text/css", _TRACK_HEADERS)
+
+
+@router.get("/track.js")
+async def track_js() -> Response:
+    return _asset("track.js", "application/javascript", _TRACK_HEADERS)

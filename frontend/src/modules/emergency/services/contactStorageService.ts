@@ -3,7 +3,7 @@
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { PhoneContact } from "../../../data/mock";
+import { PhoneContact } from "../../../data/contactTypes";
 import { logger } from '../../../utils/logger';
 
 const CONTACTS_STORAGE_KEY = "@aegis_safety_circle";
