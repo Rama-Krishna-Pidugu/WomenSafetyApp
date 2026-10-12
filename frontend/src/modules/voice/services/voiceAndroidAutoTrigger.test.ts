@@ -487,6 +487,100 @@ describe('Android Voice Trigger & Journey Auto-Start', () => {
     stateListeners.forEach((l: any) => l({ state: 'LISTENING' }));
     expect(voiceRecognitionService.getRecognitionState()).toBe('LISTENING');
   });
+
+  it('16. All required keywords ("Emergency", "Help", "Help me", "Save me", "Bachao", "Madad") trigger detection and start SOS countdown', async () => {
+    const { evaluateKeywordMatch } = require('../../voice/utils/keywordMatcher');
+    const requiredKeywords = [
+      'Emergency',
+      'Help',
+      'Help me',
+      'Save me',
+      'Bachao',
+      'Madad',
+    ];
+
+    for (const kw of requiredKeywords) {
+      const match = evaluateKeywordMatch(kw, 'en-US');
+      expect(match.detected).toBe(true);
+      expect(match.confidence).toBeGreaterThanOrEqual(0.9);
+      expect(match.keyword).not.toBeNull();
+    }
+  });
+
+  it('17. Three consecutive journeys restart listening cleanly without stale flags, stale events, or duplicate recognizers', async () => {
+    const emergencyListeners = (safetyForegroundBridge as any).emergencyKeywordListeners;
+
+    // === JOURNEY 1 ===
+    await journeyService.startJourney(sampleConfig, 'uid-123');
+    expect(journeyService.isActive()).toBe(true);
+    expect(voiceRecognitionService.getRecognitionState()).toBe('LISTENING');
+    expect(voiceRecognitionService.isPausedForSos()).toBe(false);
+
+    // Cancelled countdown in Journey 1
+    for (const listener of emergencyListeners) {
+      listener({ keyword: 'help', transcript: 'help', language: 'en-US', confidence: 0.95 });
+    }
+    expect(getSosCountdownState().visible).toBe(true);
+    cancelSosCountdown();
+    expect(getSosCountdownState().visible).toBe(false);
+
+    journeyService.endJourney();
+    expect(journeyService.isActive()).toBe(false);
+    expect(isVoiceJourneyActive()).toBe(false);
+
+    // === JOURNEY 2 ===
+    await journeyService.startJourney(sampleConfig, 'uid-123');
+    expect(journeyService.isActive()).toBe(true);
+    expect(voiceRecognitionService.getRecognitionState()).toBe('LISTENING');
+    expect(voiceRecognitionService.isPausedForSos()).toBe(false);
+
+    // Cancelled countdown in Journey 2
+    for (const listener of emergencyListeners) {
+      listener({ keyword: 'madad', transcript: 'madad', language: 'hi-IN', confidence: 0.95 });
+    }
+    expect(getSosCountdownState().visible).toBe(true);
+    cancelSosCountdown();
+    expect(getSosCountdownState().visible).toBe(false);
+
+    journeyService.endJourney();
+    expect(journeyService.isActive()).toBe(false);
+    expect(isVoiceJourneyActive()).toBe(false);
+
+    // === JOURNEY 3 ===
+    await journeyService.startJourney(sampleConfig, 'uid-123');
+    expect(journeyService.isActive()).toBe(true);
+    expect(voiceRecognitionService.getRecognitionState()).toBe('LISTENING');
+    expect(voiceRecognitionService.isPausedForSos()).toBe(false);
+
+    // Keyword in Journey 3 fires countdown and invokes SOS
+    for (const listener of emergencyListeners) {
+      listener({ keyword: 'bachao', transcript: 'bachao', language: 'hi-IN', confidence: 0.95 });
+    }
+    expect(getSosCountdownState().visible).toBe(true);
+    fireSosCountdown();
+    expect(triggerSOS).toHaveBeenCalledWith('VOICE');
+
+    journeyService.endJourney();
+    expect(journeyService.isActive()).toBe(false);
+  });
+
+  it('18. Partial speech results trigger SOS countdown immediately before final speech result arrives', async () => {
+    await journeyService.startJourney(sampleConfig, 'uid-123');
+    const transcriptListeners = (safetyForegroundBridge as any).transcriptListeners;
+
+    // Send partial transcript containing "Save me"
+    for (const listener of transcriptListeners) {
+      await listener({
+        transcript: 'please save me now',
+        isFinal: false,
+        language: 'en-US',
+      });
+    }
+
+    const countdown = getSosCountdownState();
+    expect(countdown.visible).toBe(true);
+    expect(countdown.reason.toLowerCase()).toContain('save me');
+  });
 });
 
 

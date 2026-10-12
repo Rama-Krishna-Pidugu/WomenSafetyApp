@@ -412,8 +412,18 @@ export class JourneyService {
       }
       try {
         await voiceRecognitionService.startListening(activeLang, true);
+        void journeyApi.event(p.journeyId, {
+          type: 'VOICE_RECOGNITION_STARTED',
+          severity: 'INFO',
+          data: { language: activeLang, continuous: true },
+        });
       } catch (voiceErr) {
         logger.warn('[JourneyService] Voice recognition start skipped/failed on journey start:', voiceErr);
+        void journeyApi.event(p.journeyId, {
+          type: 'VOICE_RECOGNITION_FAILED',
+          severity: 'MEDIUM',
+          data: { error: String(voiceErr), language: activeLang },
+        });
       }
     } else {
       // Resumed journey whose mic permission was revoked: keep GPS protection, no mic, no service.
@@ -704,6 +714,11 @@ export class JourneyService {
     const j = this.activeJourney;
     if (!j || this.sosPending) return;
     this.sosPending = true;
+    void journeyApi.event(j.journeyId, {
+      type: 'SOS_COUNTDOWN_STARTED',
+      severity: 'HIGH',
+      data: { source, reason, duration_s: durationSecs },
+    });
     const shown = requestSosCountdown({
       source,
       durationSecs,
@@ -717,6 +732,11 @@ export class JourneyService {
         // The mic was released when the trigger word fired; no SOS will run, so take it back.
         void resumeVoiceListeningAfterSos();
         if (this.activeJourney) {
+          void journeyApi.event(this.activeJourney.journeyId, {
+            type: 'SOS_COUNTDOWN_CANCELLED',
+            severity: 'INFO',
+            data: { source, reason, via: 'sos_countdown_cancel' },
+          });
           void journeyApi.event(this.activeJourney.journeyId, { type: 'JOURNEY_CHECKIN_OK', data: { via: 'sos_countdown_cancel' } });
         }
       },
@@ -881,6 +901,11 @@ export class JourneyService {
 
     void journeyApi.event(j.journeyId, {
       type: 'JOURNEY_VOICE_DISTRESS',
+      severity: 'HIGH',
+      data: { keyword: opts.keyword, confidence: opts.confidence, language: opts.language, lat: f?.lat, lng: f?.lng, latencyMs },
+    });
+    void journeyApi.event(j.journeyId, {
+      type: 'VOICE_KEYWORD_DETECTED',
       severity: 'HIGH',
       data: { keyword: opts.keyword, confidence: opts.confidence, language: opts.language, lat: f?.lat, lng: f?.lng, latencyMs },
     });

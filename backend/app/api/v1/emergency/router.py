@@ -26,12 +26,15 @@ from app.api.v1.incidents.errors import to_http_error
 from app.repositories.incident_repository import IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, IncidentStatusUpdate, TimelineEventCreate
 from app.services import sos_scoring
-from app.services.system_log import MODULE_SOS, log_event
+from app.services.system_log import MODULE_SOS, client_ip, log_event
 
 router = APIRouter(prefix="/emergency", tags=["Emergency Service & SOS"])
+router.UserRepository = UserRepository
+router.NotificationService = NotificationService
 
 def _resolve_caller_user_id(current_uid: str) -> str:
-    caller = UserRepository().get_by_firebase_uid(current_uid)
+    repo_cls = getattr(router, "UserRepository", UserRepository)
+    caller = repo_cls().get_by_firebase_uid(current_uid)
     if not caller:
         raise HTTPException(status_code=400, detail="Complete your profile before managing emergency contacts")
     return caller["id"]
@@ -164,12 +167,13 @@ def trigger_sos_incident(
                 ),
                 ensure_incident=False,
             )
-        log_event(MODULE_SOS, "SOS_TRIGGER", user_id=current_uid, actor=current_uid, level="WARN",
+        log_event(MODULE_SOS, "SOS_TRIGGERED", user_id=current_uid, actor=current_uid, level="CRITICAL",
                   data={"trigger": payload.trigger_type, "danger_score": danger["score"], "incident_id": incident["id"]})
     except Exception as err:
         persist_error = err
 
-    notification_service = NotificationService(db)
+    notif_cls = getattr(router, "NotificationService", NotificationService)
+    notification_service = notif_cls(db)
     # Notifies the user's own other devices (existing behavior).
     notification_service.send_sos_alert_to_user(
         user_id=payload.user_id,
@@ -190,9 +194,37 @@ def trigger_sos_incident(
             sms_skip_phones=payload.device_sms_phones,
         )
         circle_sms = (dispatched or {}).get("sms") if isinstance(dispatched, dict) else None
+        log_event(
+            MODULE_SOS,
+            "EMERGENCY_CONTACT_NOTIFIED",
+            user_id=current_uid,
+            level="INFO",
+            data={"incident_id": incident["id"] if incident else None, "circle_sms": bool(circle_sms)},
+        )
+        log_event(
+            MODULE_SOS,
+            "SOS_DELIVERY_SUCCEEDED",
+            user_id=current_uid,
+            level="INFO",
+            data={"incident_id": incident["id"] if incident else None},
+        )
     except Exception as err:
         # A failed Safety Circle fan-out (e.g. Supabase unconfigured) must never fail the SOS itself.
         logger.error(f"Safety Circle dispatch failed for SOS of user {payload.user_id}: {err}")
+        log_event(
+            MODULE_SOS,
+            "EMERGENCY_CONTACT_NOTIFICATION_FAILED",
+            user_id=current_uid,
+            level="ERROR",
+            data={"incident_id": incident["id"] if incident else None, "error": str(err)},
+        )
+        log_event(
+            MODULE_SOS,
+            "SOS_DELIVERY_FAILED",
+            user_id=current_uid,
+            level="ERROR",
+            data={"incident_id": incident["id"] if incident else None, "error": str(err)},
+        )
 
     if persist_error is not None or incident is None:
         raise to_http_error(persist_error or RuntimeError("incident not created"), "record SOS incident")
@@ -298,9 +330,24 @@ def sync_incident_event(
             ),
             ensure_incident=False,
         )
+        log_event(
+            MODULE_SOS,
+            event_type,
+            user_id=current_uid,
+            level="WARN" if any(k in event_type for k in ("SOS", "CRITICAL", "TRIGGER")) else "INFO",
+            ip=client_ip(request),
+            data={"client_incident_id": payload.clientIncidentId, "step": payload.step, **(payload.stepData or {})},
+        )
         if new_status != "ACTIVE" and incident.get("status") != new_status:
             repo.update_incident_status(
                 payload.clientIncidentId, current_uid, IncidentStatusUpdate(status=new_status)
+            )
+            log_event(
+                MODULE_SOS,
+                "INCIDENT_STATUS_CHANGED",
+                user_id=current_uid,
+                ip=client_ip(request),
+                data={"client_incident_id": payload.clientIncidentId, "status": new_status},
             )
             if new_status in ("RESOLVED", "CLOSED", "CANCELLED"):
                 _push_sos_to_circle(

@@ -52,6 +52,28 @@ MODULE_LABELS = {
 }
 
 
+SENSITIVE_KEYS = frozenset({
+    "password", "token", "access_token", "refresh_token", "secret", "api_key",
+    "authorization", "credit_card", "service_account", "private_key",
+    "audio_data", "raw_audio", "audio_stream",
+})
+
+
+def sanitize_log_data(val: Any) -> Any:
+    """Recursively redact passwords, tokens, API keys and raw audio from event log payloads."""
+    if isinstance(val, dict):
+        sanitized = {}
+        for k, v in val.items():
+            if str(k).lower() in SENSITIVE_KEYS or any(s in str(k).lower() for s in ("password", "secret", "token", "api_key")):
+                sanitized[k] = "[REDACTED]"
+            else:
+                sanitized[k] = sanitize_log_data(v)
+        return sanitized
+    if isinstance(val, list):
+        return [sanitize_log_data(item) for item in val]
+    return val
+
+
 def client_ip(request: Optional[Request]) -> Optional[str]:
     """Caller IP, honouring X-Forwarded-For (first hop) behind API Gateway / a tunnel."""
     if request is None:
@@ -72,20 +94,46 @@ def log_event(
     data: Optional[Dict[str, Any]] = None,
     ip: Optional[str] = None,
 ) -> None:
+    norm_level = (level or "INFO").upper()
+    safe_data = sanitize_log_data(data or {})
+
+    # Console / process logger for observability in container / server logs
+    log_msg = f"[{MODULE_LABELS.get(module, f'M{module}')}] {event} uid={user_id or '-'} data={safe_data}"
+    if norm_level in ("ERROR", "CRITICAL"):
+        logger.error(log_msg)
+    elif norm_level == "WARN" or norm_level == "WARNING":
+        logger.warning(log_msg)
+    else:
+        logger.info(log_msg)
+
     try:
         from app.repositories.incident_repository import get_client
 
         get_client().table(TABLE).insert(
             {
                 "module": int(module),
-                "level": (level or "INFO").upper(),
+                "level": norm_level,
                 "event": str(event)[:128],
                 "user_id": user_id,
                 "actor": actor,
-                "data": data or {},
+                "data": safe_data,
                 "ip": ip,
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
         ).execute()
     except Exception as err:  # noqa: BLE001 - best effort by contract
-        logger.debug(f"system_log write skipped ({event}): {err}")
+        logger.debug(f"system_log persistence skipped/failed ({event}): {err}")
+
+
+_last_location_sample: Dict[str, float] = {}
+
+
+def should_sample_location_log(key: str, min_interval_sec: float = 30.0) -> bool:
+    """Return True if this key hasn't been sampled in the last `min_interval_sec` to avoid GPS bloat."""
+    import time
+    now = time.monotonic()
+    last = _last_location_sample.get(key, 0.0)
+    if now - last >= min_interval_sec:
+        _last_location_sample[key] = now
+        return True
+    return False
