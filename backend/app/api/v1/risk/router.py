@@ -50,3 +50,44 @@ async def get_route_score(
         return risk.route_score(risk.parse_polyline(points), at)
     except risk.RiskInputError as err:
         raise _bad(err)
+
+
+@router.get("/nearby-incidents")
+async def get_nearby_incidents(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    radius_km: float = Query(3.0, gt=0, le=risk.MAX_RADIUS_KM),
+    limit: int = Query(20, ge=1, le=100),
+    _uid: str = Depends(get_current_firebase_uid),
+):
+    """Retrieve anonymized, privacy-preserved nearby safety incidents and community reports."""
+    try:
+        items = risk.nearby_incidents(lat, lng, radius_km, limit)
+        return {
+            "incidents": items,
+            "count": len(items),
+            "lat": lat,
+            "lng": lng,
+            "radius_km": radius_km,
+        }
+    except risk.RiskInputError as err:
+        raise _bad(err)
+
+
+@router.post("/predict")
+async def post_predict(
+    payload: dict,
+    _uid: str = Depends(get_current_firebase_uid),
+):
+    """Calculate AI-assisted risk prediction with multi-factor breakdown and data confidence."""
+    try:
+        lat = float(payload.get("lat"))
+        lng = float(payload.get("lng"))
+        radius_km = float(payload.get("radius_km", 2.0))
+        at = payload.get("at")
+        return risk.predict(lat, lng, radius_km, at)
+    except (TypeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail=f"Invalid prediction request parameters: {err}")
+    except risk.RiskInputError as err:
+        raise _bad(err)
+

@@ -20,6 +20,13 @@ from app.schemas.fake_call import (
     FakeCallLogsListResponse,
 )
 
+from app.schemas.risk import (
+    RiskPredictRequest,
+    RiskPredictionResponse,
+    NearbyIncidentItem,
+    NearbyIncidentsResponse,
+)
+
 __all__ = [
     "DeviceRegisterRequest",
     "DeviceDeactivateRequest",
@@ -38,5 +45,10 @@ __all__ = [
     "FakeCallBatchCreate",
     "FakeCallLogResponse",
     "FakeCallLogsListResponse",
+    "RiskPredictRequest",
+    "RiskPredictionResponse",
+    "NearbyIncidentItem",
+    "NearbyIncidentsResponse",
 ]
+
 

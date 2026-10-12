@@ -74,6 +74,7 @@ export function SafetyScreen({
   onContacts,
   onAssistant,
   onSos,
+  onRiskZone,
 }: {
   state?: SafetyState;
   onTab?: (t: TabKey) => void;
@@ -83,6 +84,7 @@ export function SafetyScreen({
   onContacts?: () => void;
   onAssistant?: () => void;
   onSos?: () => void;
+  onRiskZone?: () => void;
 }) {
   const risk = RISK[state];
   const { contacts, refreshContacts } = useEmergencyContacts();
@@ -103,16 +105,23 @@ export function SafetyScreen({
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Risk Card */}
-        <Card style={styles.riskCard}>
-          <RiskDial score={risk.score} tone={risk.tone} />
-          <View style={styles.riskTextWrap}>
-            <Badge tone={risk.tone === "warning" ? "warning" : "success"}>{risk.label}</Badge>
-            <Text style={styles.riskHeading}>
-              {risk.tone === "warning" ? "Prefer lit roads tonight" : "This area is calm right now"}
-            </Text>
-            <Text style={styles.riskNote}>{risk.note}</Text>
-          </View>
-        </Card>
+        <Pressable
+          onPress={onRiskZone}
+          accessibilityRole="button"
+          accessibilityLabel="View Risk Zone Prediction"
+        >
+          <Card style={styles.riskCard}>
+            <RiskDial score={risk.score} tone={risk.tone} />
+            <View style={styles.riskTextWrap}>
+              <Badge tone={risk.tone === "warning" ? "warning" : "success"}>{risk.label}</Badge>
+              <Text style={styles.riskHeading}>
+                {risk.tone === "warning" ? "Prefer lit roads tonight" : "This area is calm right now"}
+              </Text>
+              <Text style={styles.riskNote}>{risk.note}</Text>
+            </View>
+            <ChevronRight size={20} color={colors.mutedForeground} />
+          </Card>
+        </Pressable>
 
         {/* Safety Mode Banner */}
         <Pressable onPress={onSafetyMode} style={styles.safetyModeCard}>
@@ -128,21 +137,26 @@ export function SafetyScreen({
 
         {/* Zones to avoid */}
         <View style={styles.section}>
-          <SectionHeader title="Zones to avoid nearby" action="Map" />
+          <SectionHeader
+            title="Zones to avoid nearby"
+            action="Map"
+            onAction={onRiskZone}
+          />
           <Card style={styles.zonesCard}>
             {CRIME_ZONES.map((z) => (
-              <ListItem
-                key={z.id}
-                icon={
-                  <Flame
-                    size={18}
-                    color={z.level === "high" ? colors.emergency : colors.warning}
-                    strokeWidth={2}
-                  />
-                }
-                title={z.name}
-                subtitle={z.detail}
-              />
+              <Pressable key={z.id} onPress={onRiskZone}>
+                <ListItem
+                  icon={
+                    <Flame
+                      size={18}
+                      color={z.level === "high" ? colors.emergency : colors.warning}
+                      strokeWidth={2}
+                    />
+                  }
+                  title={z.name}
+                  subtitle={z.detail}
+                />
+              </Pressable>
             ))}
           </Card>
         </View>

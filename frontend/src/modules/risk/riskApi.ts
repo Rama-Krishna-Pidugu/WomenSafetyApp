@@ -1,10 +1,16 @@
-/** Client for module 11 (risk zones). Aggregate, k-anonymous data only. */
-// lazy: keeps screens that merely import this module free of the auth stack at load time
+/**
+ * Client for Module 11 (Risk Zone Prediction).
+ * Provides aggregate, privacy-preserved risk assessments, contributing factors,
+ * and anonymized nearby incident feeds.
+ */
+
 const apiClient = {
   get: (...a: any[]) => require('../../api/apiClient').apiClient.get(...a),
+  post: (...a: any[]) => require('../../api/apiClient').apiClient.post(...a),
 };
 
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type RiskCategory = 'Safe Zone' | 'Moderate Risk' | 'High Risk' | 'Crime Hotspot';
 
 export interface RiskCell {
   id: string;
@@ -25,6 +31,7 @@ export interface RiskZones {
   message?: string | null;
   at: string;
   method: string;
+  sources_used?: string[];
   sources_unavailable: string[];
 }
 
@@ -35,7 +42,66 @@ export interface RiskScore {
   reasons: string[];
 }
 
-/** ISO-8601 with the device's UTC offset so the server applies the local hour (night = 21-05). */
+export interface FactorBreakdown {
+  historical_crime: {
+    sos_incidents: number;
+    behavior_alerts: number;
+    influence: string;
+  };
+  community_reports: {
+    total_reports: number;
+    report_types: Record<string, number>;
+    influence: string;
+  };
+  time_of_day: {
+    multiplier: number;
+    period: string;
+    notes: string[];
+  };
+  street_lighting: {
+    reported_dark_zones: number;
+    status: string;
+  };
+  population_density: {
+    status: string;
+    active_users_in_cell: number;
+  };
+  weather_conditions: {
+    status: string;
+    available: boolean;
+  };
+}
+
+export interface RiskPrediction {
+  lat: number;
+  lng: number;
+  score: number;
+  category: RiskCategory;
+  level: RiskLevel;
+  confidence: number;
+  insufficient_data: boolean;
+  summary: string;
+  reasons: string[];
+  factors: FactorBreakdown;
+  signals: { incidents: number; reports: number; behavior: number };
+  data_freshness: string;
+  categories_reference?: Record<string, any>;
+}
+
+export interface NearbyIncident {
+  id: string;
+  kind: string;
+  report_type: string;
+  title: string;
+  description?: string;
+  status: string;
+  approx_lat: number;
+  approx_lng: number;
+  distance_km: number;
+  created_at: string;
+}
+
+/** ISO-8601 with device's UTC offset so the server applies local hour. */
 export function localIso(d: Date): string {
   const off = -d.getTimezoneOffset();
   const sign = off >= 0 ? '+' : '-';
@@ -55,7 +121,26 @@ export const riskApi = {
   },
 
   async score(lat: number, lng: number, at?: Date): Promise<RiskScore> {
-    const res = await apiClient.get('/api/v1/risk/score', { params: { lat, lng, at: at ? localIso(at) : undefined } });
+    const res = await apiClient.get('/api/v1/risk/score', {
+      params: { lat, lng, at: at ? localIso(at) : undefined },
+    });
     return res.data;
+  },
+
+  async predict(lat: number, lng: number, radiusKm = 2.0, at?: Date): Promise<RiskPrediction> {
+    const res = await apiClient.post('/api/v1/risk/predict', {
+      lat,
+      lng,
+      radius_km: radiusKm,
+      at: at ? localIso(at) : undefined,
+    });
+    return res.data;
+  },
+
+  async getNearbyIncidents(lat: number, lng: number, radiusKm = 3.0, limit = 20): Promise<NearbyIncident[]> {
+    const res = await apiClient.get('/api/v1/risk/nearby-incidents', {
+      params: { lat, lng, radius_km: radiusKm, limit },
+    });
+    return res.data?.incidents || [];
   },
 };

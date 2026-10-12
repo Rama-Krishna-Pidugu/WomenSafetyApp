@@ -1,5 +1,6 @@
 import { FakeCallScreen } from "../screens/FakeCallScreen";
 import { IncomingCallScreen } from "../screens/IncomingCallScreen";
+import { RiskMapScreen } from "../modules/risk/RiskMapScreen";
 import { listenForFakeCallTaps } from "../services/fakeCallScheduler";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
@@ -126,6 +127,7 @@ export type RootStackParamList = {
     destinationLat?: number;
     destinationLng?: number;
   } | undefined;
+  RiskZone: { lat?: number; lng?: number } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -398,6 +400,7 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
       onAssistant={() => navigation.navigate("Assistant")}
       onQuickAction={(action: string) => {
         if (action === "Safe Route") navigation.navigate("SafeRoute");
+        else if (action === "Risk Zones") navigation.navigate("RiskZone");
         else if (action === "Live Map") navigation.navigate("SafeRoute");
         else if (action === "Share Live") navigation.navigate("FamilyLiveTracking", {});
         else if (action === "Nearby Help") navigation.navigate("NearbyHelp");
@@ -432,6 +435,7 @@ function SafetyRouteScreen({ navigation }: P<"Safety">) {
       onContacts={() => navigation.navigate("Profile")}
       onAssistant={() => navigation.navigate("Assistant")}
       onSos={() => navigation.navigate("Sos", { state: "active" })}
+      onRiskZone={() => navigation.navigate("RiskZone")}
     />
   );
 }
@@ -644,6 +648,16 @@ function FakeCallRouteScreen({ navigation }: P<"FakeCall">) {
   return <FakeCallScreen onBack={() => navigation.goBack()} />;
 }
 
+function RiskZoneRouteScreen({ navigation, route }: P<"RiskZone">) {
+  return (
+    <RiskMapScreen
+      initialLat={route.params?.lat}
+      initialLng={route.params?.lng}
+      onBack={() => navigation.goBack()}
+    />
+  );
+}
+
 function IncomingCallRouteScreen({ route, navigation }: P<"IncomingCall">) {
   return <IncomingCallScreen routeParams={route.params} onEnd={() => navigation.goBack()} />;
 }
@@ -845,6 +859,7 @@ function MobileApp() {
         <Stack.Screen name="VoiceTraining" component={VoiceTrainingScreen} />
         <Stack.Screen name="FakeCall" component={FakeCallRouteScreen} />
         <Stack.Screen name="IncomingCall" component={IncomingCallRouteScreen} />
+        <Stack.Screen name="RiskZone" component={RiskZoneRouteScreen} />
       </Stack.Navigator>
       {/* Rendered after the navigator so it paints above every screen (Android + iOS). */}
       <SafetyPhotoNotice />

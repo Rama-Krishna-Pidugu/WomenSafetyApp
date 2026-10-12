@@ -44,6 +44,7 @@ export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
 const QUICK_ACTIONS = [
   { label: "Safe Route", icon: RouteIcon },
+  { label: "Risk Zones", icon: AlertTriangle },
   { label: "Live Map", icon: Map },
   { label: "Share Live", icon: Share2 },
   { label: "Nearby Help", icon: ShieldCheck },
