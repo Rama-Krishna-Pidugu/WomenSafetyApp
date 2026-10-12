@@ -29,6 +29,7 @@ import {
 } from "lucide-react-native";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, gradientBrand, radii } from "../theme/tokens";
 import { Card } from "../components/ds/Card";
 import { SectionHeader } from "../components/ds/SectionHeader";
@@ -45,6 +46,7 @@ export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
 const QUICK_ACTIONS = [
   { label: "Safe Route", icon: RouteIcon },
+  { label: "Risk Zones", icon: AlertTriangle },
   { label: "Live Map", icon: Map },
   { label: "Share Live", icon: Share2 },
   { label: "Nearby Help", icon: ShieldCheck },
@@ -135,6 +137,7 @@ export function HomeScreen({
 }) {
   const [pressed, setPressed] = useState(false);
   const loading = state === "loading";
+  const insets = useSafeAreaInsets();
 
   // ── Profile User Name & Initials lookup ─────────────────────
   const [userName, setUserName] = useState<string>("User");
@@ -267,7 +270,7 @@ export function HomeScreen({
         onCancel={handleCountdownCancel}
       />
 
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: Math.max((insets?.top ?? 0) + 4, 16) }]}>
         <LinearGradient colors={gradientBrand as unknown as [string, string, ...string[]]} style={styles.avatar}>
           <Text style={styles.avatarText}>{userInitials}</Text>
         </LinearGradient>

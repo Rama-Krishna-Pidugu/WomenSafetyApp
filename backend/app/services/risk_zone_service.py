@@ -37,9 +37,16 @@ CACHE_TTL_SECONDS = 600
 CACHE_MAX_ENTRIES = 64
 ROW_LIMIT = 5000
 
+CATEGORIES = (
+    (25.0, "Safe Zone", "LOW"),
+    (50.0, "Moderate Risk", "MEDIUM"),
+    (75.0, "High Risk", "HIGH"),
+    (100.0, "Crime Hotspot", "CRITICAL"),
+)
 LEVELS = ((25, "LOW"), (50, "MEDIUM"), (75, "HIGH"), (101, "CRITICAL"))
 
 INCIDENT_WEIGHT = 3.0
+
 REPORT_WEIGHTS = {
     "assault": 5.0, "stalking": 4.0, "harassment": 3.5, "theft": 3.0,
     "suspicious_person": 2.0, "unsafe_location": 2.0,
@@ -47,6 +54,8 @@ REPORT_WEIGHTS = {
 DEFAULT_REPORT_WEIGHT = 2.0
 REVIEWED_BOOST = 1.3               # a report the safety team reviewed counts as corroborated
 BEHAVIOR_WEIGHT = 1.5
+MAX_USER_CELL_WEIGHT = 8.0         # prevent single user from dominating or artificially inflating cell risk
+
 
 _cache: Dict[Tuple, Tuple[float, Dict[str, Any]]] = {}
 _cache_lock = threading.Lock()
@@ -109,6 +118,15 @@ def level_for(score: float) -> str:
         if score < limit:
             return name
     return "CRITICAL"
+
+
+def category_for(score: float) -> str:
+    """Return the mutually exclusive risk category name."""
+    for limit, cat_name, _ in CATEGORIES:
+        if score < limit:
+            return cat_name
+    return "Crime Hotspot"
+
 
 
 def time_factors(at: datetime) -> Tuple[float, float, List[str]]:
@@ -249,16 +267,25 @@ def _aggregate(bbox, now: datetime) -> Dict[str, Any]:
         age_days = max((now - ev["when"]).total_seconds() / 86400.0, 0.0)
         if age_days > WINDOW_DAYS:
             continue
+        u = ev["user"]
         c = cells.setdefault(cell_of(ev["lat"], ev["lng"]), {
             "raw": 0.0, "users": set(), "incident": 0, "report": 0, "behavior": 0, "types": {}, "recent30": 0,
+            "_user_weights": {},
         })
-        c["raw"] += ev["weight"] * 0.5 ** (age_days / HALF_LIFE_DAYS)
-        c["users"].add(ev["user"])
+        user_current = c["_user_weights"].get(u, 0.0)
+        allowed = max(0.0, MAX_USER_CELL_WEIGHT - user_current)
+        effective_weight = min(ev["weight"], allowed)
+        if effective_weight > 0:
+            c["_user_weights"][u] = user_current + effective_weight
+            c["raw"] += effective_weight * 0.5 ** (age_days / HALF_LIFE_DAYS)
+        c["users"].add(u)
+
         c[ev["kind"]] += 1
         if ev.get("sub"):
             c["types"][ev["sub"]] = c["types"].get(ev["sub"], 0) + 1
         if age_days <= 30:
             c["recent30"] += 1
+
 
     result = {"cells": cells, "used": used, "missing": missing, "has_events": bool(events), "computed_at": now.isoformat()}
     with _cache_lock:
@@ -421,3 +448,173 @@ def route_score(points: List[Tuple[float, float]], at: Optional[str] = None, now
         "coverage": round(covered / len(samples), 2), "insufficient_data": False, "samples": len(samples),
         "hotspots": [{"cell_id": t["cell_id"], "score": t["score"], "level": t["level"], "reasons": t["reasons"]} for t in top],
     }
+
+
+def calculate_confidence(
+    users_count: int,
+    recent30_count: int,
+    total_events: int,
+    sources_used: List[str],
+    sources_missing: List[str],
+) -> float:
+    """Calculate data confidence / completeness percentage (0.0 to 100.0%).
+    Reflects the reliability, freshness, and diversity of contributing inputs.
+    """
+    if users_count < K_ANON or total_events == 0:
+        return 0.0
+    u_score = min(users_count / 6.0, 1.0) * 45.0
+    r_score = min(recent30_count / max(total_events, 1), 1.0) * 25.0
+    s_score = (len(sources_used) / max(len(sources_used) + len(sources_missing), 1)) * 20.0
+    return round(min(u_score + r_score + s_score, 90.0), 1)
+
+
+def nearby_incidents(lat: float, lng: float, radius_km: float = 3.0, limit: int = 20) -> List[Dict[str, Any]]:
+    """Returns anonymized nearby safety reports and incidents within radius_km.
+    Preserves privacy: reporter identities, user IDs, and exact coordinates are NEVER returned.
+    Coordinates are rounded to 3 decimal places (~110m).
+    """
+    check_point(lat, lng)
+    radius_km = min(max(radius_km, 0.1), MAX_RADIUS_KM)
+    bbox = _bbox_around(lat, lng, radius_km)
+    since = (datetime.now(timezone.utc) - timedelta(days=WINDOW_DAYS)).isoformat()
+    results: List[Dict[str, Any]] = []
+
+    try:
+        from app.repositories.incident_repository import get_client
+        rows = (
+            get_client().table("crowd_reports")
+            .select("id,report_type,description,lat,lng,status,created_at")
+            .gte("lat", bbox[0]).lte("lat", bbox[2])
+            .gte("lng", bbox[1]).lte("lng", bbox[3])
+            .gte("created_at", since)
+            .order("created_at", desc=True)
+            .limit(limit * 2)
+            .execute().data or []
+        )
+        for r in rows:
+            rlat, rlng = _num(r.get("lat")), _num(r.get("lng"))
+            if rlat is None or rlng is None:
+                continue
+            dist = haversine_km(lat, lng, rlat, rlng)
+            if dist <= radius_km:
+                desc = str(r.get("description") or "").strip()
+                cleaned_desc = desc[:140] if desc else None
+                results.append({
+                    "id": str(r.get("id")),
+                    "kind": "report",
+                    "report_type": str(r.get("report_type") or "unsafe_location"),
+                    "title": str(r.get("report_type") or "").replace("_", " ").title(),
+                    "description": cleaned_desc,
+                    "status": str(r.get("status") or "pending"),
+                    "approx_lat": round(rlat, 3),
+                    "approx_lng": round(rlng, 3),
+                    "distance_km": round(dist, 2),
+                    "created_at": str(r.get("created_at")),
+                })
+    except Exception as err:
+        logger.warning(f"risk: nearby_incidents crowd_reports query failed: {err}")
+
+    results.sort(key=lambda x: (x["distance_km"], x["created_at"]))
+    return results[:limit]
+
+
+def predict(
+    lat: float,
+    lng: float,
+    radius_km: float = 2.0,
+    at: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Comprehensive AI-assisted risk prediction for a location.
+    Evaluates historical crime, community reports, time-of-day priors,
+    lighting indicators, population activity, and data confidence.
+    """
+    check_point(lat, lng)
+    now = now or datetime.now(timezone.utc)
+    when = parse_at(at, now)
+
+    agg = _aggregate(_bbox_around(lat, lng, radius_km), now)
+    tod, dow, notes = time_factors(when)
+    point_data = _score_in(agg, lat, lng, tod, dow, notes)
+    score_val = float(point_data["score"])
+    cat_name = category_for(score_val)
+    level_code = point_data["level"]
+
+    cell_key = cell_of(lat, lng)
+    cell_info = agg["cells"].get(cell_key, {
+        "raw": 0.0, "users": set(), "incident": 0, "report": 0, "behavior": 0, "types": {}, "recent30": 0,
+    })
+    total_events = cell_info["incident"] + cell_info["report"] + cell_info["behavior"]
+    confidence_pct = calculate_confidence(
+        len(cell_info["users"]), cell_info["recent30"], total_events, agg["used"], agg["missing"]
+    ) if not point_data["insufficient_data"] else 0.0
+
+    lighting_reports = cell_info["types"].get("unsafe_location", 0)
+
+    factors = {
+        "historical_crime": {
+            "sos_incidents": cell_info["incident"],
+            "behavior_alerts": cell_info["behavior"],
+            "influence": "Elevated" if cell_info["incident"] > 0 else "Low/None",
+        },
+        "community_reports": {
+            "total_reports": cell_info["report"],
+            "report_types": cell_info["types"],
+            "influence": "Elevated" if cell_info["report"] > 1 else "Normal",
+        },
+        "time_of_day": {
+            "multiplier": tod,
+            "period": "Night" if tod >= 1.4 else ("Evening" if tod >= 1.2 else "Day"),
+            "notes": notes,
+        },
+        "street_lighting": {
+            "reported_dark_zones": lighting_reports,
+            "status": "Community-reported lighting concerns" if lighting_reports > 0 else "No lighting warnings logged",
+        },
+        "population_density": {
+            "status": "Estimated from community interaction density",
+            "active_users_in_cell": len(cell_info["users"]),
+        },
+        "weather_conditions": {
+            "status": "Unavailable - Live weather service not configured",
+            "available": False,
+        },
+    }
+
+    if point_data["insufficient_data"]:
+        summary_text = (
+            "Insufficient community safety data in this area (fewer than 3 independent reports). "
+            "This does not guarantee that the area is safe. Stay alert and share your route."
+        )
+    elif score_val >= 75.0:
+        summary_text = "Crime Hotspot: Multiple severe safety incidents or dense verified reports concentrated in this area."
+    elif score_val >= 50.0:
+        summary_text = "High Risk: Significant safety concerns recorded, amplified during current hours."
+    elif score_val >= 25.0:
+        summary_text = "Moderate Risk: Occasional community reports or caution warranted after dark."
+    else:
+        summary_text = "Safe Zone: Relatively low incident history reported by community members."
+
+    return {
+        **_meta(agg, when),
+        "lat": lat,
+        "lng": lng,
+        "score": score_val,
+        "category": cat_name,
+        "level": level_code,
+        "confidence": confidence_pct,
+        "insufficient_data": point_data["insufficient_data"],
+        "summary": summary_text,
+        "explanation": summary_text,
+        "reasons": point_data["reasons"],
+        "factors": factors,
+        "signals": point_data["signals"],
+        "data_freshness": now.isoformat(),
+        "categories_reference": {
+            "Safe Zone": {"range": "0-24", "color": "#22c55e", "level": "LOW"},
+            "Moderate Risk": {"range": "25-49", "color": "#f59e0b", "level": "MEDIUM"},
+            "High Risk": {"range": "50-74", "color": "#f97316", "level": "HIGH"},
+            "Crime Hotspot": {"range": "75-100", "color": "#dc2626", "level": "CRITICAL"},
+        },
+    }
+

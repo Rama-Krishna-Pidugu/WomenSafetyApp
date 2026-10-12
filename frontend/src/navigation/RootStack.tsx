@@ -1,5 +1,7 @@
 import { FakeCallScreen } from "../screens/FakeCallScreen";
 import { IncomingCallScreen } from "../screens/IncomingCallScreen";
+import { RiskMapScreen } from "../modules/risk/RiskMapScreen";
+import { listenForFakeCallTaps } from "../services/fakeCallScheduler";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { NavigationContainer, useNavigationContainerRef } from "@react-navigation/native";
@@ -89,7 +91,7 @@ export type RootStackParamList = {
   Permissions: undefined;
   Home: undefined;
   FakeCall: undefined;
-  IncomingCall: undefined;
+  IncomingCall: { callerName?: string; phoneNumber?: string; ringtone?: string; sessionId?: string } | undefined;
   Safety: undefined;
   SafetyMode: undefined;
   History: undefined;
@@ -130,6 +132,7 @@ export type RootStackParamList = {
     destinationLng?: number;
     role?: "viewer" | "sender";
   } | undefined;
+  RiskZone: { lat?: number; lng?: number } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -423,6 +426,7 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
       onAssistant={() => navigation.navigate("Assistant")}
       onQuickAction={(action: string) => {
         if (action === "Safe Route") navigation.navigate("SafeRoute");
+        else if (action === "Risk Zones") navigation.navigate("RiskZone");
         else if (action === "Live Map") navigation.navigate("SafeRoute");
         else if (action === "Share Live") {
           // Reuse the running share (e.g. an SOS stream) or start a real one: never a demo session.
@@ -465,6 +469,7 @@ function SafetyRouteScreen({ navigation }: P<"Safety">) {
       onContacts={() => navigation.navigate("Profile")}
       onAssistant={() => navigation.navigate("Assistant")}
       onSos={() => startSosFromButton(navigation)}
+      onRiskZone={() => navigation.navigate("RiskZone")}
     />
   );
 }
@@ -687,8 +692,18 @@ function FakeCallRouteScreen({ navigation }: P<"FakeCall">) {
   return <FakeCallScreen onBack={() => navigation.goBack()} />;
 }
 
-function IncomingCallRouteScreen({ navigation }: P<"IncomingCall">) {
-  return <IncomingCallScreen />;
+function RiskZoneRouteScreen({ navigation, route }: P<"RiskZone">) {
+  return (
+    <RiskMapScreen
+      initialLat={route.params?.lat}
+      initialLng={route.params?.lng}
+      onBack={() => navigation.goBack()}
+    />
+  );
+}
+
+function IncomingCallRouteScreen({ route, navigation }: P<"IncomingCall">) {
+  return <IncomingCallScreen routeParams={route.params} onEnd={() => navigation.goBack()} />;
 }
 
 function FamilyLiveTrackingRouteScreen({ navigation, route }: P<"FamilyLiveTracking">) {
@@ -827,10 +842,20 @@ function MobileApp() {
           navigationRef.navigate("Sos", { state: "active" });
         } else if (action === "LIVE_LOCATION") {
           navigationRef.navigate("Home");
+        } else if (action === "FAKE_CALL") {
+          navigationRef.navigate("IncomingCall");
         }
       }
     });
-    return () => subscription.remove();
+    const unsubNotificationTaps = listenForFakeCallTaps(() => {
+      if (navigationRef.isReady()) {
+        navigationRef.navigate("IncomingCall");
+      }
+    });
+    return () => {
+      subscription.remove();
+      unsubNotificationTaps();
+    };
   }, [navigationRef]);
 
   let prefixes = ["aegis://", "aegiswomensafety://"];
@@ -922,6 +947,7 @@ function MobileApp() {
         <Stack.Screen name="VoiceTraining" component={VoiceTrainingScreen} />
         <Stack.Screen name="FakeCall" component={FakeCallRouteScreen} />
         <Stack.Screen name="IncomingCall" component={IncomingCallRouteScreen} />
+        <Stack.Screen name="RiskZone" component={RiskZoneRouteScreen} />
       </Stack.Navigator>
       {/* Rendered after the navigator so it paints above every screen (Android + iOS). */}
       <SafetyPhotoNotice />

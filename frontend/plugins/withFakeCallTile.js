@@ -55,7 +55,7 @@ function withFakeCallVoiceClips(config) {
       if (!fs.existsSync(srcDir)) return config;
       fs.mkdirSync(destDir, { recursive: true });
       for (const file of fs.readdirSync(srcDir)) {
-        if (/^fc_voice_[a-z]+\.(wav|ogg|mp3)$/.test(file)) {
+        if (/^(fc_voice_[a-z]+|ringtone_[a-z]+)\.(wav|ogg|mp3)$/.test(file)) {
           fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
         }
       }

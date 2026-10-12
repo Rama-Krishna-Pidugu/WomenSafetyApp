@@ -345,8 +345,8 @@ class FakeCallActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        incomingActionsLayout.addView(roundAction("✆", "Decline", "#EF4444", 135f) { endCall() })
-        incomingActionsLayout.addView(roundAction("✆", "Accept", "#22C55E") { acceptCall() })
+        incomingActionsLayout.addView(roundAction("✕", "Decline", "#DC2626") { endCall() })
+        incomingActionsLayout.addView(roundAction("📞", "Accept", "#16A34A") { acceptCall() })
         rootLayout.addView(incomingActionsLayout)
 
         // In call: mute / keypad / speaker, then end
@@ -387,7 +387,7 @@ class FakeCallActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        endRow.addView(roundAction("✆", "End", "#EF4444", 135f) { endCall() })
+        endRow.addView(roundAction("✕", "End", "#DC2626") { endCall() })
         activeActionsLayout.addView(endRow)
         rootLayout.addView(activeActionsLayout)
 

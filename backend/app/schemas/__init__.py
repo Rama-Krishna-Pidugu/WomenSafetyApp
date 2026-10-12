@@ -13,6 +13,20 @@ from app.schemas.emergency import (
 from app.schemas.user import UserCreate, UserResponse
 from app.schemas.health import HealthCheckResponse
 
+from app.schemas.fake_call import (
+    FakeCallEventCreate,
+    FakeCallBatchCreate,
+    FakeCallLogResponse,
+    FakeCallLogsListResponse,
+)
+
+from app.schemas.risk import (
+    RiskPredictRequest,
+    RiskPredictionResponse,
+    NearbyIncidentItem,
+    NearbyIncidentsResponse,
+)
+
 __all__ = [
     "DeviceRegisterRequest",
     "DeviceDeactivateRequest",
@@ -27,4 +41,14 @@ __all__ = [
     "UserCreate",
     "UserResponse",
     "HealthCheckResponse",
+    "FakeCallEventCreate",
+    "FakeCallBatchCreate",
+    "FakeCallLogResponse",
+    "FakeCallLogsListResponse",
+    "RiskPredictRequest",
+    "RiskPredictionResponse",
+    "NearbyIncidentItem",
+    "NearbyIncidentsResponse",
 ]
+
+

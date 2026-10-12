@@ -1,12 +1,28 @@
 import type { ReactNode } from "react";
-import { View, Text, StyleSheet } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import { colors } from "../../theme/tokens";
 
-export function SectionHeader({ title, action }: { title: string; action?: ReactNode }) {
+export function SectionHeader({
+  title,
+  action,
+  onAction,
+}: {
+  title: string;
+  action?: ReactNode;
+  onAction?: () => void;
+}) {
   return (
     <View style={styles.row}>
       <Text style={styles.title}>{title}</Text>
-      {action ? <Text style={styles.action}>{action}</Text> : null}
+      {action ? (
+        onAction ? (
+          <Pressable onPress={onAction} hitSlop={8} accessibilityRole="button">
+            <Text style={styles.action}>{action}</Text>
+          </Pressable>
+        ) : (
+          <Text style={styles.action}>{action}</Text>
+        )
+      ) : null}
     </View>
   );
 }

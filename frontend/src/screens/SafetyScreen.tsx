@@ -80,6 +80,7 @@ export function SafetyScreen({
   onContacts,
   onAssistant,
   onSos,
+  onRiskZone,
 }: {
   state?: SafetyState;
   onTab?: (t: TabKey) => void;
@@ -89,6 +90,7 @@ export function SafetyScreen({
   onContacts?: () => void;
   onAssistant?: () => void;
   onSos?: () => void;
+  onRiskZone?: () => void;
 }) {
   const [risk, setRisk] = useState<RiskView>({ status: "loading" });
   const [zones, setZones] = useState<ZoneRow[]>([]);
@@ -186,6 +188,7 @@ export function SafetyScreen({
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Risk Card */}
+        <Pressable onPress={onRiskZone} accessibilityRole="button" accessibilityLabel="View Risk Zone Prediction">
         <Card style={styles.riskCard}>
           {risk.status === "ready" && !risk.insufficient ? (
             <>
@@ -217,6 +220,7 @@ export function SafetyScreen({
             </View>
           )}
         </Card>
+        </Pressable>
 
         {/* Safety Mode Banner */}
         <Pressable onPress={onSafetyMode} style={styles.safetyModeCard}>
@@ -232,11 +236,15 @@ export function SafetyScreen({
 
         {/* Zones to avoid */}
         <View style={styles.section}>
-          <SectionHeader title="Zones to avoid nearby" action="Map" />
+          <SectionHeader
+            title="Zones to avoid nearby"
+            action="Map"
+            onAction={onRiskZone}
+          />
           <Card style={styles.zonesCard}>
             {zones.map((z) => (
+              <Pressable key={z.id} onPress={onRiskZone}>
               <ListItem
-                key={z.id}
                 icon={
                   <Flame
                     size={18}
@@ -247,6 +255,7 @@ export function SafetyScreen({
                 title={z.name}
                 subtitle={z.detail}
               />
+              </Pressable>
             ))}
             {zones.length === 0 ? <ListItem title={zonesNote ?? "Checking your area"} /> : null}
           </Card>

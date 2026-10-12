@@ -1,16 +1,19 @@
 jest.setTimeout(15000);
 
-// The real SDK needs the RNSentry native module, which does not exist under Jest.
-jest.mock("@sentry/react-native", () => ({
-  init: jest.fn(),
-  wrap: (component) => component,
-  captureException: jest.fn(),
-  captureMessage: jest.fn(),
-  addBreadcrumb: jest.fn(),
-  reactNavigationIntegration: jest.fn(() => ({ registerNavigationContainer: jest.fn() })),
-  withScope: jest.fn((callback) => callback({ setExtras: jest.fn(), setTag: jest.fn() })),
-  ErrorBoundary: ({ children }) => children,
-}));
+jest.mock(
+  "@sentry/react-native",
+  () => ({
+    init: jest.fn(),
+    wrap: (component) => component,
+    captureException: jest.fn(),
+    captureMessage: jest.fn(),
+    addBreadcrumb: jest.fn(),
+    reactNavigationIntegration: jest.fn(() => ({ registerNavigationContainer: jest.fn() })),
+    withScope: jest.fn((callback) => callback({ setExtras: jest.fn(), setTag: jest.fn() })),
+    ErrorBoundary: ({ children }) => children,
+  }),
+  { virtual: true }
+);
 
 jest.mock(
   "expo-contacts",
@@ -200,21 +203,30 @@ beforeEach(() => {
   global.fetch = jest.fn().mockRejectedValue(new Error("Network unavailable in tests"));
 });
 
-// Native media modules: provide inert defaults; individual tests override as needed.
-jest.mock("expo-audio", () => ({
-  AudioModule: {
-    AudioRecorder: jest.fn().mockImplementation(() => ({
-      uri: null,
-      prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
-      record: jest.fn(),
-      stop: jest.fn().mockResolvedValue(undefined),
-      getStatus: jest.fn().mockReturnValue({ durationMillis: 0 }),
+jest.mock(
+  "expo-audio",
+  () => ({
+    AudioModule: {
+      AudioRecorder: jest.fn().mockImplementation(() => ({
+        uri: null,
+        prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
+        record: jest.fn(),
+        stop: jest.fn().mockResolvedValue(undefined),
+        getStatus: jest.fn().mockReturnValue({ durationMillis: 0 }),
+      })),
+    },
+    RecordingPresets: { HIGH_QUALITY: {}, LOW_QUALITY: {} },
+    requestRecordingPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
+    setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+    createAudioPlayer: jest.fn(() => ({
+      loop: false,
+      play: jest.fn(),
+      pause: jest.fn(),
+      remove: jest.fn(),
     })),
-  },
-  RecordingPresets: { HIGH_QUALITY: {}, LOW_QUALITY: {} },
-  requestRecordingPermissionsAsync: jest.fn().mockResolvedValue({ granted: true }),
-  setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
-}));
+  }),
+  { virtual: true }
+);
 
 jest.mock("expo-camera", () => ({
   Camera: {
@@ -224,3 +236,20 @@ jest.mock("expo-camera", () => ({
   CameraView: "CameraView",
   useCameraPermissions: jest.fn().mockReturnValue([{ granted: true }, jest.fn(), jest.fn()]),
 }));
+
+jest.mock(
+  "expo-crypto",
+  () => ({
+    getRandomValues: (arr) => require("crypto").getRandomValues(arr),
+    randomUUID: () => require("crypto").randomUUID(),
+    digestStringAsync: jest.fn().mockResolvedValue("mocked_digest"),
+    digest: jest.fn().mockResolvedValue(new ArrayBuffer(32)),
+    CryptoDigestAlgorithm: {
+      SHA1: "SHA-1",
+      SHA256: "SHA-256",
+      SHA384: "SHA-384",
+      SHA512: "SHA-512",
+    },
+  }),
+  { virtual: true }
+);
