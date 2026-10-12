@@ -1,12 +1,8 @@
 name: Deploy Backend to Lambda
 
-# Auto-deploys when backend code lands on main or Integration; can also be run by hand from any branch.
+# Manual deploys only: Actions -> "Deploy Backend to Lambda" -> Run workflow, then pick the branch.
+# Nothing deploys on push. Tests (ci.yml and the test job below) still run before any deploy.
 on:
-  push:
-    branches: [main, Integration]
-    paths:
-      - "backend/**"
-      - ".github/workflows/deploy-backend-lambda.yml"
   workflow_dispatch: {}
 
 permissions:
@@ -27,6 +23,7 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,6 +46,7 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,3 +99,14 @@ jobs:
             --cli-binary-format raw-in-base64-out --payload file://payload.json out.json > /dev/null
           cat out.json
           python3 -c "import json,sys; sys.exit(0 if json.load(open('out.json')).get('statusCode') == 200 else 1)"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Backend deploy"
+            echo "- Commit: \`${{ github.sha }}\` on \`${{ github.ref_name }}\`"
+            echo "- Image: \`$ECR_REPOSITORY:${{ github.sha }}\`"
+            echo "- Result: \`${{ job.status }}\`"
+            echo "- Reminder: apply any new database/schema/*.sql migrations in Supabase; they are not run by this pipeline."
+          } >> "$GITHUB_STEP_SUMMARY"
