@@ -22,6 +22,7 @@ import {
 import { useNavigation } from "@react-navigation/native";
 import { soundService } from "../services/soundService";
 import { fakeCallService } from "../services/fakeCallService";
+import { fakeCallLogger } from "../services/fakeCallLogger";
 import { FakeCallConfig } from "../types/fakeCall";
 
 interface IncomingCallScreenProps {
@@ -29,9 +30,11 @@ interface IncomingCallScreenProps {
     callerName?: string;
     phoneNumber?: string;
     ringtone?: string;
+    sessionId?: string;
   };
   onEnd?: () => void;
 }
+
 
 const KEYPAD_KEYS = [
   ["1", "2", "3"],
@@ -70,6 +73,14 @@ export function IncomingCallScreen({ routeParams, onEnd }: IncomingCallScreenPro
   const activeCallerName = routeParams?.callerName || config?.callerName || "Mom";
   const activePhoneNumber = routeParams?.phoneNumber || config?.phoneNumber || "+91 98765 43210";
   const activeRingtone = routeParams?.ringtone || config?.ringtone || "Marimba";
+
+  // Log incoming fake call displayed once on mount / parameter update
+  useEffect(() => {
+    if (routeParams?.sessionId) {
+      fakeCallLogger.setSessionId(routeParams.sessionId);
+    }
+    fakeCallLogger.logIncomingDisplayed(activeCallerName, routeParams?.sessionId);
+  }, [activeCallerName, routeParams?.sessionId]);
 
   // Ringtone and Vibration lifecycle during incoming state
   useEffect(() => {
@@ -120,18 +131,25 @@ export function IncomingCallScreen({ routeParams, onEnd }: IncomingCallScreenPro
 
   const handleAcceptCall = async () => {
     console.log(`[IncomingCallScreen] User answered call. Stopping ringtone, starting voice for: "${activeCallerName}"`);
+    fakeCallLogger.logAnswered(activeCallerName, routeParams?.sessionId);
     await soundService.stopRingtone();
     Vibration.cancel();
     setCallStatus("active");
     if (config?.autoPlayVoice !== false) {
-      soundService.playVoice(activeCallerName);
+      if (routeParams?.sessionId) {
+        soundService.playVoice(activeCallerName, routeParams.sessionId);
+      } else {
+        soundService.playVoice(activeCallerName);
+      }
     } else {
+
       console.log("[IncomingCallScreen] autoPlayVoice is disabled in settings; voice playback skipped.");
     }
   };
 
   const handleFinishCall = async () => {
     console.log("[IncomingCallScreen] User ended/declined call. Stopping ringtone and voice.");
+    fakeCallLogger.logEnded(activeCallerName, routeParams?.sessionId, { durationSeconds });
     await soundService.stopRingtone();
     await soundService.stopVoice();
     Vibration.cancel();
@@ -142,6 +160,7 @@ export function IncomingCallScreen({ routeParams, onEnd }: IncomingCallScreenPro
       navigation.goBack();
     }
   };
+
 
   const formatTimer = (totalSeconds: number) => {
     const mins = Math.floor(totalSeconds / 60);

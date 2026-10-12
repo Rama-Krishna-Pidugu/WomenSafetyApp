@@ -31,6 +31,7 @@ MODULE_NOTIFICATIONS = 14
 MODULE_FACE = 22
 MODULE_PROFILE = 23
 MODULE_PRIVACY = 24
+MODULE_FAKE_CALL = 25
 
 # First path segment under /api/v1 -> module number (used by the request audit middleware).
 PATH_MODULES = {
@@ -40,6 +41,7 @@ PATH_MODULES = {
     "journeys": MODULE_JOURNEY, "admin": MODULE_ADMIN, "reports": MODULE_REPORTS,
     "safety-circle": MODULE_SAFETY_CIRCLE, "notifications": MODULE_NOTIFICATIONS,
     "devices": MODULE_NOTIFICATIONS, "face": MODULE_FACE, "users": MODULE_PROFILE, "me": MODULE_PRIVACY, "risk": MODULE_RISK,
+    "fake-call": MODULE_FAKE_CALL,
 }
 
 MODULE_LABELS = {
@@ -49,7 +51,9 @@ MODULE_LABELS = {
     MODULE_EVIDENCE: "Photos, video & audio", MODULE_BEHAVIOR: "Safety monitoring", MODULE_JOURNEY: "Safe journey",
     MODULE_ADMIN: "Safety team access", MODULE_WATCHDOG: "Safe journey", MODULE_FACE: "Face verification",
     MODULE_PROFILE: "Profile", MODULE_PRIVACY: "Privacy", MODULE_RISK: "Risk zones",
+    MODULE_FAKE_CALL: "Fake call generator",
 }
+
 
 
 SENSITIVE_KEYS = frozenset({

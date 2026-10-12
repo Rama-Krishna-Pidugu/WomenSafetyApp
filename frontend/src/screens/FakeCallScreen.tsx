@@ -27,7 +27,9 @@ import { colors, radii } from "../theme/tokens";
 import { NavBar } from "../components/ds/NavBar";
 import { Card } from "../components/ds/Card";
 import { fakeCallService } from "../services/fakeCallService";
+import { fakeCallLogger } from "../services/fakeCallLogger";
 import { FakeCallConfig, FakeCallReadiness } from "../types/fakeCall";
+
 
 const DELAY_OPTIONS = [
   { label: "Instant", seconds: 0 },
@@ -120,19 +122,24 @@ export function FakeCallScreen({
     await fakeCallService.saveConfig(newConfig);
   };
 
-  const openIncomingCallScreen = () => {
+  const openIncomingCallScreen = (sessionId?: string) => {
     if (!config) return;
+    const sid = sessionId || fakeCallLogger.getActiveSessionId();
     if (navigation?.navigate) {
       navigation.navigate("IncomingCall", {
         callerName: config.callerName,
         phoneNumber: config.phoneNumber,
         ringtone: config.ringtone,
+        sessionId: sid,
       });
     }
   };
 
   const handleCancelScheduledCall = async () => {
     setScheduledCountdown(null);
+    if (config) {
+      fakeCallLogger.logCancelled(config.callerName);
+    }
     await fakeCallService.cancelScheduledFakeCall();
     Alert.alert("Fake Call Cancelled", "The scheduled fake call has been cancelled.");
   };
@@ -140,10 +147,14 @@ export function FakeCallScreen({
   const runCall = async () => {
     if (!config) return;
     const delay = config.delaySeconds ?? (config.delayMinutes ? config.delayMinutes * 60 : 0);
+    const sessionId = fakeCallLogger.startNewSession();
     if (delay <= 0) {
+      fakeCallLogger.logScheduled(config.callerName, 0, sessionId);
       await fakeCallService.triggerImmediateFakeCall();
-      openIncomingCallScreen();
+      openIncomingCallScreen(sessionId);
     } else {
+      fakeCallLogger.logScheduled(config.callerName, delay, sessionId);
+      fakeCallLogger.logCountdownStarted(config.callerName, delay, sessionId);
       await fakeCallService.scheduleFakeCall(delay);
       setScheduledCountdown(delay);
       const displayTime = delay >= 60 ? `${Math.floor(delay / 60)} minute(s)` : `${delay} seconds`;
@@ -153,6 +164,7 @@ export function FakeCallScreen({
       );
     }
   };
+
 
   // Ask for missing permissions at the moment the user tries to use the feature.
   const handleTestCall = async () => {
@@ -414,7 +426,7 @@ export function FakeCallScreen({
 
           <TouchableOpacity
             style={styles.previewBtn}
-            onPress={openIncomingCallScreen}
+            onPress={() => openIncomingCallScreen()}
             accessibilityLabel="Preview Call Screen"
           >
             <Eye size={18} color={colors.primary} />

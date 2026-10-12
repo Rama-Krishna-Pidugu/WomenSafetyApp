@@ -18,8 +18,9 @@ UNIQUE = {
 UUID_PK = {
     "incident_timeline_events", "incident_locations", "incident_evidence",
     "journey_events", "behavior_events", "incident_evidence_access_log", "system_logs",
-    "admin_access_grants",
+    "admin_access_grants", "fake_call_logs",
 }
+
 
 
 class FakeSupabase:

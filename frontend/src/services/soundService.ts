@@ -4,7 +4,10 @@
  * Resolves local bundled audio assets and handles audio lifecycle cleanly.
  */
 
+import { fakeCallLogger } from "./fakeCallLogger";
+
 // Ringtone asset mapping (locally bundled)
+
 const RINGTONE_ASSETS: Record<string, any> = {
   Marimba: require("../../assets/fakecall/ringtone_marimba.wav"),
   Classic: require("../../assets/fakecall/ringtone_classic.wav"),
@@ -187,7 +190,7 @@ export class SoundService {
    * Play conversation voice audio after the call is accepted.
    * Prioritizes human recorded audio clips. Does NOT use robotic TTS or synthetic beeps.
    */
-  public async playVoice(callerName: string): Promise<void> {
+  public async playVoice(callerName: string, sessionId?: string): Promise<void> {
     try {
       await this.stopVoice();
 
@@ -212,6 +215,7 @@ export class SoundService {
       const asset = VOICE_ASSETS[presetKey] || VOICE_ASSETS.mom;
       if (!asset) {
         console.warn(`[SoundService] Voice asset for preset "${presetKey}" not found.`);
+        fakeCallLogger.logAudioFailed(callerName, `Voice asset for preset "${presetKey}" not found`, sessionId);
         return;
       }
 
@@ -226,15 +230,19 @@ export class SoundService {
         this.voiceInstance = player;
         this.isVoiceActive = true;
         console.log(`[SoundService] Voice player successfully started for: "${callerName}"`);
+        fakeCallLogger.logAudioStarted(callerName, sessionId, { preset: presetKey, driver: "expo-audio" });
       } else {
         console.log(`[SoundService] Voice playback simulated (no native driver) for: "${callerName}"`);
         this.isVoiceActive = true;
+        fakeCallLogger.logAudioStarted(callerName, sessionId, { preset: presetKey, driver: "simulated" });
       }
     } catch (err) {
       console.warn("[SoundService] Voice playback error:", err);
       this.isVoiceActive = false;
+      fakeCallLogger.logAudioFailed(callerName, err, sessionId);
     }
   }
+
 
   /**
    * Stop voice conversation immediately when call ends.

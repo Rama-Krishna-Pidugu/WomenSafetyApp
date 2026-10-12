@@ -29,7 +29,26 @@ jest.mock("../services/fakeCallService", () => ({
   },
 }));
 
+jest.mock("../services/fakeCallLogger", () => ({
+
+  fakeCallLogger: {
+    startNewSession: jest.fn(() => "test-session"),
+    getActiveSessionId: jest.fn(() => "test-session"),
+    setSessionId: jest.fn(),
+    clearSession: jest.fn(),
+    logScheduled: jest.fn().mockResolvedValue(true),
+    logCountdownStarted: jest.fn().mockResolvedValue(true),
+    logCancelled: jest.fn().mockResolvedValue(true),
+    logIncomingDisplayed: jest.fn().mockResolvedValue(true),
+    logAnswered: jest.fn().mockResolvedValue(true),
+    logEnded: jest.fn().mockResolvedValue(true),
+    logAudioStarted: jest.fn().mockResolvedValue(true),
+    logAudioFailed: jest.fn().mockResolvedValue(true),
+  },
+}));
+
 describe("IncomingCallScreen", () => {
+
   beforeEach(() => {
     jest.clearAllMocks();
   });

@@ -86,7 +86,7 @@ export type RootStackParamList = {
   Permissions: undefined;
   Home: undefined;
   FakeCall: undefined;
-  IncomingCall: { callerName?: string; phoneNumber?: string; ringtone?: string } | undefined;
+  IncomingCall: { callerName?: string; phoneNumber?: string; ringtone?: string; sessionId?: string } | undefined;
   Safety: undefined;
   SafetyMode: undefined;
   History: undefined;
