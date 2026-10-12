@@ -75,13 +75,10 @@ def sanitize_log_data(val: Any) -> Any:
 
 
 def client_ip(request: Optional[Request]) -> Optional[str]:
-    """Caller IP, honouring X-Forwarded-For (first hop) behind API Gateway / a tunnel."""
-    if request is None:
-        return None
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()[:64] or None
-    return request.client.host if request.client else None
+    """Caller IP. Delegates to the hardened resolver, which never trusts X-Forwarded-For."""
+    from app.core.security import client_ip as _client_ip  # local import: security also logs via this module
+
+    return _client_ip(request)
 
 
 def log_event(
