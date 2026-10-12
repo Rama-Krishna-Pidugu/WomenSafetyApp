@@ -59,10 +59,16 @@ class NotificationRepository:
             sent_at=datetime.utcnow()
         )
 
+        # Supabase (above) is the system of record. The local SQLite copy is best-effort only: on a
+        # read-only filesystem (Lambda) it cannot open, and that must never fail the caller.
         if self.db:
-            self.db.add(log)
-            self.db.commit()
-            self.db.refresh(log)
+            try:
+                self.db.add(log)
+                self.db.commit()
+                self.db.refresh(log)
+            except Exception as e:  # noqa: BLE001
+                self.db.rollback()
+                logger.warning(f"Local notification log skipped: {e}")
 
         return log
 

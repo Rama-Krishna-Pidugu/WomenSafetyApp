@@ -18,6 +18,7 @@ from app.api.v1.ai import router as ai_router
 from app.api.v1.journeys import router as journeys_router
 from app.api.v1.behavior import router as behavior_router
 from app.api.v1.tracking_links import router as tracking_links_router
+from app.api.v1.tracking_live import router as tracking_live_router
 from app.api.v1.admin import router as admin_router
 from app.api.v1.privacy import router as privacy_router
 from app.api.v1.admin.timeline import router as admin_timeline_router
@@ -45,6 +46,7 @@ api_v1_router.include_router(ai_router)
 api_v1_router.include_router(journeys_router)
 api_v1_router.include_router(behavior_router)
 api_v1_router.include_router(tracking_links_router)
+api_v1_router.include_router(tracking_live_router)
 api_v1_router.include_router(admin_router)
 api_v1_router.include_router(privacy_router)
 api_v1_router.include_router(admin_timeline_router)

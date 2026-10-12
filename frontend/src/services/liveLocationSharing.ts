@@ -13,6 +13,7 @@ import { safetyCircleApi } from "../api/safetyCircleApi";
 import { emitIncidentEvent } from "./incidentSyncService";
 import { firebaseAuthService } from "../infrastructure/auth/firebaseAuthService";
 import { auth } from "./firebaseConfig";
+import { apiClient } from "../api/apiClient";
 
 export interface LiveLocationData {
   sessionId: string;
@@ -41,7 +42,75 @@ let watchSubscription: Location.LocationSubscription | null = null;
 let updateIntervalTimer: ReturnType<typeof setInterval> | null = null;
 let activeOptions: StartSharingOptions = {};
 let authFailureReported = new Set<string>();
-let currentCoords: { lat: number; lng: number } | null = null;
+export interface LiveCoords {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  speed?: number;
+  heading?: number;
+}
+
+let currentCoords: LiveCoords | null = null;
+
+// Backend relay (POST /tracking/live): works for aegis_session and Firebase tokens alike.
+const RELAY_TIMEOUT_MS = 4000;
+const noRetry = (timeout: number) => ({ timeout, _retryCount: 99 } as any);
+// At most one relay request in flight: a tick arriving while one is pending is dropped.
+let relayInFlight = false;
+
+/** Optional numeric GPS field: undefined unless a real, non-negative finite number. */
+function realNumber(v: number | null | undefined): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+function coordsFromFix(c: Location.LocationObjectCoords): LiveCoords {
+  const accuracy = realNumber(c.accuracy);
+  const speed = realNumber(c.speed);
+  const heading = realNumber(c.heading);
+  return {
+    lat: c.latitude,
+    lng: c.longitude,
+    ...(accuracy !== undefined ? { accuracy } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+    ...(heading !== undefined ? { heading } : {}),
+  };
+}
+
+type RelayResult = "ok" | "fail" | "skipped";
+
+async function publishRelay(
+  sessionId: string,
+  userName: string,
+  coords: LiveCoords,
+  active: boolean,
+  batteryLevel: number | undefined,
+  isSos: boolean,
+  force = false
+): Promise<RelayResult> {
+  if (relayInFlight && !force) return "skipped";
+  if (!force) relayInFlight = true;
+  try {
+    const body = {
+      session_id: sessionId,
+      lat: coords.lat,
+      lng: coords.lng,
+      ...(coords.accuracy !== undefined ? { accuracy: coords.accuracy } : {}),
+      ...(coords.speed !== undefined ? { speed: coords.speed } : {}),
+      ...(coords.heading !== undefined ? { heading: coords.heading } : {}),
+      ...(batteryLevel !== undefined ? { battery: batteryLevel } : {}),
+      active,
+      ...(isSos ? { is_sos: true } : {}),
+      ...(userName ? { user_name: userName } : {}),
+    };
+    await apiClient.post("/tracking/live", body, noRetry(RELAY_TIMEOUT_MS));
+    return "ok";
+  } catch (err) {
+    console.warn("[liveLocationSharing] Relay publish failed:", err);
+    return "fail";
+  } finally {
+    if (!force) relayInFlight = false;
+  }
+}
 
 /**
  * RTDB writes require a Firebase ID token (`?auth=`) and an `ownerUid`. The password-login
@@ -135,10 +204,7 @@ export async function startLiveLocationSharing(
     if (generation !== sharingGeneration) return shareLinkPromise;
 
     if (initialPos) {
-      currentCoords = {
-        lat: initialPos.coords.latitude,
-        lng: initialPos.coords.longitude,
-      };
+      currentCoords = coordsFromFix(initialPos.coords);
       await pushLocationUpdate(sessionId, userName, currentCoords, true);
     }
 
@@ -162,10 +228,7 @@ export async function startLiveLocationSharing(
         distanceInterval: 5,
       },
       (pos) => {
-        currentCoords = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        };
+        currentCoords = coordsFromFix(pos.coords);
       }
     );
     if (generation !== sharingGeneration) {
@@ -200,13 +263,23 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
     watchSubscription.remove();
     watchSubscription = null;
   }
+  const lastCoords = currentCoords;
+  const wasSos = !!activeOptions.isSos;
   currentCoords = null;
   activeOptions = {};
 
+  // Relay final update (independent of RTDB auth). lat/lng are required by the contract, so
+  // with no fix ever obtained there is nothing truthful to send and the call is skipped.
+  const relayDone: Promise<RelayResult> = lastCoords
+    ? readBatteryLevel().then((battery) =>
+        publishRelay(sessionId, getCachedProfile()?.full_name || "", lastCoords, false, battery, wasSos, true)
+      )
+    : Promise.resolve("skipped" as RelayResult);
+
+  let rtdbOk = false;
   try {
     const rtdbAuth = await getRtdbAuth();
     if (!rtdbAuth) {
-      reportSharingFailure(sessionId, "No Firebase ID token: cannot mark live session inactive");
       throw new Error("no rtdb auth");
     }
     await fetch(`${trackingSessionUrl(sessionId)}?auth=${encodeURIComponent(rtdbAuth.token)}`, {
@@ -214,8 +287,13 @@ export async function stopLiveLocationSharing(sessionId: string): Promise<void> 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ active: false, updatedAt: Date.now() }),
     });
+    rtdbOk = true;
   } catch (err) {
-    console.warn("[liveLocationSharing] Failed to mark session inactive:", err);
+    console.warn("[liveLocationSharing] Failed to mark session inactive via RTDB:", err);
+  }
+  const relayResult = await relayDone;
+  if (!rtdbOk && relayResult !== "ok") {
+    reportSharingFailure(sessionId, "Could not mark live session inactive");
   }
 
   void emitIncidentEvent({
@@ -244,37 +322,48 @@ export async function getTrackingShareLink(sessionId: string, incidentId?: strin
 export async function pushLocationUpdate(
   sessionId: string,
   userName: string,
-  coords: { lat: number; lng: number },
+  coords: LiveCoords,
   active: boolean
 ): Promise<void> {
   const generation = sharingGeneration;
   const batteryLevel = await readBatteryLevel();
   const rtdbAuth = await getRtdbAuth();
-  // Sharing was stopped while this tick was awaiting: a late PUT would re-open the ended session.
+  // Sharing was stopped while this tick was awaiting: a late write would re-open the ended session.
   if (active && generation !== sharingGeneration) return;
-  if (!rtdbAuth) {
-    reportSharingFailure(sessionId, "No Firebase ID token: live location cannot be published");
+
+  const isSos = !!activeOptions.isSos;
+  const relayPromise = publishRelay(sessionId, userName, coords, active, batteryLevel, isSos);
+
+  let rtdbPromise: Promise<boolean> = Promise.resolve(false);
+  if (rtdbAuth) {
+    const payload = {
+      lat: coords.lat,
+      lng: coords.lng,
+      updatedAt: Date.now(),
+      userName: userName,
+      ...(batteryLevel !== undefined ? { batteryLevel } : {}),
+      active: active,
+      ...(isSos ? { isSos: true } : {}),
+      ownerUid: rtdbAuth.ownerUid,
+    };
+    rtdbPromise = fetch(`${trackingSessionUrl(sessionId)}?auth=${encodeURIComponent(rtdbAuth.token)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then((res) => res == null || res.ok !== false)
+      .catch((err) => {
+        console.warn("[liveLocationSharing] Firebase RTDB sync error:", err);
+        return false;
+      });
   }
 
-  const payload = {
-    lat: coords.lat,
-    lng: coords.lng,
-    updatedAt: Date.now(),
-    userName: userName,
-    ...(batteryLevel !== undefined ? { batteryLevel } : {}),
-    active: active,
-    ...(activeOptions.isSos ? { isSos: true } : {}),
-    ...(rtdbAuth ? { ownerUid: rtdbAuth.ownerUid } : {}),
-  };
-
-  const url = rtdbAuth
-    ? `${trackingSessionUrl(sessionId)}?auth=${encodeURIComponent(rtdbAuth.token)}`
-    : trackingSessionUrl(sessionId);
-  fetch(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }).catch((err) => console.warn("[liveLocationSharing] Firebase RTDB sync error:", err));
+  // Never awaited by callers (must not delay GPS / SOS): report only when BOTH paths failed.
+  void Promise.all([relayPromise, rtdbPromise]).then(([relay, rtdbOk]) => {
+    if (relay === "fail" && !rtdbOk && generation === sharingGeneration) {
+      reportSharingFailure(sessionId, "Live location could not be published (relay and RTDB both failed)");
+    }
+  });
 }
 
 /**

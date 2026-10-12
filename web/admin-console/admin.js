@@ -335,12 +335,21 @@
   }
   // Live position written by the phone every ~4.5 s; falls back to the incident's first fix.
   function livePos(a) {
-    return fetch(RTDB + encodeURIComponent(a.incident_id) + ".json", { cache: "no-store" })
+    var id = encodeURIComponent(a.incident_id);
+    function keep(d) {
+      if (d && typeof d.lat === "number" && typeof d.lng === "number") {
+        sosLive[a.incident_id] = { lat: d.lat, lng: d.lng, at: d.updatedAt || null };
+        return true;
+      }
+      return false;
+    }
+    return fetch(API + "/tracking/live/" + id, { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (d && typeof d.lat === "number" && typeof d.lng === "number") {
-          sosLive[a.incident_id] = { lat: d.lat, lng: d.lng, at: d.updatedAt || null };
-        }
+        if (keep(d)) { return; }
+        return fetch(RTDB + id + ".json", { cache: "no-store" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(keep);
       }).catch(function () { /* keep the last known position */ });
   }
   function posOf(a) {

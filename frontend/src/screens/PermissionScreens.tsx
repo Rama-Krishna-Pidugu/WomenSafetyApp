@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { View, Text, Animated, Easing, StyleSheet, Platform, PermissionsAndroid } from "react-native";
+import { View, Text, Animated, Easing, StyleSheet, Platform, PermissionsAndroid, NativeModules, AppState } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Users, Bluetooth, Bell, Camera as CameraIcon, Footprints, MapPin, Mic as MicIcon, Phone, MessageSquare, ShieldCheck, type LucideIcon } from "lucide-react-native";
+import { Users, Bluetooth, Bell, Camera as CameraIcon, Footprints, MapPin, Mic as MicIcon, Phone, MessageSquare, ShieldCheck, BatteryCharging, type LucideIcon } from "lucide-react-native";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import * as Contacts from "expo-contacts/legacy";
@@ -13,7 +13,7 @@ import { AppButton } from "../components/ds/AppButton";
 import { colors } from "../theme/tokens";
 import { deviceRegistrationService } from "../services/deviceRegistrationService";
 
-export type PermissionKey = "location" | "notifications" | "contacts" | "activity" | "microphone" | "camera" | "bluetooth" | "send_sms" | "call_phone";
+export type PermissionKey = "location" | "notifications" | "contacts" | "activity" | "microphone" | "camera" | "bluetooth" | "send_sms" | "call_phone" | "battery";
 export type PermissionState = "ask" | "requesting" | "granted" | "denied";
 
 export type PermissionSpec = {
@@ -90,6 +90,34 @@ export const PERMISSIONS: PermissionSpec[] = [
     deniedBody:
       "Without this permission, Aegis cannot auto-dial your emergency contact. You will need to call manually.",
   },
+  {
+    key: "contacts",
+    icon: Users,
+    title: "Emergency Contacts",
+    reason: "To pick trusted people from your phonebook.",
+    detail: "Choose trusted contacts from your phone to notify instantly during an emergency SOS alert.",
+    systemBody: "Allow Aegis to access your contacts?",
+    deniedBody: "You won't be able to select emergency contacts directly from your phonebook.",
+  },
+  {
+    key: "activity",
+    icon: Footprints,
+    title: "Motion & Activity",
+    reason: "To detect sudden stops or fall events.",
+    detail: "Enables Safety Mode to notice fall events or sudden stops.",
+    systemBody: "Allow Aegis to detect motion & activity?",
+    deniedBody: "Safety Mode will not be able to auto-detect falls.",
+  },
+  {
+    key: "battery",
+    icon: BatteryCharging,
+    title: "Run in Background",
+    reason: "So Android doesn't stop SOS and live tracking when your screen is off.",
+    detail:
+      "Phones often pause apps to save battery, which can silently stop location sharing, voice triggers and SOS alerts. Allowing Aegis to ignore battery optimisation keeps your safety features alive while your phone is locked or in your bag.",
+    systemBody: "Allow Aegis to run in the background without battery restrictions?",
+    deniedBody: "Android may stop live tracking and SOS monitoring when the screen is off.",
+  },
 ];
 
 // Feature-Based Just-In-Time Permissions (Ask Later when feature is used)
@@ -137,6 +165,31 @@ async function fetchAndRegisterPushToken(): Promise<void> {
   } catch (err) {
     console.warn("Failed to fetch/register push token:", err);
   }
+}
+
+/** Opens Android's "ignore battery optimisation" dialog and reports whether the app ended up exempt. */
+async function requestBatteryExemption(): Promise<boolean> {
+  const mod = NativeModules?.SafetyForegroundModule;
+  if (Platform.OS !== "android" || !mod?.requestIgnoreBatteryOptimizations) return true;
+  const already: boolean = await mod.requestIgnoreBatteryOptimizations();
+  if (already) return true;
+  // The system dialog is a separate activity: wait for the user to come back, then re-check.
+  await new Promise<void>((resolve) => {
+    let left = false;
+    const timer = setTimeout(() => {
+      sub.remove();
+      resolve();
+    }, 60_000);
+    const sub = AppState.addEventListener("change", (st) => {
+      if (st === "background" || st === "inactive") left = true;
+      if (st === "active" && left) {
+        clearTimeout(timer);
+        sub.remove();
+        resolve();
+      }
+    });
+  });
+  return Boolean(await mod.isIgnoringBatteryOptimizations());
 }
 
 export async function requestNativePermission(key: PermissionKey): Promise<boolean> {
@@ -196,6 +249,13 @@ export async function requestNativePermission(key: PermissionKey): Promise<boole
         const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CALL_PHONE);
         return res === PermissionsAndroid.RESULTS.GRANTED;
       }
+    } else if (key === "activity") {
+      if (Platform.OS === "android" && Number(Platform.Version) >= 29) {
+        const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION);
+        return res === PermissionsAndroid.RESULTS.GRANTED;
+      }
+    } else if (key === "battery") {
+      return requestBatteryExemption();
     }
   } catch (err) {
     console.warn(`Native permission request failed for ${key}:`, err);

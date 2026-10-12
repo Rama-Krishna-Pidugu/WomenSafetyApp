@@ -281,7 +281,7 @@ export function JourneyDestinationScreen({
 
       <MapPicker
         open={showMapPicker}
-        initial={nearRef.current ?? { lat: 12.9716, lng: 77.5946 }}
+        initial={nearRef.current ?? undefined}
         onPick={handleMapPick}
         onClose={() => setShowMapPicker(false)}
       />

@@ -47,6 +47,46 @@ class SafetyForegroundModule(private val reactContext: ReactApplicationContext) 
     override fun getName(): String = MODULE_NAME
 
     @ReactMethod
+    fun isIgnoringBatteryOptimizations(promise: Promise) {
+        try {
+            val pm = reactContext.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            promise.resolve(pm.isIgnoringBatteryOptimizations(reactContext.packageName))
+        } catch (e: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    /** Opens the system "let this app run in background?" dialog. Resolves true if already exempt. */
+    @ReactMethod
+    fun requestIgnoreBatteryOptimizations(promise: Promise) {
+        try {
+            val pkg = reactContext.packageName
+            val pm = reactContext.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isIgnoringBatteryOptimizations(pkg)) {
+                promise.resolve(true)
+                return
+            }
+            val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = android.net.Uri.parse("package:$pkg")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                reactContext.startActivity(intent)
+            } catch (e: Exception) {
+                // Some OEMs block the direct dialog: fall back to the battery-optimization list.
+                reactContext.startActivity(
+                    Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            promise.resolve(false)
+        } catch (e: Exception) {
+            Log.e(TAG, "requestIgnoreBatteryOptimizations failed: ${e.message}", e)
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
     fun startSafetyService(title: String?, message: String?, language: String?, promise: Promise) {
         try {
             val targetLang = language ?: "en-US"

@@ -1,6 +1,14 @@
 import { render, screen, fireEvent, act, cleanup } from "@testing-library/react-native";
 import { RootStack } from "./RootStack";
 
+// Signed-out by default so the first-run walk-through is exercised; a test below flips it.
+const mockSession = { token: null as string | null };
+jest.mock("../services/firebaseConfig", () => ({
+  ...jest.requireActual("../services/firebaseConfig"),
+  auth: { currentUser: null },
+  getPasswordSessionToken: jest.fn(async () => mockSession.token),
+}));
+
 // Cut the Supabase data layer so the stack renders without network/native deps.
 jest.mock("../data/evidence", () => ({
   listEvidence: jest.fn().mockResolvedValue([]),
@@ -45,6 +53,22 @@ test("walks Splash (auto-advance) -> Onboarding (skip) -> Welcome -> Phone", asy
     });
     expect(await screen.findByText("What's your number?")).toBeTruthy();
   } finally {
+    jest.useRealTimers();
+  }
+}, 20000);
+
+test("a saved session skips Onboarding/Login and goes straight into the app", async () => {
+  jest.useFakeTimers();
+  mockSession.token = "aegis_session.saved";
+  try {
+    await render(<RootStack />);
+    await act(async () => {
+      jest.advanceTimersByTime(2600);
+    });
+    expect(screen.queryByText("Your personal safety companion")).toBeNull();
+    expect(screen.queryByText("Continue with phone number")).toBeNull();
+  } finally {
+    mockSession.token = null;
     jest.useRealTimers();
   }
 }, 20000);

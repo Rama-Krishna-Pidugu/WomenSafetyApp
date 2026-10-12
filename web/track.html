@@ -695,6 +695,22 @@
       console.log('Firebase listener note:', e);
     }
 
+    // ---------- Supabase relay (for users who cannot write to Firebase) ----------
+    var lastAppliedAt = 0;
+    function applyIfNewer(p) {
+      var at = Number(p && p.updatedAt) || 0;
+      if (at && at <= lastAppliedAt) return;
+      if (at) lastAppliedAt = at;
+      updateFromPayload(p);
+    }
+    function pollRelay() {
+      fetch('/api/v1/tracking/live/' + encodeURIComponent(sessionId), { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (p) { if (p) applyIfNewer(p); })
+        .catch(function () {});
+    }
+    if (SESSION_ID_OK) { pollRelay(); setInterval(pollRelay, 3000); }
+
     setInterval(render, 1000);
 
     // ---------- Share / copy ----------

@@ -1,25 +1,33 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { View, Text, Modal, Pressable, StyleSheet } from "react-native";
 import { WebView } from "react-native-webview";
+import * as Location from "expo-location";
 import { X } from "lucide-react-native";
 import { colors } from "../../theme/tokens";
 import { AppButton } from "../ds/AppButton";
 
 // Leaflet + OpenStreetMap map. Tap (or drag the pin) to choose a point; coords post back to RN.
-function mapHtml(lat: number, lng: number): string {
+// `start` is null when no fix is available: the map opens on India with NO pin, so nothing can be
+// "picked" until the user actually taps - a guessed city is never reported as a chosen location.
+function mapHtml(start: { lat: number; lng: number } | null): string {
+  const center = start ?? { lat: 20.5937, lng: 78.9629 };
   return `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>html,body,#map{height:100%;margin:0;padding:0}</style>
 </head><body><div id="map"></div><script>
-  var map = L.map('map').setView([${lat}, ${lng}], 15);
+  var map = L.map('map').setView([${center.lat}, ${center.lng}], ${start ? 16 : 5});
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
-  var marker = L.marker([${lat}, ${lng}], { draggable: true }).addTo(map);
+  var marker = null;
   function post(){ var ll = marker.getLatLng(); if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ lat: ll.lat, lng: ll.lng })); }
-  map.on('click', function(e){ marker.setLatLng(e.latlng); post(); });
-  marker.on('dragend', post);
-  post();
+  function place(latlng){
+    if (!marker) { marker = L.marker(latlng, { draggable: true }).addTo(map); marker.on('dragend', post); }
+    else { marker.setLatLng(latlng); }
+    post();
+  }
+  map.on('click', function(e){ place(e.latlng); });
+  ${start ? `place([${start.lat}, ${start.lng}]);` : ""}
 </script></body></html>`;
 }
 
@@ -34,8 +42,43 @@ export function MapPicker({
   onPick: (coords: { lat: number; lng: number }) => void;
   onClose: () => void;
 }) {
-  const start = initial ?? { lat: 12.9719, lng: 77.5937 }; // default: Bengaluru
-  const [coords, setCoords] = useState(start);
+  const [start, setStart] = useState<{ lat: number; lng: number } | null>(initial ?? null);
+  const [resolved, setResolved] = useState<boolean>(!!initial);
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(initial ?? null);
+
+  // Open on the user's real position when the caller gave none.
+  useEffect(() => {
+    if (!open) return;
+    if (initial) {
+      setStart(initial);
+      setCoords(initial);
+      setResolved(true);
+      return;
+    }
+    let cancelled = false;
+    setResolved(false);
+    (async () => {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status === "granted") {
+          const pos =
+            (await Location.getLastKnownPositionAsync({ maxAge: 60_000, requiredAccuracy: 200 })) ??
+            (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+          if (!cancelled && pos) {
+            const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+            setStart(here);
+            setCoords(here);
+          }
+        }
+      } catch {
+        /* no fix: the map opens unpinned */
+      }
+      if (!cancelled) setResolved(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, initial?.lat, initial?.lng]);
 
   return (
     <Modal visible={open} animationType="slide" onRequestClose={onClose}>
@@ -48,9 +91,11 @@ export function MapPicker({
           <View style={{ width: 36 }} />
         </View>
 
+        {resolved ? (
         <WebView
+          key={start ? `${start.lat},${start.lng}` : "none"}
           originWhitelist={["*"]}
-          source={{ html: mapHtml(start.lat, start.lng) }}
+          source={{ html: mapHtml(start) }}
           onMessage={(e: any) => {
             try {
               const c = JSON.parse(e.nativeEvent.data);
@@ -61,12 +106,15 @@ export function MapPicker({
           }}
           style={styles.web}
         />
+        ) : (
+          <View style={styles.web} />
+        )}
 
         <View style={styles.footer}>
           <Text style={styles.coords}>
-            {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+            {coords ? `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}` : "Tap the map to drop a pin"}
           </Text>
-          <AppButton size="lg" onPress={() => onPick(coords)}>
+          <AppButton size="lg" disabled={!coords} onPress={() => coords && onPick(coords)}>
             Use this location
           </AppButton>
         </View>

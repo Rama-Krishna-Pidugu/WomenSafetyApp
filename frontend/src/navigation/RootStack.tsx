@@ -8,6 +8,7 @@ import { sentryNavIntegration } from "../utils/sentryNavigation";
 import * as Linking from "expo-linking";
 import { createNativeStackNavigator, type NativeStackScreenProps } from "@react-navigation/native-stack";
 
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SplashScreen } from "../screens/SplashScreen";
 import { useShakeDetector } from "../hooks/useShakeDetector";
 import { WelcomeScreen } from "../screens/WelcomeScreen";
@@ -62,7 +63,7 @@ import { type TabKey } from "../components/app/BottomNav";
 import { saveProfile, clearCurrentProfile, getMyProfile } from "../services/profileService";
 import { contactStorageService } from "../services/contactStorageService";
 import { API_BASE_URL } from "../api/config";
-import { getAuthHeader, setPhoneConfirmation, getPhoneConfirmation } from "../services/firebaseConfig";
+import { auth, getPasswordSessionToken, getAuthHeader, setPhoneConfirmation, getPhoneConfirmation } from "../services/firebaseConfig";
 import { addEmergencyActionListener } from "../modules/EmergencyModule";
 import { ActivityLogScreen } from "../modules/privacy/ActivityLogScreen";
 import { RecordingsScreen } from "../modules/privacy/RecordingsScreen";
@@ -128,6 +129,20 @@ export type RootStackParamList = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 type P<T extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, T>;
 
+// Set once the permission walkthrough has been completed or skipped, so it is shown at first run
+// (and once to existing users after an update that adds new core permissions) - not on every start.
+const PERMISSIONS_DONE_KEY = "aegis_permissions_walkthrough_v2";
+async function permissionsWalkthroughDone(): Promise<boolean> {
+  try {
+    return (await AsyncStorage.getItem(PERMISSIONS_DONE_KEY)) === "1";
+  } catch {
+    return true; // storage unavailable: never trap the user in the walkthrough
+  }
+}
+function markPermissionsWalkthroughDone(): void {
+  void AsyncStorage.setItem(PERMISSIONS_DONE_KEY, "1").catch(() => undefined);
+}
+
 /**
  * Entry into the app proper. A user with no registered face must enrol one
  * first so an SOS can only be switched off by them. If the check itself fails
@@ -144,9 +159,27 @@ async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment")
 }
 
 function SplashRouteScreen({ navigation }: P<"Splash">) {
+  // Restore a saved session (password session in AsyncStorage, or a Firebase phone-auth user) so the
+  // user is not sent through Onboarding/Login again on every app start.
   useEffect(() => {
-    const t = setTimeout(() => navigation.replace("Onboarding"), 2600);
-    return () => clearTimeout(t);
+    let cancelled = false;
+    const minSplash = new Promise<void>((r) => setTimeout(r, 2600));
+    (async () => {
+      let signedIn = false;
+      try {
+        signedIn = !!(await getPasswordSessionToken()) || !!auth.currentUser;
+      } catch {
+        signedIn = false;
+      }
+      await minSplash;
+      if (cancelled) return;
+      if (!signedIn) navigation.replace("Onboarding");
+      else if (!(await permissionsWalkthroughDone())) navigation.replace("Permissions");
+      else void enterApp(navigation);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [navigation]);
   return <SplashScreen />;
 }
@@ -339,9 +372,13 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
 
 function PermissionsRouteScreen({ navigation }: P<"Permissions">) {
   const [index, setIndex] = useState(0);
-  const skipToHome = () => void enterApp(navigation);
+  const skipToHome = () => {
+    markPermissionsWalkthroughDone();
+    void enterApp(navigation);
+  };
   const next = () => {
     if (index >= PERMISSIONS.length - 1) {
+      markPermissionsWalkthroughDone();
       void enterApp(navigation);
       return;
     }
