@@ -33,6 +33,6 @@ class UserService:
         relinked = self.user_repo.relink_firebase_uid(profile["id"], firebase_uid)
         return relinked or {**profile, "firebase_uid": firebase_uid}
 
-    def save_profile(self, payload: UserCreate) -> Dict[str, Any]:
+    def save_profile(self, payload: UserCreate, verified_phone: Optional[str] = None) -> Dict[str, Any]:
         logger.info(f"Saving profile for firebase_uid={payload.firebase_uid[:8]}...")
-        return self.user_repo.upsert_profile(payload)
+        return self.user_repo.upsert_profile(payload, verified_phone=verified_phone)

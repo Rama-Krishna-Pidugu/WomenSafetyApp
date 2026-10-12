@@ -102,7 +102,7 @@ async function publishRelay(
       ...(isSos ? { is_sos: true } : {}),
       ...(userName ? { user_name: userName } : {}),
     };
-    await apiClient.post("/tracking/live", body, noRetry(RELAY_TIMEOUT_MS));
+    await apiClient.post("/api/v1/tracking/live", body, noRetry(RELAY_TIMEOUT_MS));
     return "ok";
   } catch (err) {
     console.warn("[liveLocationSharing] Relay publish failed:", err);

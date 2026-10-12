@@ -55,7 +55,7 @@ export async function getOfflineShareUrl(sessionId: string): Promise<string> {
 /** Refresh the cached base URL from the backend (best effort). */
 export async function refreshTrackingBaseUrl(timeoutMs = DEFAULT_LINK_TIMEOUT_MS): Promise<string | null> {
   try {
-    const res = await apiClient.get("/tracking/base-url", noRetry(timeoutMs));
+    const res = await apiClient.get("/api/v1/tracking/base-url", noRetry(timeoutMs));
     const base = res?.data?.base_url;
     if (typeof base === "string" && base) {
       await cacheBaseUrl(base);
@@ -73,7 +73,7 @@ export async function getShareUrl(sessionId: string, opts: ShareUrlOptions = {})
     if (opts.journeyId) body.journey_id = opts.journeyId;
     if (opts.incidentId) body.incident_id = opts.incidentId;
     const res = await apiClient.post(
-      "/tracking/links",
+      "/api/v1/tracking/links",
       body,
       noRetry(opts.timeoutMs ?? DEFAULT_LINK_TIMEOUT_MS)
     );

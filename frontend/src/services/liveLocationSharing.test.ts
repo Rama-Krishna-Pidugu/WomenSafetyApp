@@ -117,7 +117,7 @@ describe("liveLocationSharing - backend relay", () => {
     jest.restoreAllMocks();
   });
 
-  const liveCalls = (post: jest.Mock) => post.mock.calls.filter((c) => c[0] === "/tracking/live");
+  const liveCalls = (post: jest.Mock) => post.mock.calls.filter((c) => c[0] === "/api/v1/tracking/live");
 
   it("appends ?auth and ownerUid to RTDB when a Firebase token exists, and also relays", async () => {
     const { mod, fetchMock, apiPost } = load({ token: "fb-token", uid: "uid-1" });
@@ -128,7 +128,7 @@ describe("liveLocationSharing - backend relay", () => {
     );
     expect(JSON.parse(init.body).ownerUid).toBe("uid-1");
     expect(apiPost).toHaveBeenCalledWith(
-      "/tracking/live",
+      "/api/v1/tracking/live",
       expect.objectContaining({ session_id: "sos-1234567890abcdef", lat: 1, lng: 2, active: true }),
       expect.objectContaining({ timeout: expect.any(Number) })
     );

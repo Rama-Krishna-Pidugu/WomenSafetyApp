@@ -35,7 +35,7 @@ describe('placeSearchService', () => {
     ] } });
     const r = await searchDestinations('central', { lat: 18.5, lng: 73.8 });
     expect(r).toEqual([{ id: '1', name: 'Central Mall', address: 'MG Road, Pune', lat: 18.5, lng: 73.8 }]);
-    expect(mockGet).toHaveBeenCalledWith('/places/search', expect.objectContaining({ params: { q: 'central', lat: 18.5, lng: 73.8 } }));
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/places/search', expect.objectContaining({ params: { q: 'central', lat: 18.5, lng: 73.8 } }));
   });
 
   it('falls back to OpenStreetMap Photon when backend fails or 404s', async () => {

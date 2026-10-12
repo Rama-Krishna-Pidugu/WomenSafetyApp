@@ -55,7 +55,7 @@ export class GeminiService {
       if (context && Object.values(context).some((v) => v !== undefined)) body.context = context;
       if (history && history.length) body.history = history.slice(-10);
 
-      const response = await apiClient.post('/ai/chat', body, {
+      const response = await apiClient.post('/api/v1/ai/chat', body, {
         timeout: AI_CHAT_TIMEOUT_MS,
         // Do not let the client's network retry multiply the wait.
         _retryCount: 99,

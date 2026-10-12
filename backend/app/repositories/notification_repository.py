@@ -1,3 +1,4 @@
+import uuid
 from typing import Optional, List
 from datetime import datetime
 from sqlalchemy.orm import Session
@@ -6,6 +7,14 @@ from app.db.database import get_supabase
 from app.core.logging import logger
 
 _CHANNEL_ENUM = frozenset({"PUSH", "SMS", "EMAIL"})
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(str(value))
+        return True
+    except (ValueError, AttributeError):
+        return False
 
 
 class NotificationRepository:
@@ -38,7 +47,8 @@ class NotificationRepository:
                 }
                 if user_id:
                     data["user_id"] = user_id
-                if incident_id:
+                # Client-generated ids ("sos_...", "journey_...") are not UUIDs; the column is uuid.
+                if incident_id and _is_uuid(incident_id):
                     data["incident_id"] = incident_id
                 if recipient_phone:
                     data["recipient_phone"] = recipient_phone

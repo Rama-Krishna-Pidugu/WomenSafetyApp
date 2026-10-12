@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, status, HTTPException
 
 from app.schemas.user import UserCreate, UserResponse
+from app.repositories.user_repository import PhoneInUseError
 from app.services.user.user_service import UserService
 from app.core.security import FirebaseIdentity, get_current_firebase_identity, get_current_firebase_uid
 from app.core.logging import logger
@@ -9,16 +10,18 @@ router = APIRouter(prefix="/users", tags=["Users Module"])
 
 
 @router.post("/profile", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
-async def save_profile(payload: UserCreate, current_uid: str = Depends(get_current_firebase_uid)):
+async def save_profile(payload: UserCreate, identity: FirebaseIdentity = Depends(get_current_firebase_identity)):
     """
     Create or update the profile for the authenticated Firebase user.
     """
-    if payload.firebase_uid != current_uid:
+    if payload.firebase_uid != identity.uid:
         raise HTTPException(status_code=403, detail="Cannot save a profile for another user")
     try:
         service = UserService()
-        profile = service.save_profile(payload)
+        profile = service.save_profile(payload, verified_phone=identity.phone_number)
         return profile
+    except PhoneInUseError:
+        raise HTTPException(status_code=409, detail="This phone number is already registered to another account")
     except RuntimeError as err:
         logger.error(f"Profile store unavailable: {err}")
         raise HTTPException(status_code=503, detail="Service temporarily unavailable")

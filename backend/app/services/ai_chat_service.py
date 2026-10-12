@@ -34,7 +34,7 @@ FALLBACK_REPLY = (
 )
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-UPSTREAM_TIMEOUT_SECONDS = 10.0
+UPSTREAM_TIMEOUT_SECONDS = 5.0  # must stay below the app's 6 s client timeout so the server fallback can still answer
 RATE_LIMIT_PER_MINUTE = 20
 
 _hits: Dict[str, Deque[float]] = {}

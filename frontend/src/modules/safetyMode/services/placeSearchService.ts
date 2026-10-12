@@ -122,23 +122,14 @@ export async function searchDestinations(
   const q = query.trim();
   if (q.length < 2) return [];
 
-  // 1. Try Backend search (/places/search with fallback to /api/v1/places/search)
+  // 1. Try Backend search (/api/v1/places/search)
   try {
     const params: Record<string, unknown> = { q };
     if (near) {
       params.lat = near.lat;
       params.lng = near.lng;
     }
-    let res;
-    try {
-      res = await apiClient.get('/places/search', { params, timeout: 6000 });
-    } catch (err: any) {
-      if (err?.response?.status === 404 || err?.status === 404) {
-        res = await apiClient.get('/api/v1/places/search', { params, timeout: 6000 });
-      } else {
-        throw err;
-      }
-    }
+    const res = await apiClient.get('/api/v1/places/search', { params, timeout: 6000 });
     const places = Array.isArray(res?.data?.places) ? res.data.places : [];
     const valid = places
       .filter((p: any) => typeof p?.lat === 'number' && typeof p?.lng === 'number' && p?.name)

@@ -26,7 +26,15 @@ def phone_lookup_candidates(value: Optional[str]) -> list:
     raw = (value or "").strip()
     if raw not in out:
         out.append(raw)
+    # A bare 10-digit Indian mobile number (the way people type it) is stored as +91XXXXXXXXXX.
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if not raw.startswith("+") and len(digits) == 10 and digits[0] in "6789":
+        out.append(f"+91{digits}")
     return out
+
+
+class PhoneInUseError(Exception):
+    """The phone in a profile payload already belongs to a different, unverified account."""
 
 
 class UserRepository:
@@ -45,7 +53,7 @@ class UserRepository:
         result = client.table(TABLE).select("*").eq("firebase_uid", firebase_uid).limit(1).execute()
         return result.data[0] if result.data else None
 
-    def upsert_profile(self, payload: UserCreate) -> Dict[str, Any]:
+    def upsert_profile(self, payload: UserCreate, verified_phone: Optional[str] = None) -> Dict[str, Any]:
         client = self._client()
         now = datetime.now(timezone.utc).isoformat()
 
@@ -68,6 +76,10 @@ class UserRepository:
         if payload.phone:
             existing_by_phone = self.get_by_identifier(payload.phone)
             if existing_by_phone and existing_by_phone.get("firebase_uid") != payload.firebase_uid:
+                # Only the holder of the number (proved by the verified token's phone claim) may take over
+                # the row; a phone typed into the request body proves nothing.
+                if not verified_phone or normalize_phone(verified_phone) != normalize_phone(existing_by_phone.get("phone")):
+                    raise PhoneInUseError("This phone number belongs to another account")
                 result = client.table(TABLE).update(fields).eq("id", existing_by_phone["id"]).execute()
                 logger.info(
                     f"Profile merged for phone={payload.phone[-4:]} into firebase_uid={payload.firebase_uid[:8]}..."

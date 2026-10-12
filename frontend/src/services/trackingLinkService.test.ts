@@ -27,7 +27,7 @@ describe("trackingLinkService", () => {
     (apiClient.post as jest.Mock).mockResolvedValue({ data: { code: "abc", url: "https://x.example/t/abc" } });
     const url = await getShareUrl("s1", { journeyId: "j1", incidentId: "i1" });
     expect(url).toBe("https://x.example/t/abc");
-    expect((apiClient.post as jest.Mock).mock.calls[0][0]).toBe("/tracking/links");
+    expect((apiClient.post as jest.Mock).mock.calls[0][0]).toBe("/api/v1/tracking/links");
     expect((apiClient.post as jest.Mock).mock.calls[0][1]).toEqual({ session_id: "s1", journey_id: "j1", incident_id: "i1" });
     expect(mockStore[TRACKING_BASE_URL_CACHE_KEY]).toBe("https://x.example");
   });
