@@ -1,21 +1,53 @@
 name: Deploy Backend to Lambda
 
-# Manual trigger only - a deploy is a deliberate action, not something that
-# should fire on every push given this repo has multiple active collaborators.
+# Auto-deploys when backend code lands on main or Integration; can also be run by hand from any branch.
 on:
+  push:
+    branches: [main, Integration]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend-lambda.yml"
   workflow_dispatch: {}
 
 permissions:
   id-token: write   # required for OIDC -> AWS role assumption
   contents: read
 
+# Never run two deploys at once; a newer push waits for the running one instead of cancelling it mid-update.
+concurrency:
+  group: deploy-backend-lambda
+  cancel-in-progress: false
+
 env:
   AWS_REGION: ap-south-1
   ECR_REPOSITORY: aegis-backend
   LAMBDA_FUNCTION_NAME: aegis-backend
+  WATCHDOG_FUNCTION_NAME: aegis-journey-watchdog
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt pytest
+
+      - name: Run tests
+        working-directory: backend
+        run: python -m pytest tests -q
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -36,7 +68,8 @@ jobs:
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
         run: |
-          docker build --provenance=false --sbom=false \
+          # The functions are x86_64; pin the platform so the image always matches.
+          docker build --platform linux/amd64 --provenance=false --sbom=false \
             -f Dockerfile.lambda \
             -t "$ECR_REGISTRY/$ECR_REPOSITORY:latest" \
             -t "$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}" \
@@ -44,14 +77,27 @@ jobs:
           docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
           docker push "$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}"
 
-      - name: Update Lambda function
+      # The API and the journey watchdog run the same image (the watchdog overrides CMD),
+      # so both must move to the new image together.
+      - name: Update Lambda functions
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
         run: |
-          aws lambda update-function-code \
-            --function-name "$LAMBDA_FUNCTION_NAME" \
-            --image-uri "$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}" \
-            --region "$AWS_REGION"
-          aws lambda wait function-updated \
-            --function-name "$LAMBDA_FUNCTION_NAME" \
-            --region "$AWS_REGION"
+          IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:${{ github.sha }}"
+          for fn in "$LAMBDA_FUNCTION_NAME" "$WATCHDOG_FUNCTION_NAME"; do
+            aws lambda update-function-code \
+              --function-name "$fn" --image-uri "$IMAGE" --region "$AWS_REGION" > /dev/null
+          done
+          for fn in "$LAMBDA_FUNCTION_NAME" "$WATCHDOG_FUNCTION_NAME"; do
+            aws lambda wait function-updated --function-name "$fn" --region "$AWS_REGION"
+          done
+
+      # One broken router import crashes the whole app at cold start (see DEPLOY.md),
+      # so fail the run if the new version doesn't answer the root route with 200.
+      - name: Smoke test
+        run: |
+          echo '{"requestContext":{"http":{"method":"GET","path":"/"}},"rawPath":"/","headers":{}}' > payload.json
+          aws lambda invoke --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" \
+            --cli-binary-format raw-in-base64-out --payload file://payload.json out.json > /dev/null
+          cat out.json
+          python3 -c "import json,sys; sys.exit(0 if json.load(open('out.json')).get('statusCode') == 200 else 1)"

@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet } from "react-native";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { View, Text, Pressable, ScrollView, StyleSheet, TextInput, RefreshControl } from "react-native";
 import {
   Siren,
   AlertTriangle,
@@ -8,6 +8,8 @@ import {
   Sparkles,
   Mic,
   Video,
+  Route as RouteIcon,
+  FileText,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { AppButton } from "../components/ds/AppButton";
@@ -24,7 +26,10 @@ import {
   type SOSIncident,
   type SOSLogEntry,
 } from "../services/sosOrchestratorService";
-import { fetchIncidentHistory } from "../services/incidentSyncService";
+import { fetchIncidentHistory, incidentSyncService } from "../services/incidentSyncService";
+import { fetchMyReports } from "../services/reportService";
+import { apiClient } from "../api/apiClient";
+import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { auth } from "../services/firebaseConfig";
 import {
   EVENT_DISPLAY_CONFIG,
@@ -41,6 +46,56 @@ const STATUS = {
   cancelled: { label: "Cancelled", tone: "neutral" as const },
 };
 
+/** Maps local ("resolved") and server ("CREATED", "CLOSED", "ESCALATED"...) statuses onto STATUS. */
+function statusFor(raw: string | undefined) {
+  const key = (raw ?? "").toLowerCase();
+  if (key in STATUS) return STATUS[key as keyof typeof STATUS];
+  if (key === "closed") return STATUS.resolved;
+  if (key === "created" || key === "escalated") return STATUS.active;
+  return STATUS.cancelled;
+}
+
+function triggerLabelFor(source: string | undefined): string {
+  const key = (source ?? "").toUpperCase();
+  if (key === "SHAKE") return "Shake trigger";
+  if (key === "VOICE") return "Voice trigger";
+  if (key === "WEARABLE") return "Wearable trigger";
+  if (key === "AUTOMATIC_THREAT_DETECTION") return "Auto-detected";
+  return "Button trigger";
+}
+
+type RemoteIncident = {
+  clientIncidentId: string;
+  source?: string;
+  status?: string;
+  startedAt: string;
+  endedAt?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+};
+
+function fromRemote(r: RemoteIncident): SOSIncident {
+  const startTime = new Date(r.startedAt).getTime();
+  return {
+    id: r.clientIncidentId,
+    source: (r.source as SOSIncident["source"]) ?? "BUTTON",
+    startTime,
+    endTime: r.endedAt ? new Date(r.endedAt).getTime() : undefined,
+    status: (r.status as SOSIncident["status"]) ?? "resolved",
+    location:
+      r.latitude != null && r.longitude != null
+        ? { lat: r.latitude, lon: r.longitude, timestamp: startTime, accurate: true }
+        : null,
+    contactsNotified: [],
+    timeline: [],
+  };
+}
+
+/** A phone-local record can lack a fix (GPS was not ready); the server often has one. */
+function withRemoteLocation(local: SOSIncident, remote: SOSIncident | undefined): SOSIncident {
+  return !local.location && remote?.location ? { ...local, location: remote.location } : local;
+}
+
 const FILTERS = ["All", "SOS", "Journeys", "Reports"];
 
 function formatDate(ts: number): string {
@@ -54,6 +109,80 @@ function formatTime(ts: number): string {
 }
 
 export type HistoryState = "default" | "empty" | "loading";
+
+type EntryKind = "sos" | "journey" | "report" | "alert";
+
+type HistoryEntry = {
+  key: string;
+  kind: EntryKind;
+  title: string;
+  place: string;
+  ts: number;
+  statusLabel: string;
+  tone: "success" | "warning" | "neutral";
+  /** Set when a detail screen exists for this entry (SOS / alert incidents). */
+  incidentId?: string;
+};
+
+const KIND_FILTER: Record<string, EntryKind[]> = {
+  All: ["sos", "journey", "report", "alert"],
+  SOS: ["sos", "alert"],
+  Journeys: ["journey"],
+  Reports: ["report"],
+};
+
+function kindFromSource(source: string | undefined): EntryKind {
+  const key = (source ?? "").toUpperCase();
+  if (key === "MANUAL_JOURNEY") return "journey";
+  if (key === "MANUAL_REPORT") return "report";
+  if (key === "MANUAL_ALERT") return "alert";
+  return "sos";
+}
+
+function titleCase(raw: string): string {
+  return raw
+    .toLowerCase()
+    .split("_")
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function formatPlace(lat?: number | null, lon?: number | null, name?: string | null): string {
+  if (name) return name;
+  return lat != null && lon != null ? `${lat.toFixed(4)}, ${lon.toFixed(4)}` : "Location not captured";
+}
+
+function journeyStatus(raw: string | undefined): Pick<HistoryEntry, "statusLabel" | "tone"> {
+  const key = (raw ?? "").toLowerCase();
+  if (/(end|complete|arriv|safe)/.test(key)) return { statusLabel: "Arrived safely", tone: "success" };
+  if (/(cancel)/.test(key)) return { statusLabel: "Cancelled", tone: "neutral" };
+  if (/(escalat|alert|sos|overdue|late)/.test(key)) return { statusLabel: titleCase(key) || "Alert", tone: "warning" };
+  return { statusLabel: key ? titleCase(key) : "In progress", tone: "warning" };
+}
+
+function entryFromIncident(inc: SOSIncident, rawSource?: string): HistoryEntry {
+  const kind = kindFromSource(rawSource ?? inc.source);
+  const st = statusFor(inc.status);
+  const label = kind === "journey" ? "Journey" : kind === "report" ? "Report" : kind === "alert" ? "Alert" : null;
+  return {
+    key: `inc-${inc.id}`,
+    kind,
+    title: label ?? `SOS — ${triggerLabelFor(rawSource ?? inc.source)}`,
+    place: formatPlace(inc.location?.lat, inc.location?.lon),
+    ts: inc.startTime,
+    statusLabel: st.label,
+    tone: st.tone === "success" ? "success" : st.tone === "warning" ? "warning" : "neutral",
+    incidentId: inc.id,
+  };
+}
+
+const KIND_ICON: Record<EntryKind, { Icon: typeof Siren; color: string }> = {
+  sos: { Icon: Siren, color: colors.emergency },
+  alert: { Icon: AlertTriangle, color: colors.warning },
+  journey: { Icon: RouteIcon, color: colors.primary },
+  report: { Icon: FileText, color: colors.primary },
+};
 
 export function HistoryScreen({
   state = "default",
@@ -69,39 +198,121 @@ export function HistoryScreen({
   onSos?: () => void;
 }) {
   const [filter, setFilter] = useState("All");
-  const [realSosIncidents, setRealSosIncidents] = useState<SOSIncident[]>([]);
-  const [loadingIncidents, setLoadingIncidents] = useState(true);
-  const [hasPendingSync, setHasPendingSync] = useState(false);
+  const [query, setQuery] = useState("");
+  const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [serverIssue, setServerIssue] = useState(false);
+
+  const load = useCallback(async () => {
+    // Phone-local SOS incidents are always available, even fully offline.
+    const local = await getIncidents().catch(() => [] as SOSIncident[]);
+
+    const [incRes, journeyRes, reportRes] = await Promise.allSettled([
+      incidentSyncService.fetchUserIncidents(),
+      apiClient.get<{ journeys?: any[] }>(API_ENDPOINTS.JOURNEYS),
+      fetchMyReports(),
+    ]);
+
+    let issue = false;
+    const out = new Map<string, HistoryEntry>();
+
+    const journeys = journeyRes.status === "fulfilled" ? journeyRes.value.data?.journeys ?? [] : [];
+    const journeyIncidentIds = new Set(journeys.map((j) => j.incident_id).filter(Boolean));
+    const remote = incRes.status === "fulfilled" ? incRes.value.incidents : [];
+    if (incRes.status === "rejected" || (incRes.status === "fulfilled" && incRes.value.isOffline)) issue = true;
+
+    // Server incidents also patch a location the phone never got.
+    const remoteByClientId = new Map(remote.map((r) => [r.clientIncidentId || r.id, r]));
+    for (const inc of local) {
+      const r = remoteByClientId.get(inc.id);
+      const patched =
+        !inc.location && r?.latitude != null && r?.longitude != null
+          ? { ...inc, location: { lat: r.latitude, lon: r.longitude, timestamp: inc.startTime, accurate: true } }
+          : inc;
+      out.set(`inc-${inc.id}`, entryFromIncident(patched));
+    }
+    for (const r of remote) {
+      const clientId = r.clientIncidentId || r.id;
+      if (out.has(`inc-${clientId}`)) continue;
+      // Live-location shares are stored as incident rows too, but they are not safety incidents.
+      if (String(r.triggerSource ?? "").toUpperCase() === "LIVE_LOCATION") continue;
+      // Journeys create a linked incident row; the journey entry below already represents it.
+      if (journeyIncidentIds.has(r.id) || journeyIncidentIds.has(clientId)) continue;
+      out.set(
+        `inc-${clientId}`,
+        entryFromIncident(
+          fromRemote({
+            clientIncidentId: clientId,
+            source: r.triggerSource,
+            status: String(r.status ?? "").toLowerCase(),
+            startedAt: r.startedAt || r.createdAt,
+            endedAt: r.endedAt,
+            latitude: r.latitude,
+            longitude: r.longitude,
+          }),
+          r.triggerSource
+        )
+      );
+    }
+
+    if (journeyRes.status === "rejected") issue = true;
+    for (const j of journeys) {
+      out.set(`journey-${j.id}`, {
+        key: `journey-${j.id}`,
+        kind: "journey",
+        title: "Safe journey",
+        place: formatPlace(j.destination?.lat, j.destination?.lng, j.destination?.name),
+        ts: new Date(j.started_at ?? j.planned_eta_at ?? Date.now()).getTime(),
+        ...journeyStatus(j.status),
+      });
+    }
+
+    if (reportRes.status === "rejected") issue = true;
+    else {
+      for (const rep of reportRes.value) {
+        const pending = (rep.status ?? "").toUpperCase() === "PENDING";
+        out.set(`report-${rep.id}`, {
+          key: `report-${rep.id}`,
+          kind: "report",
+          title: `Report — ${titleCase(rep.report_type)}`,
+          place: formatPlace(rep.latitude, rep.longitude, rep.address),
+          ts: new Date(rep.created_at ?? Date.now()).getTime(),
+          statusLabel: pending ? "Under review" : titleCase(rep.status ?? ""),
+          tone: pending ? "warning" : "success",
+        });
+      }
+    }
+
+    setServerIssue(issue);
+    setEntries([...out.values()].sort((a, b) => b.ts - a.ts));
+  }, []);
 
   useEffect(() => {
-    getIncidents()
-      .then(setRealSosIncidents)
-      .catch(() => setRealSosIncidents([]))
-      .finally(() => setLoadingIncidents(false));
+    let alive = true;
+    load()
+      .catch(() => alive && setServerIssue(true))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [load]);
 
-    fetchIncidentHistory().then((remoteIncidents) => {
-      if (remoteIncidents.length === 0) return;
-      setRealSosIncidents((current) => {
-        const localIds = new Set(current.map((i) => i.id));
-        const missingFromLocal = remoteIncidents.filter((r) => !localIds.has(r.clientIncidentId));
-        if (missingFromLocal.length === 0) return current;
-        const merged: SOSIncident[] = missingFromLocal.map((r) => ({
-          id: r.clientIncidentId,
-          source: (r.source as SOSIncident["source"]) ?? "BUTTON",
-          startTime: new Date(r.startedAt).getTime(),
-          endTime: r.endedAt ? new Date(r.endedAt).getTime() : undefined,
-          status: (r.status as SOSIncident["status"]) ?? "resolved",
-          location:
-            r.latitude != null && r.longitude != null
-              ? { lat: r.latitude, lon: r.longitude, timestamp: new Date(r.startedAt).getTime(), accurate: true }
-              : null,
-          contactsNotified: [],
-          timeline: [],
-        }));
-        return [...current, ...merged].sort((a, b) => b.startTime - a.startTime);
-      });
-    });
-  }, []);
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await load().catch(() => setServerIssue(true));
+    setRefreshing(false);
+  }, [load]);
+
+  const visible = useMemo(() => {
+    const kinds = KIND_FILTER[filter] ?? KIND_FILTER.All;
+    const q = query.trim().toLowerCase();
+    return entries.filter(
+      (e) =>
+        kinds.includes(e.kind) &&
+        (!q || `${e.title} ${e.place} ${e.statusLabel} ${formatDate(e.ts)}`.toLowerCase().includes(q))
+    );
+  }, [entries, filter, query]);
 
   return (
     <View style={styles.screen}>
@@ -110,11 +321,13 @@ export function HistoryScreen({
         <Text style={styles.headerSub}>Every journey, alert and report — kept only on your account.</Text>
       </View>
 
-      {hasPendingSync && (
-        <View style={styles.syncWarningBanner}>
+      {serverIssue && !loading && (
+        <Pressable onPress={onRefresh} style={styles.syncWarningBanner} accessibilityRole="button">
           <AlertTriangle size={15} color={colors.warning} />
-          <Text style={styles.syncWarningText}>Some incident information hasn't synced yet.</Text>
-        </View>
+          <Text style={styles.syncWarningText}>
+            Couldn't reach the server — showing what's saved on this phone. Tap to retry.
+          </Text>
+        </Pressable>
       )}
 
       {state !== "empty" ? (
@@ -122,7 +335,15 @@ export function HistoryScreen({
           <View style={styles.searchWrap}>
             <View style={styles.searchBar}>
               <Search size={17} color={colors.mutedForeground} />
-              <Text style={styles.searchText}>Search history</Text>
+              <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search history"
+                placeholderTextColor={colors.mutedForeground}
+                style={styles.searchInput}
+                returnKeyType="search"
+                autoCorrect={false}
+              />
             </View>
           </View>
           <View style={styles.filtersRow}>
@@ -135,51 +356,57 @@ export function HistoryScreen({
         </>
       ) : null}
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      >
         {state === "empty" ? (
           <EmptyState
             title="Nothing here yet"
             body="Your journeys, alerts and reports will appear here as a simple timeline."
-            action={<AppButton size="md">Start a journey</AppButton>}
+          />
+        ) : loading ? (
+          <Text style={styles.loadingText}>Loading your history…</Text>
+        ) : visible.length === 0 ? (
+          <EmptyState
+            title={entries.length === 0 ? "Nothing here yet" : "No matches"}
+            body={
+              entries.length === 0
+                ? "Your SOS alerts, journeys and reports will appear here as a simple timeline."
+                : "Try a different filter or search term."
+            }
           />
         ) : (
           <View style={styles.listSection}>
-            {!loadingIncidents && realSosIncidents.length > 0 && (
-              <>
-                <Text style={styles.monthHeader}>SOS INCIDENTS</Text>
-                {realSosIncidents.map((inc) => {
-                  const st = STATUS[inc.status as keyof typeof STATUS] ?? STATUS.cancelled;
-                  const locText = inc.location
-                    ? `${inc.location.lat.toFixed(4)}, ${inc.location.lon.toFixed(4)}`
-                    : "Location unavailable";
-                  const triggerLabel =
-                    inc.source === "SHAKE" ? "Shake trigger" : "Button trigger";
-                  return (
-                    <Pressable key={inc.id} onPress={() => onOpen?.(inc.id)} style={styles.incidentCard}>
-                      <View style={[styles.incidentIconWrap, styles.iconWrapSos]}>
-                        <Siren size={20} color={colors.emergency} />
-                      </View>
-                      <View style={styles.incidentTextWrap}>
-                        <View style={styles.incidentTopRow}>
-                          <Text style={styles.incidentTitle}>SOS — {triggerLabel}</Text>
-                          <Text style={styles.incidentDate}>{formatDate(inc.startTime)}</Text>
-                        </View>
-                        <Text style={styles.incidentPlace}>{locText}</Text>
-                        <Text style={styles.incidentTime}>{formatTime(inc.startTime)}</Text>
-                      </View>
-                      <Badge tone={st.tone as any}>{st.label}</Badge>
-                    </Pressable>
-                  );
-                })}
-              </>
-            )}
-
-            {!loadingIncidents && realSosIncidents.length === 0 ? (
-              <EmptyState
-                title="Nothing here yet"
-                body="Your SOS alerts will appear here as a simple timeline."
-              />
-            ) : null}
+            {visible.map((e) => {
+              const { Icon, color } = KIND_ICON[e.kind];
+              const card = (
+                <>
+                  <View style={[styles.incidentIconWrap, e.kind === "sos" && styles.iconWrapSos]}>
+                    <Icon size={20} color={color} />
+                  </View>
+                  <View style={styles.incidentTextWrap}>
+                    <View style={styles.incidentTopRow}>
+                      <Text style={styles.incidentTitle}>{e.title}</Text>
+                      <Text style={styles.incidentDate}>{formatDate(e.ts)}</Text>
+                    </View>
+                    <Text style={styles.incidentPlace}>{e.place}</Text>
+                    <Text style={styles.incidentTime}>{formatTime(e.ts)}</Text>
+                  </View>
+                  <Badge tone={e.tone as any}>{e.statusLabel}</Badge>
+                </>
+              );
+              return e.incidentId ? (
+                <Pressable key={e.key} onPress={() => onOpen?.(e.incidentId!)} style={styles.incidentCard}>
+                  {card}
+                </Pressable>
+              ) : (
+                <View key={e.key} style={styles.incidentCard}>
+                  {card}
+                </View>
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -188,7 +415,6 @@ export function HistoryScreen({
     </View>
   );
 }
-
 
 
 const STEP_LABELS: Record<string, { title: string; tone: TimelineTone }> = {
@@ -289,13 +515,27 @@ export function IncidentDetailScreen({
       setIncident(null);
       return;
     }
-    getIncidentById(incidentId)
-      .then((found) => setIncident(found ?? null))
-      .catch(() => setIncident(null));
+    let cancelled = false;
+    (async () => {
+      const local = await getIncidentById(incidentId).catch(() => undefined);
+      if (cancelled) return;
+      if (local) setIncident(local);
+      // Server copy: the only source for incidents made on another device / after a reinstall,
+      // and it fills in a location the phone never got.
+      const remote = await fetchIncidentHistory()
+        .then((list: RemoteIncident[]) => list.find((r) => r.clientIncidentId === incidentId || (r as any).id === incidentId))
+        .catch(() => undefined);
+      if (cancelled) return;
+      if (!local) setIncident(remote ? fromRemote(remote) : null);
+      else if (!local.location && remote) setIncident(withRemoteLocation(local, fromRemote(remote)));
+    })();
 
     fetchIncidentTimeline(incidentId)
       .then(setTimelineEvents)
       .catch(() => setTimelineEvents([]));
+    return () => {
+      cancelled = true;
+    };
   }, [incidentId]);
 
   if (incident === undefined) {
@@ -317,11 +557,11 @@ export function IncidentDetailScreen({
     );
   }
 
-  const st = STATUS[incident.status as keyof typeof STATUS] ?? STATUS.cancelled;
-  const triggerLabel = incident.source === "SHAKE" ? "Shake trigger" : "Button trigger";
+  const st = statusFor(incident.status);
+  const detailTitle = entryFromIncident(incident).title;
   const locText = incident.location
     ? `${incident.location.lat.toFixed(4)}, ${incident.location.lon.toFixed(4)}`
-    : "Location unavailable";
+    : "Location not captured";
 
   const displayTimeline =
     incident.timeline && incident.timeline.length > 0
@@ -346,7 +586,7 @@ export function IncidentDetailScreen({
             <Siren size={24} color={colors.emergency} />
           </View>
           <View style={styles.detailHeaderTextWrap}>
-            <Text style={styles.detailHeaderTitle}>SOS — {triggerLabel}</Text>
+            <Text style={styles.detailHeaderTitle}>{detailTitle}</Text>
             <Text style={styles.detailHeaderSub}>
               {formatDate(incident.startTime)} · {formatTime(incident.startTime)} · {locText}
             </Text>
@@ -431,6 +671,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   searchText: { fontSize: 15, color: colors.mutedForeground },
+  searchInput: { flex: 1, fontSize: 15, color: colors.foreground, paddingVertical: 0 },
+  loadingText: { fontSize: 15, color: colors.mutedForeground, textAlign: "center", marginTop: 32 },
   filtersRow: { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingVertical: 8 },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 20, paddingBottom: 24 },
