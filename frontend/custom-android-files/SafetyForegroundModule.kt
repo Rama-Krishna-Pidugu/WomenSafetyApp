@@ -26,12 +26,12 @@ class SafetyForegroundModule(private val reactContext: ReactApplicationContext) 
                     Log.d(TAG, "[SafetyForegroundModule] sendEvent: $eventName")
                 }
                 reactAppContext?.let { context ->
-                    if (context.hasActiveReactInstance()) {
+                    try {
                         context
                             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                             ?.emit(eventName, params)
-                    } else {
-                        Log.w(TAG, "[SafetyForegroundModule] ReactContext has no active instance to emit $eventName immediately.")
+                    } catch (emitErr: Exception) {
+                        Log.w(TAG, "[SafetyForegroundModule] Could not emit $eventName to JS: ${emitErr.message}")
                     }
                 }
             } catch (e: Exception) {

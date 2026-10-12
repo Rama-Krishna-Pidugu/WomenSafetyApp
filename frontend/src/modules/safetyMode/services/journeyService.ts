@@ -396,6 +396,7 @@ export class JourneyService {
 
     // Voice + foreground service. The mic gate opens ONLY for the lifetime of the journey.
     this.sosFiredAt = 0;
+    voiceRecognitionService.resetForNewJourney?.();
     await voiceRecognitionService.stopListening().catch(() => {});
     const mic = await requestMicrophonePermissions().catch(() => ({ granted: false }));
     if (mic.granted) {
@@ -448,55 +449,60 @@ export class JourneyService {
   public endJourney(status: 'ARRIVED' | 'CANCELLED' = 'CANCELLED'): void {
     if (!this.activeJourney || this.ending) return;
     this.ending = true;
-    const { journeyId } = this.activeJourney;
-    const wasSos = this.persisted?.sosTriggered === true;
-    const last = this.lastFix;
-    const uploader = this.uploader;
+    try {
+      const { journeyId } = this.activeJourney;
+      const wasSos = this.persisted?.sosTriggered === true;
+      const last = this.lastFix;
+      const uploader = this.uploader;
 
-    this.activeJourney.state = 'ENDED';
-    // Close the mic gate FIRST so nothing can re-open the microphone while we tear down.
-    setVoiceJourneyActive(false);
-    this.sosFiredAt = 0;
-    locationService.stopLocationTracking();
-    this.clearTimers();
-    this.unsubBehavior?.();
-    this.unsubBehavior = null;
-    BehaviorAnalysisService.stopMonitoring();
-    this.lastEvaluatedText = '';
+      this.activeJourney.state = 'ENDED';
+      // Close the mic gate FIRST so nothing can re-open the microphone while we tear down.
+      setVoiceJourneyActive(false);
+      this.sosFiredAt = 0;
+      this.sosPending = false;
+      locationService.stopLocationTracking();
+      this.clearTimers();
+      this.unsubBehavior?.();
+      this.unsubBehavior = null;
+      BehaviorAnalysisService.stopMonitoring();
+      this.lastEvaluatedText = '';
 
-    voiceRecognitionService.shutdownForJourneyEnd().catch((err) => {
-      logger.warn('[JourneyService] Error stopping voice recognition on end journey:', err);
-    });
-    safetyForegroundBridge.stopSafetyService().catch((err) => {
-      logger.warn('[JourneyService] Error stopping foreground service on end journey:', err);
-    });
+      voiceRecognitionService.shutdownForJourneyEnd().catch((err) => {
+        logger.warn('[JourneyService] Error stopping voice recognition on end journey:', err);
+      });
+      safetyForegroundBridge.stopSafetyService().catch((err) => {
+        logger.warn('[JourneyService] Error stopping foreground service on end journey:', err);
+      });
 
-    const finalStatus: 'ARRIVED' | 'CANCELLED' | 'SOS' = wasSos ? 'SOS' : status;
-    const incidentId = wasSos ? getActiveIncidentId() ?? undefined : undefined;
-    void (async () => {
-      try {
-        await uploader?.stop();
-        await journeyApi.end(journeyId, {
-          status: finalStatus,
-          lat: last?.lat,
-          lng: last?.lng,
-          incident_id: incidentId,
-        });
-      } catch (err) {
-        logger.warn('[JourneyService] end-of-journey upload failed (queued where possible)', err);
-      }
-    })();
-    AsyncStorage.removeItem(ACTIVE_JOURNEY_STORAGE_KEY).catch(() => {});
+      const finalStatus: 'ARRIVED' | 'CANCELLED' | 'SOS' = wasSos ? 'SOS' : status;
+      const incidentId = wasSos ? getActiveIncidentId() ?? undefined : undefined;
+      void (async () => {
+        try {
+          await uploader?.stop();
+          await journeyApi.end(journeyId, {
+            status: finalStatus,
+            lat: last?.lat,
+            lng: last?.lng,
+            incident_id: incidentId,
+          });
+        } catch (err) {
+          logger.warn('[JourneyService] end-of-journey upload failed (queued where possible)', err);
+        }
+      })();
+      AsyncStorage.removeItem(ACTIVE_JOURNEY_STORAGE_KEY).catch(() => {});
 
-    logger.info(`[JourneyService] Journey ended | id: ${journeyId} | status: ${finalStatus}`);
+      logger.info(`[JourneyService] Journey ended | id: ${journeyId} | status: ${finalStatus}`);
 
-    this.notifyListeners();
-    this.activeJourney = null;
-    this.monitor = null;
-    this.escalation = null;
-    this.uploader = null;
-    this.persisted = null;
-    this.notifyListeners();
+      this.notifyListeners();
+      this.activeJourney = null;
+      this.monitor = null;
+      this.escalation = null;
+      this.uploader = null;
+      this.persisted = null;
+      this.notifyListeners();
+    } finally {
+      this.ending = false;
+    }
   }
 
   public isActive(): boolean {

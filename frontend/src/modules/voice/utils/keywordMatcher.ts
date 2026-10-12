@@ -39,6 +39,9 @@ export const DEFAULT_KEYWORD_DICTIONARY: EmergencyKeywordDictionary = {
     'nannu kapadandi',
     'pramadam',
     'police ki call cheyandi',
+    'help',
+    'emergency',
+    'save me',
   ],
   'hi-IN': [
     'बचाओ',
@@ -53,6 +56,36 @@ export const DEFAULT_KEYWORD_DICTIONARY: EmergencyKeywordDictionary = {
     'police ko bulao',
     'khatra',
     'danger',
+    'help',
+    'emergency',
+    'save me',
+  ],
+  'ta-IN': [
+    'காப்பாத்துங்க',
+    'உதவி',
+    'உதவி செய்யுங்கள்',
+    'அவசரம்',
+    'ஆபத்து',
+    'kaappathunga',
+    'udhavi',
+    'udhavi seiyungal',
+    'avasaram',
+    'aabathu',
+    'help',
+    'emergency',
+    'save me',
+  ],
+  'es-ES': [
+    'Emergencia',
+    'Ayuda',
+    'Ayúdame',
+    'Socorro',
+    'Peligro',
+    'Llama a la policía',
+    'llama a la policia',
+    'help',
+    'emergency',
+    'save me',
   ],
 };
 
@@ -64,7 +97,7 @@ export const normalizeText = (text: string): string => {
   if (!text) return '';
   return text
     .toLowerCase()
-    .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?'"“„]/g, '')
+    .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()?'"“„”’‘…|<>+\\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 };

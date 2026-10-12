@@ -27,12 +27,18 @@ export interface NativeEmergencyKeywordEvent {
   nativeDetectedAtMs?: number;
 }
 
+export interface NativeRecognitionStateEvent {
+  state: string;
+  message?: string;
+}
+
 class SafetyForegroundBridge {
   private static instance: SafetyForegroundBridge;
   private eventEmitter: NativeEventEmitter | null = null;
   private notificationListeners: Set<(action: SafetyNotificationAction) => void> = new Set();
   private transcriptListeners: Set<(data: NativeVoiceTranscriptEvent) => void> = new Set();
   private emergencyKeywordListeners: Set<(data: NativeEmergencyKeywordEvent) => void> = new Set();
+  private recognitionStateListeners: Set<(data: NativeRecognitionStateEvent) => void> = new Set();
   private lastStart: { title: string; message: string; language: SupportedLanguage } | null = null;
 
   private constructor() {
@@ -72,6 +78,18 @@ class SafetyForegroundBridge {
               listener(data);
             } catch (err) {
               logger.error('[SafetyForegroundBridge] Error executing emergency keyword listener:', err);
+            }
+          });
+        });
+
+        // 4. Native recognition state changes (LISTENING, PROCESSING, IDLE, FAILED)
+        this.eventEmitter.addListener('onRecognitionStateChange', (data: NativeRecognitionStateEvent) => {
+          logger.info(`[SafetyForegroundBridge] 📡 Native Recognition State: ${data.state} (${data.message || ''})`);
+          this.recognitionStateListeners.forEach((listener) => {
+            try {
+              listener(data);
+            } catch (err) {
+              logger.error('[SafetyForegroundBridge] Error executing recognition state listener:', err);
             }
           });
         });
@@ -227,6 +245,16 @@ class SafetyForegroundBridge {
     this.emergencyKeywordListeners.add(listener);
     return () => {
       this.emergencyKeywordListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Subscribe to recognition state updates emitted by the native Android service
+   */
+  public onRecognitionStateChange(listener: (data: NativeRecognitionStateEvent) => void): () => void {
+    this.recognitionStateListeners.add(listener);
+    return () => {
+      this.recognitionStateListeners.delete(listener);
     };
   }
 }

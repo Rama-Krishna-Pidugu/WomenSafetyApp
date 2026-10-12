@@ -59,11 +59,26 @@ export class LocationService {
         // Fallback to active GPS fix
       }
 
-      // 2. Query fresh GPS position
+      // 2. Query fresh GPS position with 6-second timeout to prevent indefinite blocking
       if (!loc) {
-        loc = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        });
+        try {
+          const freshPromise = Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.Balanced,
+          });
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000));
+          loc = await Promise.race([freshPromise, timeoutPromise]);
+        } catch (_err) {
+          loc = null;
+        }
+      }
+
+      // 3. Fallback to any recorded last known position if fresh fix timed out
+      if (!loc) {
+        try {
+          loc = await Location.getLastKnownPositionAsync();
+        } catch (_err) {
+          loc = null;
+        }
       }
 
       if (!loc) {

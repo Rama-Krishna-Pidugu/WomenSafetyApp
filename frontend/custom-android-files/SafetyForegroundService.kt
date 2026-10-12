@@ -97,11 +97,22 @@ class SafetyForegroundService : Service() {
             ),
             "te-IN" to listOf(
                 "సహాయం", "నన్ను కాపాడండి", "కాపాడండి", "ప్రమాదం", "పోలీసులకు కాల్ చేయండి",
-                "sahayam", "kapadandi", "nannu kapadandi", "pramadam", "police ki call cheyandi"
+                "sahayam", "kapadandi", "nannu kapadandi", "pramadam", "police ki call cheyandi",
+                "help", "emergency", "save me"
             ),
             "hi-IN" to listOf(
                 "बचाओ", "मदद", "मदद करो", "पुलिस को बुलाओ", "मैं खतरे में हूँ", "खतरा",
-                "bachao", "madad", "madad karo", "police ko bulao", "khatra", "danger"
+                "bachao", "madad", "madad karo", "police ko bulao", "khatra", "danger",
+                "help", "emergency", "save me"
+            ),
+            "ta-IN" to listOf(
+                "காப்பாத்துங்க", "உதவி", "உதவி செய்யுங்கள்", "அவசரம்", "ஆபத்து",
+                "kaappathunga", "udhavi", "udhavi seiyungal", "avasaram", "aabathu",
+                "help", "emergency", "save me"
+            ),
+            "es-ES" to listOf(
+                "emergencia", "ayuda", "ayúdame", "socorro", "peligro",
+                "llama a la policía", "llama a la policia", "help", "emergency", "save me"
             )
         )
     }
@@ -156,9 +167,14 @@ class SafetyForegroundService : Service() {
 
         if (action == ACTION_STOP) {
             Log.i(TAG, "[SafetyForegroundService] Service received ACTION_STOP. Tearing down...")
-            currentState = RecognitionState.STOPPING
+            currentState = RecognitionState.STOPPED
             hasPlayedStartupAlert = false
             emergencyTriggered = false
+            lastEmergencyAt = 0L
+            listeningPaused = false
+            isRunning = false
+            restartRunnable?.let { mainHandler.removeCallbacks(it) }
+            restartRunnable = null
             stopListening()
             stopService()
             return START_NOT_STICKY
@@ -166,18 +182,35 @@ class SafetyForegroundService : Service() {
 
         if (action == ACTION_UPDATE_LANGUAGE) {
             val newLang = intent?.getStringExtra(EXTRA_LANGUAGE) ?: "en-US"
-            Log.i(TAG, "[SafetyForegroundService] Updating language to: $newLang")
-            currentLanguage = newLang
-            if (isRunning && !listeningPaused) {
-                scheduleRestart(100L)
+            Log.i(TAG, "[SafetyForegroundService] Updating language to: $newLang (current=$currentLanguage)")
+            if (newLang != currentLanguage) {
+                currentLanguage = newLang
+                if (isRunning && !listeningPaused) {
+                    scheduleRestart(100L)
+                }
             }
             return START_NOT_STICKY
         }
 
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "WomenSafty Safety Mode Active"
         val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Monitoring live location & emergency voice keywords"
-        currentLanguage = intent.getStringExtra(EXTRA_LANGUAGE) ?: currentLanguage
+        val targetLang = intent.getStringExtra(EXTRA_LANGUAGE) ?: currentLanguage
+        currentLanguage = targetLang
         listeningPaused = false
+        emergencyTriggered = false
+        lastEmergencyAt = 0L
+        consecutiveFatalErrors = 0
+
+        // Clear any leftover restart callbacks from previous journey
+        restartRunnable?.let { mainHandler.removeCallbacks(it) }
+        restartRunnable = null
+
+        // Idempotency: if already running and actively listening in the target language, do not re-create recognizer
+        if (isRunning && currentState == RecognitionState.LISTENING && speechRecognizer != null) {
+            Log.i(TAG, "[SafetyForegroundService] Service and SpeechRecognizer already active in locale $currentLanguage. Keeping active session.")
+            emitStateToJs("LISTENING", null)
+            return START_NOT_STICKY
+        }
 
         // 1. Audit and log all required runtime permissions for Android 14+
         checkAndLogPermissions()
@@ -223,7 +256,12 @@ class SafetyForegroundService : Service() {
                 }
 
                 if (serviceType != 0) {
-                    startForeground(NOTIFICATION_ID, notificationBuilt!!, serviceType)
+                    try {
+                        startForeground(NOTIFICATION_ID, notificationBuilt!!, serviceType)
+                    } catch (typeEx: Exception) {
+                        Log.w(TAG, "[SafetyForegroundService] startForeground with type $serviceType failed (${typeEx.message}), falling back to untyped startForeground")
+                        startForeground(NOTIFICATION_ID, notificationBuilt!!)
+                    }
                 } else {
                     startForeground(NOTIFICATION_ID, notificationBuilt!!)
                 }
@@ -239,9 +277,11 @@ class SafetyForegroundService : Service() {
         } catch (se: SecurityException) {
             Log.e(TAG, "[SafetyForegroundService] SecurityException calling startForeground: ${se.message}", se)
             isRunning = true
+            initAndStartSpeechRecognizer()
         } catch (e: Exception) {
             Log.e(TAG, "[SafetyForegroundService] Exception calling startForeground: ${e.message}", e)
             isRunning = true
+            initAndStartSpeechRecognizer()
         }
 
         // NOT_STICKY: if the OS kills us, do not silently come back with an open microphone.
@@ -263,6 +303,7 @@ class SafetyForegroundService : Service() {
         stopListening()
         unmuteRecognitionBeep()
         currentState = RecognitionState.IDLE
+        emitStateToJs("IDLE", reason)
     }
 
     override fun onDestroy() {
@@ -320,6 +361,7 @@ class SafetyForegroundService : Service() {
 
             try {
                 currentState = RecognitionState.STARTING
+                emitStateToJs("STARTING", null)
                 Log.i(TAG, "[SafetyForegroundService] Recognizer initialized for locale: $currentLanguage")
 
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
@@ -401,14 +443,15 @@ class SafetyForegroundService : Service() {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
+                // Do NOT force EXTRA_PREFER_OFFLINE to true. Forcing offline mode causes Android SpeechRecognizer
+                // to fail with ERROR_LANGUAGE_UNAVAILABLE (13) or ERROR_CLIENT (5) on physical devices without
+                // downloaded offline language packs. Omitting this allows Android to use offline models if present
+                // and seamlessly fallback to standard speech recognition otherwise.
             }
 
             Log.i(TAG, "[SafetyForegroundService] Listening started in locale: $currentLanguage")
             currentState = RecognitionState.LISTENING
+            emitStateToJs("LISTENING", null)
             speechRecognizer?.startListening(recognizerIntent)
         } catch (e: Exception) {
             Log.e(TAG, "[SafetyForegroundService] Exception in startListeningSession: ${e.message}", e)
@@ -422,11 +465,13 @@ class SafetyForegroundService : Service() {
                 Log.i(TAG, "[SafetyForegroundService] Listening ready (onReadyForSpeech)")
                 currentState = RecognitionState.LISTENING
                 consecutiveFatalErrors = 0
+                emitStateToJs("LISTENING", null)
             }
 
             override fun onBeginningOfSpeech() {
                 Log.d(TAG, "[SafetyForegroundService] Speech beginning detected.")
                 currentState = RecognitionState.PROCESSING
+                emitStateToJs("PROCESSING", null)
             }
 
             override fun onRmsChanged(rmsdB: Float) {}
@@ -435,6 +480,7 @@ class SafetyForegroundService : Service() {
             override fun onEndOfSpeech() {
                 Log.d(TAG, "[SafetyForegroundService] Speech segment ended.")
                 currentState = RecognitionState.PROCESSING
+                emitStateToJs("PROCESSING", null)
             }
 
             override fun onError(errorCode: Int) {
@@ -450,7 +496,8 @@ class SafetyForegroundService : Service() {
                         scheduleRestart(100L)
                     }
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                    SpeechRecognizer.ERROR_CLIENT -> {
+                    SpeechRecognizer.ERROR_CLIENT,
+                    SpeechRecognizer.ERROR_AUDIO -> {
                         scheduleRecreation(1000L)
                     }
                     12, 13 -> {
@@ -459,7 +506,7 @@ class SafetyForegroundService : Service() {
                             currentLanguage = "en-US"
                             scheduleRecreation(500L)
                         } else {
-                            handleFatalError("Language unavailable ($errorCode)")
+                            scheduleRecreation(2000L)
                         }
                     }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
@@ -556,7 +603,7 @@ class SafetyForegroundService : Service() {
 
     private fun checkEmergencyKeyword(text: String, language: String): String? {
         val normalized = text.lowercase(Locale.ROOT)
-            .replace(Regex("[.,/#!$%^&*;:{}=\\-_`~()?'\"“„।]"), "")
+            .replace(Regex("[.,/#!$%^&*;:{}=\\-_`~()?'\"“„”’‘…|<>+\\\\]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
         // Whole-word/phrase matching only: "helpful" or "dangerous" must not trigger.
@@ -602,17 +649,8 @@ class SafetyForegroundService : Service() {
         restartRunnable = Runnable {
             if (!isRunning || listeningPaused) return@Runnable
             muteRecognitionBeep()
-            if (speechRecognizer == null) {
-                initAndStartSpeechRecognizer()
-            } else {
-                try {
-                    speechRecognizer?.cancel()
-                    startListeningSession()
-                } catch (e: Exception) {
-                    Log.w(TAG, "[SafetyForegroundService] Error restarting session, recreating: ${e.message}")
-                    initAndStartSpeechRecognizer()
-                }
-            }
+            cleanDestroyRecognizer()
+            initAndStartSpeechRecognizer()
         }
         mainHandler.postDelayed(restartRunnable!!, delayMs)
     }
@@ -652,6 +690,10 @@ class SafetyForegroundService : Service() {
         restartRunnable?.let { mainHandler.removeCallbacks(it) }
         restartRunnable = null
         cleanDestroyRecognizer()
+        if (currentState != RecognitionState.FAILED) {
+            currentState = RecognitionState.IDLE
+            emitStateToJs("IDLE", "Recognizer stopped")
+        }
     }
 
     private fun cleanDestroyRecognizer() {
@@ -664,7 +706,7 @@ class SafetyForegroundService : Service() {
             Log.w(TAG, "[SafetyForegroundService] Error destroying SpeechRecognizer: ${e.message}")
         } finally {
             speechRecognizer = null
-            if (currentState != RecognitionState.FAILED) {
+            if (currentState != RecognitionState.FAILED && currentState != RecognitionState.STARTING && currentState != RecognitionState.RESTARTING) {
                 currentState = RecognitionState.IDLE
             }
         }
@@ -707,6 +749,7 @@ class SafetyForegroundService : Service() {
         emergencyTriggered = false
         releaseWakeLock()
         unmuteRecognitionBeep()
+        emitStateToJs("IDLE", "Service stopped")
 
         try {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

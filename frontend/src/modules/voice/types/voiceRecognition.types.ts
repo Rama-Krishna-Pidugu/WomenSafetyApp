@@ -9,7 +9,7 @@ export type SpeechRecognitionState =
   | 'SUCCESS'
   | 'ERROR';
 
-export type SupportedLanguage = 'en-US' | 'te-IN' | 'hi-IN';
+export type SupportedLanguage = 'en-US' | 'te-IN' | 'hi-IN' | 'ta-IN' | 'es-ES';
 
 export interface LanguageOption {
   code: SupportedLanguage;
@@ -22,6 +22,8 @@ export const SUPPORTED_LANGUAGES: LanguageOption[] = [
   { code: 'en-US', label: 'English (US)', nativeName: 'English', flagIcon: '🇺🇸' },
   { code: 'te-IN', label: 'Telugu (India)', nativeName: 'తెలుగు', flagIcon: '🇮🇳' },
   { code: 'hi-IN', label: 'Hindi (India)', nativeName: 'हिन्दी', flagIcon: '🇮🇳' },
+  { code: 'ta-IN', label: 'Tamil (India)', nativeName: 'தமிழ்', flagIcon: '🇮🇳' },
+  { code: 'es-ES', label: 'Spanish', nativeName: 'Español', flagIcon: '🇪🇸' },
 ];
 
 export interface SpeechResultsEvent {

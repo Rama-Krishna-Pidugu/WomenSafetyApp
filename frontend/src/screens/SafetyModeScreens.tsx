@@ -436,7 +436,7 @@ export function JourneyContactsScreen({
   );
 }
 
-function SafetyModeVoiceCard() {
+function SafetyModeVoiceCard({ isConsentPreview = false }: { isConsentPreview?: boolean }) {
   const {
     isListening,
     recognitionState,
@@ -450,50 +450,57 @@ function SafetyModeVoiceCard() {
     changeLanguage,
   } = useVoiceState();
 
-  const { emergencyActive: _isDetected, latestEmergencyEvent } = useJourney();
+  const { isJourneyActive, emergencyActive: _isDetected, latestEmergencyEvent } = useJourney();
   const [showLanguages, setShowLanguages] = useState(false);
 
   const activeTranscript = recognizedText || partialText;
   const isDetected = _isDetected || !!latestEmergencyEvent;
+  const actuallyListening = isListening && isJourneyActive;
 
   return (
     <Card style={styles.voiceCard}>
       <View style={styles.voiceHeader}>
         <View style={styles.voiceTitleRow}>
-          <Volume2 size={18} color={isListening ? colors.primary : colors.mutedForeground} />
+          <Volume2 size={18} color={actuallyListening ? colors.primary : colors.mutedForeground} />
           <Text style={styles.voiceTitle}>Background Voice Detection</Text>
         </View>
         {isDetected ? (
           <Badge tone="emergency">Keyword Detected</Badge>
-        ) : isListening ? (
+        ) : actuallyListening ? (
           <Badge tone="success">Listening</Badge>
         ) : recognitionState === "PROCESSING" ? (
           <Badge tone="warning">Processing...</Badge>
+        ) : isConsentPreview ? (
+          <Badge tone="neutral">Auto-starts with journey</Badge>
         ) : (
           <Badge tone="neutral">Standby</Badge>
         )}
       </View>
 
       <Text style={styles.voiceSub}>
-        Listens for distress keywords like <Text style={{ fontWeight: "700" }}>"Help", "Bachao", "Save me"</Text> to trigger an auto-alert.
+        {isConsentPreview
+          ? 'Voice SOS detection begins automatically when you start your monitored journey.'
+          : 'Listens for distress keywords like "Emergency", "Help", "Bachao", "Save me" to trigger an auto-alert.'}
       </Text>
 
-      <View style={styles.transcriptBox}>
-        <Text style={styles.transcriptLabel}>Live Audio Transcript</Text>
-        <Text style={[styles.transcriptText, !activeTranscript && styles.transcriptPlaceholder]}>
-          {activeTranscript ? `"${activeTranscript}"` : "Say emergency keywords to trigger SOS..."}
-        </Text>
+      {!isConsentPreview && (
+        <View style={styles.transcriptBox}>
+          <Text style={styles.transcriptLabel}>Live Audio Transcript</Text>
+          <Text style={[styles.transcriptText, !activeTranscript && styles.transcriptPlaceholder]}>
+            {activeTranscript ? `"${activeTranscript}"` : "Say emergency keywords to trigger SOS..."}
+          </Text>
 
-        {isListening && (
-          <View style={styles.volumeRow}>
-            <Volume2 size={14} color={colors.primary} />
-            <View style={styles.volumeTrack}>
-              <View style={[styles.volumeFill, { width: `${Math.min(100, volumeLevel * 100)}%` }]} />
+          {actuallyListening && (
+            <View style={styles.volumeRow}>
+              <Volume2 size={14} color={colors.primary} />
+              <View style={styles.volumeTrack}>
+                <View style={[styles.volumeFill, { width: `${Math.min(100, volumeLevel * 100)}%` }]} />
+              </View>
+              <Text style={styles.volumeText}>{Math.round(volumeLevel * 100)}%</Text>
             </View>
-            <Text style={styles.volumeText}>{Math.round(volumeLevel * 100)}%</Text>
-          </View>
-        )}
-      </View>
+          )}
+        </View>
+      )}
 
       {isDetected && latestEmergencyEvent && (
         <View style={styles.detectedBox}>
@@ -509,7 +516,7 @@ function SafetyModeVoiceCard() {
         </View>
       )}
 
-      {speechError && (
+      {speechError && !isConsentPreview && (
         <View style={styles.errorBox}>
           <AlertCircle size={16} color={colors.emergency} />
           <Text style={styles.errorText}>{speechError}</Text>
@@ -544,14 +551,16 @@ function SafetyModeVoiceCard() {
         </View>
       )}
 
-      <AppButton
-        variant={isListening ? "secondary" : "primary"}
-        size="md"
-        leading={isListening ? <MicOff size={16} color={colors.foreground} /> : <Mic size={16} color={colors.primaryForeground} />}
-        onPress={isListening ? stopListening : () => startListening(currentLanguage)}
-      >
-        {isListening ? "Stop Voice Detection" : "Start Voice Detection"}
-      </AppButton>
+      {!isConsentPreview && isJourneyActive && (
+        <AppButton
+          variant={actuallyListening ? "secondary" : "primary"}
+          size="md"
+          leading={actuallyListening ? <MicOff size={16} color={colors.foreground} /> : <Mic size={16} color={colors.primaryForeground} />}
+          onPress={actuallyListening ? stopListening : () => startListening(currentLanguage, true)}
+        >
+          {actuallyListening ? "Pause Voice Detection" : "Resume Voice Detection"}
+        </AppButton>
+      )}
     </Card>
   );
 }
@@ -589,7 +598,7 @@ export function JourneyConsentScreen({
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <SafetyModeVoiceCard />
+        <SafetyModeVoiceCard isConsentPreview={true} />
         <View style={styles.promisesList}>
           {PROMISES.map(({ icon: Icon, title, body }) => (
             <Card key={title} style={styles.promiseCard}>
@@ -1080,6 +1089,8 @@ export function JourneyActiveScreen({
             </View>
           ) : null}
 
+          <SafetyModeVoiceCard isConsentPreview={false} />
+
           {/* Metrics Pill Grid (Required by tests: 9:36 PM, 62%) */}
           <View style={styles.miniMetricsRow}>
             <View style={styles.miniMetric}>
@@ -1362,7 +1373,17 @@ export function SafetyModeScreen({
       isStartingRef.current = true;
       setIsStarting(true);
       setStartupError(null);
-      await startJourney(config);
+
+      // Startup timeout guard (12 seconds) so the screen never stays stuck on 'Please wait'
+      const startPromise = startJourney(config);
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Starting the monitored journey timed out. Please verify GPS and network access, then tap Retry.")),
+          12000
+        )
+      );
+
+      await Promise.race([startPromise, timeoutPromise]);
       setStep("active");
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : "Please check location and service access and try again.";
@@ -1390,9 +1411,11 @@ export function SafetyModeScreen({
     try {
       const micPerm = await requestMicrophonePermissions();
       if (!micPerm.granted) {
+        const errorMsg = micPerm.message || "WomenSafty requires microphone access to detect emergency keywords during your journey.";
+        setStartupError(errorMsg);
         Alert.alert(
           "Microphone Permission Required",
-          micPerm.message || "WomenSafty requires microphone access to detect emergency keywords during your journey.",
+          errorMsg,
           [
             { text: "Cancel", style: "cancel" },
             {
@@ -1400,6 +1423,7 @@ export function SafetyModeScreen({
               onPress: async () => {
                 const retryPerm = await requestMicrophonePermissions();
                 if (retryPerm.granted) {
+                  setStartupError(null);
                   await executeStart();
                 } else {
                   setStartupError("Microphone permission was denied. Please grant permission in settings to monitor your journey.");

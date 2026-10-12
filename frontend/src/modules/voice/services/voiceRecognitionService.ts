@@ -52,7 +52,7 @@ export class VoiceRecognitionService {
   }
 
   /**
-   * Listen to native Android foreground service speech recognition transcripts
+   * Listen to native Android foreground service speech recognition transcripts & state changes
    */
   private bindNativeForegroundBridgeEvents(): void {
     if (Platform.OS === 'android') {
@@ -64,12 +64,30 @@ export class VoiceRecognitionService {
         if (data.isFinal) {
           this.recognizedText = data.transcript;
           this.partialText = '';
-          this.updateState('SUCCESS');
+          this.updateState(this.isContinuousMonitoring ? 'LISTENING' : 'SUCCESS');
         } else {
           this.partialText = data.transcript;
           this.updateState('LISTENING');
         }
         this.notifyText();
+      });
+
+      safetyForegroundBridge.onRecognitionStateChange((data) => {
+        logger.info(`[VoiceRecognitionService] Syncing native state: ${data.state} (msg: ${data.message || ''})`);
+        const st = (data.state || '').toUpperCase();
+        if (st === 'LISTENING') {
+          this.updateState('LISTENING');
+          this.notifyError(null);
+        } else if (st === 'PROCESSING' || st === 'STARTING' || st === 'RESTARTING') {
+          this.updateState('PROCESSING');
+        } else if (st === 'FAILED' || st === 'ERROR') {
+          this.updateState('ERROR');
+          this.notifyError(data.message || 'Speech recognition encountered an error.');
+        } else if (st === 'STOPPED' || st === 'IDLE') {
+          if (!this.sosPaused && !this.isContinuousMonitoring) {
+            this.updateState('IDLE');
+          }
+        }
       });
     }
   }
@@ -148,7 +166,28 @@ export class VoiceRecognitionService {
   /** Journey ended: clear all pause state and make sure nothing keeps the mic. */
   public async shutdownForJourneyEnd(): Promise<void> {
     this.sosPaused = false;
+    this.isContinuousMonitoring = false;
     await this.stopListening();
+    if (Platform.OS === 'android') {
+      await safetyForegroundBridge.stopSafetyService().catch(() => {});
+    }
+    this.updateState('IDLE');
+  }
+
+  /** Reset all journey-scoped state cleanly for a fresh journey start. */
+  public resetForNewJourney(): void {
+    logger.info('[VoiceRecognitionService] Resetting voice recognition state for new journey.');
+    this.sosPaused = false;
+    this.isContinuousMonitoring = false;
+    this.recognizedText = '';
+    this.partialText = '';
+    if (this.restartTimeout) {
+      clearTimeout(this.restartTimeout);
+      this.restartTimeout = null;
+    }
+    this.notifyText();
+    this.notifyError(null);
+    this.updateState('IDLE');
   }
 
   /**

@@ -18,6 +18,7 @@ jest.mock('./safetyForegroundBridge', () => {
     __listeners: listeners,
     onVoiceTranscript: jest.fn(() => jest.fn()),
     onNotificationAction: jest.fn(() => jest.fn()),
+    onRecognitionStateChange: jest.fn(() => jest.fn()),
     onEmergencyKeyword: jest.fn((l: (d: any) => void) => {
       listeners.push(l);
       return jest.fn();

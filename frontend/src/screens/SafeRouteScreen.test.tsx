@@ -26,12 +26,23 @@ jest.mock("../modules/location/services/safeRouteService", () => ({
     fetchSafeRoutes: jest.fn(),
   },
 }));
+jest.mock("../modules/safetyMode/services/placeSearchService", () => ({
+  searchDestinations: jest.fn(),
+  getRecentDestinations: jest.fn().mockResolvedValue([]),
+  rememberDestination: jest.fn().mockResolvedValue(undefined),
+  reverseGeocodeOsm: jest.fn().mockResolvedValue(null),
+}));
 
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react-native";
 import { SafeRouteScreen } from "./SafeRouteScreen";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../services/liveLocationSharing";
 import { sendSilentSms } from "../services/sosNativeService";
 import { safeRouteService } from "../modules/location/services/safeRouteService";
+import {
+  searchDestinations,
+  getRecentDestinations,
+  rememberDestination,
+} from "../modules/safetyMode/services/placeSearchService";
 
 const mockedStart = startLiveLocationSharing as jest.Mock;
 const mockedStop = stopLiveLocationSharing as jest.Mock;
@@ -40,9 +51,16 @@ const mockedSendSms = sendSilentSms as jest.Mock;
 const mockedPlaces = safeRouteService.fetchNearbySafePlaces as jest.Mock;
 const mockedRoutes = safeRouteService.fetchSafeRoutes as jest.Mock;
 
+const mockedSearchDestinations = searchDestinations as jest.Mock;
+const mockedGetRecent = getRecentDestinations as jest.Mock;
+const mockedRemember = rememberDestination as jest.Mock;
+
 beforeEach(() => {
   mockedPlaces.mockResolvedValue({ places: [], source: "unavailable" });
   mockedRoutes.mockResolvedValue(null);
+  mockedSearchDestinations.mockResolvedValue([]);
+  mockedGetRecent.mockResolvedValue([]);
+  mockedRemember.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -132,5 +150,145 @@ describe("SafeRouteScreen - live safe places and ranked routes", () => {
     await render(<SafeRouteScreen state="results" />);
 
     expect(await screen.findByText(/Straight-line path/, {}, { timeout: 3000 })).toBeTruthy();
+  });
+});
+
+describe("SafeRouteScreen — destination search & OpenStreetMap integration", () => {
+  const mockPlaces = [
+    {
+      id: "dest-1",
+      name: "Indiranagar Metro Station",
+      address: "100 Feet Rd, Bengaluru",
+      lat: 12.9784,
+      lng: 77.6408,
+    },
+    {
+      id: "dest-2",
+      name: "MG Road Metro",
+      address: "MG Road, Bengaluru",
+      lat: 12.9756,
+      lng: 77.6066,
+    },
+  ];
+
+  it("opens destination search when tapping search entry bar", async () => {
+    await render(<SafeRouteScreen state="results" />);
+
+    fireEvent.press(screen.getByTestId("btn-open-search"));
+
+    expect(await screen.findByTestId("safe-route-search-input")).toBeTruthy();
+    expect(screen.getByText("Pick destination on OpenStreetMap")).toBeTruthy();
+  });
+
+  it("searches destinations and renders results list", async () => {
+    mockedSearchDestinations.mockResolvedValue(mockPlaces);
+
+    await render(<SafeRouteScreen state="search" />);
+
+    const input = screen.getByTestId("safe-route-search-input");
+    fireEvent.changeText(input, "Indiranagar");
+
+    expect(await screen.findByText("Indiranagar Metro Station")).toBeTruthy();
+    expect(screen.getByText("MG Road Metro")).toBeTruthy();
+    expect(mockedSearchDestinations).toHaveBeenCalledWith("Indiranagar", undefined);
+  });
+
+  it("selects a destination, updates the results screen, remembers destination, and generates safe routes", async () => {
+    mockedSearchDestinations.mockResolvedValue(mockPlaces);
+    mockedRoutes.mockResolvedValue({
+      source: "osrm",
+      routes: [
+        {
+          id: "route-dest-1",
+          label: "Safest route to Indiranagar",
+          detail: "Well lit route",
+          risk: "low",
+          score: 92,
+          distanceM: 4200,
+          durationS: 720,
+          poiCount: 15,
+          detourRatio: 1.05,
+          reasons: [],
+          points: [
+            [12.9716, 77.5946],
+            [12.9784, 77.6408],
+          ],
+        },
+      ],
+    });
+
+    await render(<SafeRouteScreen state="search" />);
+
+    const input = screen.getByTestId("safe-route-search-input");
+    fireEvent.changeText(input, "Indiranagar");
+
+    const item = await screen.findByText("Indiranagar Metro Station");
+    fireEvent.press(item);
+
+    // Screen should return to results view with active destination card
+    const card = await screen.findByTestId("active-destination-card");
+    expect(card).toBeTruthy();
+    expect(screen.getAllByText("Indiranagar Metro Station").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("CHOSEN DESTINATION")).toBeTruthy();
+    expect(mockedRemember).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Indiranagar Metro Station", lat: 12.9784, lng: 77.6408 })
+    );
+
+    // Should fetch safe routes for the selected destination
+    await waitFor(() =>
+      expect(mockedRoutes).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destination: { latitude: 12.9784, longitude: 77.6408 },
+          destinationName: "Indiranagar Metro Station",
+        })
+      )
+    );
+  });
+
+  it("clears chosen destination and reverts to live location sharing view", async () => {
+    mockedSearchDestinations.mockResolvedValue(mockPlaces);
+
+    await render(<SafeRouteScreen state="search" />);
+
+    fireEvent.changeText(screen.getByTestId("safe-route-search-input"), "Indiranagar");
+    const item = await screen.findByText("Indiranagar Metro Station");
+    fireEvent.press(item);
+
+    expect(await screen.findByTestId("active-destination-card")).toBeTruthy();
+
+    // Tap clear destination
+    fireEvent.press(screen.getByTestId("btn-clear-destination"));
+
+    // Destination card should be gone, search bar should be back
+    await waitFor(() => expect(screen.queryByTestId("active-destination-card")).toBeNull());
+    expect(screen.getByTestId("btn-open-search")).toBeTruthy();
+  });
+
+  it("displays helpful error message when destination search fails and allows retrying", async () => {
+    mockedSearchDestinations.mockRejectedValueOnce(new Error("Network connection error"));
+
+    await render(<SafeRouteScreen state="search" />);
+
+    fireEvent.changeText(screen.getByTestId("safe-route-search-input"), "Koramangala");
+
+    expect(await screen.findByTestId("search-error-box")).toBeTruthy();
+    expect(screen.getByText("Network connection error")).toBeTruthy();
+
+    // Retry search
+    mockedSearchDestinations.mockResolvedValueOnce(mockPlaces);
+    fireEvent.press(screen.getByTestId("btn-retry-search"));
+
+    expect(await screen.findByText("Indiranagar Metro Station")).toBeTruthy();
+  });
+
+  it("displays no destinations found when search returns empty results", async () => {
+    mockedSearchDestinations.mockResolvedValue([]);
+
+    await render(<SafeRouteScreen state="search" />);
+
+    fireEvent.changeText(screen.getByTestId("safe-route-search-input"), "NonExistentPlaceXYZ");
+
+    expect(await screen.findByTestId("no-results-box")).toBeTruthy();
+    expect(screen.getByText("No destinations found")).toBeTruthy();
   });
 });

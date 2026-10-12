@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, Linking, Alert, Platform } from "react-native";
+import {
+  View,
+  Text,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Linking,
+  Alert,
+  Platform,
+  TextInput,
+  ActivityIndicator,
+} from "react-native";
 import {
   Clock,
   MapPin,
@@ -17,6 +28,9 @@ import {
   Ambulance,
   Shield,
   LocateFixed,
+  X,
+  AlertCircle,
+  RotateCcw,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { AppButton } from "../components/ds/AppButton";
@@ -24,6 +38,7 @@ import { Badge } from "../components/ds/Badge";
 import { NavBar } from "../components/ds/NavBar";
 import { LiveTrackingMapView, LatLng, RoutePolyline, SafeSpotMarker } from "../components/app/LiveTrackingMapView";
 import { GeofenceSettingsModal, GeofenceConfig } from "../components/app/GeofenceSettingsModal";
+import { MapPicker } from "../components/app/MapPicker";
 import { locationService } from "../modules/location/services/locationService";
 import {
   safeRouteService,
@@ -32,6 +47,13 @@ import {
   SafePlaceKind,
   SafeRouteOption,
 } from "../modules/location/services/safeRouteService";
+import {
+  searchDestinations,
+  getRecentDestinations,
+  rememberDestination,
+  reverseGeocodeOsm,
+} from "../modules/safetyMode/services/placeSearchService";
+import type { JourneyDestination } from "../modules/safetyMode/types/journey.types";
 import { contactStorageService } from "../services/contactStorageService";
 import { sendSilentSms } from "../services/sosNativeService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "../services/liveLocationSharing";
@@ -118,6 +140,128 @@ export function SafeRouteScreen({
   const [realRoutes, setRealRoutes] = useState<SafeRouteOption[] | null>(null);
   const [routesStatus, setRoutesStatus] = useState<"idle" | "loading" | "live" | "offline">("idle");
   const [selectedRefId, setSelectedRefId] = useState<string | null>(null);
+
+  // Destination search & OpenStreetMap picker state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<JourneyDestination[]>([]);
+  const [recentDestinations, setRecentDestinations] = useState<JourneyDestination[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [showMapPicker, setShowMapPicker] = useState(false);
+  const searchRequestIdRef = useRef(0);
+
+  // Load recent destinations when search screen is active
+  useEffect(() => {
+    if (screenState === "search") {
+      let isAlive = true;
+      getRecentDestinations()
+        .then((items) => {
+          if (isAlive) setRecentDestinations(items);
+        })
+        .catch(() => undefined);
+      return () => {
+        isAlive = false;
+      };
+    }
+  }, [screenState]);
+
+  // Debounced search query
+  const performSearch = useCallback(async (q: string) => {
+    const trimmed = q.trim();
+    if (trimmed.length < 2) {
+      setSearchResults([]);
+      setHasSearched(false);
+      setIsSearching(false);
+      setSearchError(null);
+      return;
+    }
+    const reqId = ++searchRequestIdRef.current;
+    setIsSearching(true);
+    setSearchError(null);
+    try {
+      const near = hasGpsFix ? { lat: userLocation.lat, lng: userLocation.lng } : undefined;
+      const results = await searchDestinations(trimmed, near);
+      if (reqId !== searchRequestIdRef.current || !isMountedRef.current) return;
+      setSearchResults(results);
+      setHasSearched(true);
+    } catch (err: any) {
+      if (reqId !== searchRequestIdRef.current || !isMountedRef.current) return;
+      setSearchError(err?.message || "Could not search destinations. Please check your network.");
+      setSearchResults([]);
+    } finally {
+      if (reqId === searchRequestIdRef.current && isMountedRef.current) {
+        setIsSearching(false);
+      }
+    }
+  }, [hasGpsFix, userLocation.lat, userLocation.lng]);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      setHasSearched(false);
+      setIsSearching(false);
+      setSearchError(null);
+      return;
+    }
+    setIsSearching(true);
+    const reqId = ++searchRequestIdRef.current;
+    const timer = setTimeout(async () => {
+      try {
+        const near = hasGpsFix ? { lat: userLocation.lat, lng: userLocation.lng } : undefined;
+        const results = await searchDestinations(q, near);
+        if (reqId !== searchRequestIdRef.current || !isMountedRef.current) return;
+        setSearchResults(results);
+        setHasSearched(true);
+        setSearchError(null);
+      } catch (err: any) {
+        if (reqId !== searchRequestIdRef.current || !isMountedRef.current) return;
+        setSearchError(err?.message || "Could not search destinations. Please check your network.");
+        setSearchResults([]);
+      } finally {
+        if (reqId === searchRequestIdRef.current && isMountedRef.current) {
+          setIsSearching(false);
+        }
+      }
+    }, 400);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [searchQuery, hasGpsFix, userLocation.lat, userLocation.lng]);
+
+  const handleSelectDestination = (dest: JourneyDestination) => {
+    if (typeof dest.lat === "number" && typeof dest.lng === "number") {
+      setDestination({ lat: dest.lat, lng: dest.lng });
+      setDestinationName(dest.name);
+      void rememberDestination(dest);
+      setScreenState("results");
+    }
+  };
+
+  const handleMapPick = (coords: { lat: number; lng: number }) => {
+    setShowMapPicker(false);
+    const initialName = `Map Pin (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+    const customPlace: JourneyDestination = {
+      id: `osm-${coords.lat.toFixed(5)}-${coords.lng.toFixed(5)}`,
+      name: initialName,
+      address: "Chosen on OpenStreetMap",
+      lat: coords.lat,
+      lng: coords.lng,
+    };
+    handleSelectDestination(customPlace);
+    void reverseGeocodeOsm(coords.lat, coords.lng).then((res) => {
+      if (res?.name) {
+        setDestinationName(res.name);
+        void rememberDestination({
+          ...customPlace,
+          name: res.name,
+          address: res.address || customPlace.address,
+        });
+      }
+    });
+  };
 
   const userLocationRef = useRef(userLocation);
   userLocationRef.current = userLocation;
@@ -390,23 +534,153 @@ export function SafeRouteScreen({
   }));
 
   if (screenState === "search") {
+    const list = searchQuery.trim().length >= 2 ? searchResults : recentDestinations;
     return (
       <View style={styles.screen}>
-        <NavBar title="Safe route search" onBack={onBack} />
+        <NavBar
+          title="Safe route search"
+          onBack={() => {
+            if (initialState === "search") {
+              onBack?.();
+            } else {
+              setScreenState("results");
+            }
+          }}
+        />
         <View style={styles.searchContainer}>
           <View style={styles.searchBar}>
             <Search size={18} color={colors.mutedForeground} />
-            <Text style={styles.searchPlaceholder}>Where are you going?</Text>
+            <TextInput
+              testID="safe-route-search-input"
+              style={styles.searchInput}
+              placeholder="Search destination or address"
+              placeholderTextColor={colors.mutedForeground}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              autoFocus={true}
+              autoCorrect={false}
+              returnKeyType="search"
+            />
+            {searchQuery.length > 0 && (
+              <Pressable
+                testID="btn-clear-search-query"
+                onPress={() => {
+                  setSearchQuery("");
+                  setSearchResults([]);
+                  setHasSearched(false);
+                  setSearchError(null);
+                }}
+                hitSlop={8}
+              >
+                <X size={16} color={colors.mutedForeground} />
+              </Pressable>
+            )}
           </View>
-          <Text style={styles.sectionHeaderTitle}>Saved & Recent Places</Text>
-          <View style={styles.emptyPlacesBox}>
-            <MapPin size={22} color={colors.mutedForeground} />
-            <Text style={styles.emptyPlacesTitle}>No saved places yet</Text>
-            <Text style={styles.emptyPlacesSub}>
-              Places you search for and navigate to will show up here.
+
+          <Pressable
+            testID="btn-safe-route-pick-osm"
+            style={styles.osmPickBtn}
+            onPress={() => setShowMapPicker(true)}
+          >
+            <MapPin size={16} color={colors.primary} />
+            <Text style={styles.osmPickBtnText}>Pick destination on OpenStreetMap</Text>
+          </Pressable>
+
+          {searchError && (
+            <View style={styles.searchErrorBox} testID="search-error-box">
+              <AlertCircle size={16} color={colors.emergency} />
+              <Text style={styles.searchErrorText}>{searchError}</Text>
+              <Pressable
+                testID="btn-retry-search"
+                style={styles.searchRetryBtn}
+                onPress={() => void performSearch(searchQuery)}
+              >
+                <RotateCcw size={12} color="#fff" />
+                <Text style={styles.searchRetryBtnText}>Retry</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <ScrollView
+            style={styles.searchResultsScroll}
+            contentContainerStyle={styles.searchResultsContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Text style={styles.sectionHeaderTitle}>
+              {searchQuery.trim().length >= 2 ? "Search Results" : "Recent & Saved Places"}
             </Text>
-          </View>
+
+            {isSearching && (
+              <View style={styles.searchingRow} testID="searching-indicator">
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={styles.searchingText}>Searching OpenStreetMap...</Text>
+              </View>
+            )}
+
+            {!isSearching && hasSearched && searchResults.length === 0 && !searchError && (
+              <View style={styles.emptyPlacesBox} testID="no-results-box">
+                <MapPin size={22} color={colors.mutedForeground} />
+                <Text style={styles.emptyPlacesTitle}>No destinations found</Text>
+                <Text style={styles.emptyPlacesSub}>
+                  No places found for &quot;{searchQuery}&quot;. Try a different area or tap the button above to pick on OpenStreetMap.
+                </Text>
+              </View>
+            )}
+
+            {!isSearching && !hasSearched && recentDestinations.length === 0 && searchQuery.trim().length < 2 && (
+              <View style={styles.emptyPlacesBox}>
+                <MapPin size={22} color={colors.mutedForeground} />
+                <Text style={styles.emptyPlacesTitle}>Search any location</Text>
+                <Text style={styles.emptyPlacesSub}>
+                  Type a destination, street, or landmark, or drop a pin on OpenStreetMap.
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.placesList}>
+              {list.map((place) => {
+                const distKm =
+                  hasGpsFix && typeof place.lat === "number" && typeof place.lng === "number"
+                    ? locationService.calculateDistanceKm(userLocation.lat, userLocation.lng, place.lat, place.lng)
+                    : null;
+                return (
+                  <Pressable
+                    key={`${place.id || place.name}-${place.lat}-${place.lng}`}
+                    testID={`destination-item-${place.id || place.name}`}
+                    style={styles.placeCard}
+                    onPress={() => handleSelectDestination(place)}
+                  >
+                    <View style={styles.placeIcon}>
+                      <MapPin size={18} color={colors.primary} />
+                    </View>
+                    <View style={styles.placeTextWrap}>
+                      <Text style={styles.placeName} numberOfLines={1}>
+                        {place.name}
+                      </Text>
+                      {place.address ? (
+                        <Text style={styles.placeDetail} numberOfLines={2}>
+                          {place.address}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {distKm != null && (
+                      <Text style={styles.placeDistText}>
+                        {distKm < 1 ? `${Math.round(distKm * 1000)} m` : `${distKm.toFixed(1)} km`}
+                      </Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
         </View>
+
+        <MapPicker
+          open={showMapPicker}
+          initial={hasGpsFix ? { lat: userLocation.lat, lng: userLocation.lng } : undefined}
+          onPick={handleMapPick}
+          onClose={() => setShowMapPicker(false)}
+        />
       </View>
     );
   }
@@ -437,6 +711,65 @@ export function SafeRouteScreen({
               : "Waiting for a real GPS fix…"}
           </Text>
         </View>
+
+        {/* Destination Selection & Search Entry */}
+        {destination ? (
+          <View style={styles.destinationCard} testID="active-destination-card">
+            <View style={styles.destinationHeader}>
+              <View style={styles.destinationInfo}>
+                <View style={styles.destDotRow}>
+                  <MapPin size={15} color={colors.primary} />
+                  <Text style={styles.destHeaderTitle}>CHOSEN DESTINATION</Text>
+                </View>
+                <Text style={styles.destName} numberOfLines={1}>
+                  {destinationName}
+                </Text>
+                <Text style={styles.destCoords}>
+                  GPS: {destination.lat.toFixed(5)}, {destination.lng.toFixed(5)}
+                </Text>
+              </View>
+              <View style={styles.destActions}>
+                <Pressable
+                  testID="btn-change-destination"
+                  style={styles.destChangeBtn}
+                  onPress={() => setScreenState("search")}
+                >
+                  <Text style={styles.destChangeText}>Change</Text>
+                </Pressable>
+                <Pressable
+                  testID="btn-clear-destination"
+                  style={styles.destClearBtn}
+                  onPress={() => {
+                    setDestination(null);
+                    setDestinationName(null);
+                  }}
+                  accessibilityLabel="Clear destination"
+                >
+                  <X size={16} color={colors.mutedForeground} />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : (
+          <View style={styles.searchEntryRow}>
+            <Pressable
+              testID="btn-open-search"
+              style={styles.searchEntryBar}
+              onPress={() => setScreenState("search")}
+            >
+              <Search size={16} color={colors.mutedForeground} />
+              <Text style={styles.searchEntryPlaceholder}>Search destination or address...</Text>
+            </Pressable>
+            <Pressable
+              testID="btn-open-map-picker"
+              style={styles.mapPickIconBtn}
+              onPress={() => setShowMapPicker(true)}
+              accessibilityLabel="Pick on OpenStreetMap"
+            >
+              <MapPin size={18} color={colors.primary} />
+            </Pressable>
+          </View>
+        )}
 
         {/* Map Header Controls */}
         <View style={styles.mapHeaderRow}>
@@ -674,6 +1007,14 @@ export function SafeRouteScreen({
         onChangeConfig={setGeofenceConfig}
         onClose={() => setShowGeofenceModal(false)}
       />
+
+      {/* OpenStreetMap Pin Picker Modal for Results View */}
+      <MapPicker
+        open={showMapPicker}
+        initial={hasGpsFix ? { lat: userLocation.lat, lng: userLocation.lng } : undefined}
+        onPick={handleMapPick}
+        onClose={() => setShowMapPicker(false)}
+      />
     </View>
   );
 }
@@ -858,5 +1199,173 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   secondaryBtnText: { fontSize: 14, fontWeight: "600", color: colors.foreground },
+  searchInput: { flex: 1, color: colors.foreground, fontSize: 15, padding: 0 },
+  osmPickBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: `${colors.primary}12`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}30`,
+    borderRadius: radii.xl,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    marginBottom: 16,
+    gap: 8,
+  },
+  osmPickBtnText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: colors.primary,
+  },
+  destinationCard: {
+    backgroundColor: `${colors.primary}0D`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}35`,
+    borderRadius: radii.xl,
+    padding: 14,
+    marginTop: 6,
+    marginBottom: 10,
+    gap: 4,
+  },
+  destinationHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  destinationInfo: {
+    flex: 1,
+    marginRight: 8,
+  },
+  destDotRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  destHeaderTitle: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: colors.primary,
+    letterSpacing: 0.5,
+  },
+  destName: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: colors.foreground,
+    marginTop: 2,
+  },
+  destCoords: {
+    fontSize: 11,
+    color: colors.mutedForeground,
+    marginTop: 1,
+  },
+  destActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  destChangeBtn: {
+    backgroundColor: `${colors.primary}20`,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.md,
+  },
+  destChangeText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.primary,
+  },
+  destClearBtn: {
+    padding: 6,
+    borderRadius: radii.md,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  searchEntryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  searchEntryBar: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    height: 48,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.xl,
+    paddingHorizontal: 14,
+    gap: 10,
+  },
+  searchEntryPlaceholder: {
+    fontSize: 14,
+    color: colors.mutedForeground,
+  },
+  mapPickIconBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.xl,
+    backgroundColor: `${colors.primary}12`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}30`,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  searchErrorBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: `${colors.emergency}15`,
+    borderWidth: 1,
+    borderColor: `${colors.emergency}35`,
+    borderRadius: radii.lg,
+    padding: 10,
+    marginBottom: 12,
+    gap: 8,
+  },
+  searchErrorText: {
+    flex: 1,
+    fontSize: 12,
+    color: colors.emergency,
+    lineHeight: 16,
+  },
+  searchRetryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: colors.emergency,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.md,
+  },
+  searchRetryBtnText: {
+    color: "#fff",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  searchResultsScroll: {
+    flex: 1,
+  },
+  searchResultsContent: {
+    paddingBottom: 24,
+  },
+  searchingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 12,
+  },
+  searchingText: {
+    fontSize: 13,
+    color: colors.mutedForeground,
+  },
+  placeDistText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: colors.mutedForeground,
+  },
 });
 

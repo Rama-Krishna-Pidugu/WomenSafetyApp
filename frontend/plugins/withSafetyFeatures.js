@@ -20,7 +20,7 @@ const withSafetyAndroidManifest = (config) => {
         mainApplication.service.push({
           $: {
             'android:name': '.SafetyForegroundService',
-            'android:foregroundServiceType': 'specialUse',
+            'android:foregroundServiceType': 'location|microphone|specialUse',
             'android:exported': 'false'
           },
           property: [{
@@ -94,6 +94,9 @@ const withSafetyAndroidManifest = (config) => {
       'android.permission.SCHEDULE_EXACT_ALARM',
       'android.permission.USE_EXACT_ALARM',
       'android.permission.USE_FULL_SCREEN_INTENT',
+      'android.permission.FOREGROUND_SERVICE',
+      'android.permission.FOREGROUND_SERVICE_LOCATION',
+      'android.permission.FOREGROUND_SERVICE_MICROPHONE',
       'android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
     ];
 
