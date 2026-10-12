@@ -12,7 +12,7 @@ One Vercel project serves everything on one origin:
 3. Deploy. Do not enable Vercel Deployment Protection / password protection on this project (the track links must be public).
 4. Set the backend's `PUBLIC_BASE_URL` to the Vercel URL (e.g. `https://aegis.vercel.app`) and redeploy the Lambda, so SMS links point at Vercel.
 
-If the Lambda URL ever changes, edit the two `lambda-url...on.aws` destinations in `vercel.json`.
+If the Lambda URL ever changes, edit the two `execute-api...amazonaws.com` destinations in `vercel.json`.
 
 ## Re-sync after changing admin files
 ```
