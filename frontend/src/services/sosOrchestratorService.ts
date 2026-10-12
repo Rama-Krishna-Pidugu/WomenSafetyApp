@@ -144,10 +144,11 @@ async function acquireLocation(): Promise<SOSLocation | null> {
   try {
     const { status } = await Location.requestForegroundPermissionsAsync();
     if (status === "granted") {
-      // Attempt fast position retrieval via last known position first
+      // Fast path only for a FRESH fix (<= 20 s, <= 100 m): an older last-known position can be
+      // hours and kilometres off, which would send help to the wrong place.
       let pos: Location.LocationObject | null = null;
       if (typeof Location.getLastKnownPositionAsync === "function") {
-        pos = await Location.getLastKnownPositionAsync({});
+        pos = await Location.getLastKnownPositionAsync({ maxAge: 20_000, requiredAccuracy: 100 });
       }
       if (!pos && typeof Location.getCurrentPositionAsync === "function") {
         pos = await Location.getCurrentPositionAsync({
@@ -519,7 +520,6 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
   if (await aborted()) return incidentId;
-  let lastSmsTimestamp = Date.now();
   void startLiveLocationSharing(incidentId, senderName || undefined, { isSos: true });
   gpsTrailService.start(incidentId);
 
@@ -531,6 +531,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
         distanceInterval: LIVE_LOCATION_DISTANCE_M,
       },
       async (pos) => {
+        // A fix delivered after the SOS was ended must not write anything.
+        if (activeIncidentId !== incidentId) return;
         const loc: SOSLocation = {
           lat: pos.coords.latitude,
           lon: pos.coords.longitude,
@@ -552,25 +554,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
           lon: loc.lon,
         });
 
-        // Send silent SMS live location updates every ~30 seconds while SOS is ON
-        const now = Date.now();
-        if (phones.length > 0 && now - lastSmsTimestamp >= 30_000) {
-          lastSmsTimestamp = now;
-          const liveTime = new Date().toLocaleTimeString("en-IN", {
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          const liveMsg =
-            `🚨 SOS LIVE LOCATION UPDATE (${liveTime})\n` +
-            `Current Position: https://maps.google.com/?q=${loc.lat},${loc.lon}\n` +
-            `Live Stream: ${trackingLink}`;
-          
-          await sendSilentSms(phones, liveMsg);
-          await appendLog(incidentId, "LIVE_LOCATION_SMS_SENT", {
-            lat: loc.lat,
-            lon: loc.lon,
-          });
-        }
+        // No repeat SMS here: contacts get ONE SMS with the stable tracking link (Step 5) and
+        // watch the same page update every ~4.5 s via liveLocationSharing.
 
         // Module 18: AI Behavior Analysis — best-effort, never blocks the location watcher
         behaviorAnalysisService

@@ -161,17 +161,39 @@ export class AIService {
     // ── 5. Directions Request ────────────────────────────────────────────────
     else if (lower === 'directions' || lower.includes('get directions') || lower.includes('show directions')) {
       const liveLoc = await locationService.getCurrentLocation();
-      const coords = liveLoc?.coordinates || { latitude: 12.9716, longitude: 77.5946 };
-      const places = await nearbyPlacesService.findNearbyPoliceStations(coords);
-      const targetPlace = places[0];
+      if (!liveLoc) {
+        aiResponseText = `DIRECTIONS & NAVIGATION
 
-      if (targetPlace) {
-        aiResponseText = `DIRECTIONS & NAVIGATION\n\nDestination:\n${targetPlace.name}\n\nDistance:\n${targetPlace.formattedDistance}\n\nLocation:\n${targetPlace.address}\n\nTap [Directions] below to open turn-by-turn navigation in Google Maps.`;
-        customDirectionsUrl = targetPlace.directionsUrl;
+I can't get your location right now. Turn on location services and try again.`;
       } else {
-        const address = liveLoc?.address?.formattedAddress || 'your current location';
-        aiResponseText = `DIRECTIONS & NAVIGATION\n\nCurrent Location:\n${address}\n\nTap [Directions] below to open live maps from your current location.`;
-        customDirectionsUrl = `https://maps.google.com/?q=${coords.latitude},${coords.longitude}`;
+        const coords = liveLoc.coordinates;
+        const places = await nearbyPlacesService.findNearbyPoliceStations(coords);
+        const targetPlace = places[0];
+
+        if (targetPlace) {
+          aiResponseText = `DIRECTIONS & NAVIGATION
+
+Destination:
+${targetPlace.name}
+
+Distance:
+${targetPlace.formattedDistance}
+
+Location:
+${targetPlace.address}
+
+Tap [Directions] below to open turn-by-turn navigation in Google Maps.`;
+          customDirectionsUrl = targetPlace.directionsUrl;
+        } else {
+          const address = liveLoc.address?.formattedAddress || 'your current location';
+          aiResponseText = `DIRECTIONS & NAVIGATION
+
+Current Location:
+${address}
+
+Tap [Directions] below to open live maps from your current location.`;
+          customDirectionsUrl = `https://maps.google.com/?q=${coords.latitude},${coords.longitude}`;
+        }
       }
       suggestedActions = ['Directions', 'Nearby Police', 'Call 112'];
     }

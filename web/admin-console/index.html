@@ -7,6 +7,7 @@
   <meta name="sentry-dsn" content="https://cebf347ac45e1f6fb8d7c549ad68b9d1@o4511977779036161.ingest.us.sentry.io/4512229384519680">
   <meta name="sentry-env" content="production">
   <title>Aegis Admin</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="/admin-console/admin.css">
   <link rel="stylesheet" href="/admin-console/admin-timeline.css">
 </head>
@@ -38,6 +39,12 @@
         You cannot see faces, video or audio. Photos open only during a system-triggered emergency window
         (15&nbsp;minutes, one incident) and every view is shown to the user in their own activity log.
       </div>
+
+      <section id="sosBoard" class="card" hidden aria-live="assertive">
+        <h2>🚨 Live SOS alerts <span id="sosCount" class="pill bad"></span></h2>
+        <div id="sosMap" class="sosmap" role="img" aria-label="Map of active SOS locations"></div>
+        <div id="sosList" class="soslist"></div>
+      </section>
 
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="overview" role="tab">Overview</button>
@@ -91,6 +98,7 @@
     </section>
   </main>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="https://browser.sentry-cdn.com/8.55.0/bundle.min.js" crossorigin="anonymous"></script>
   <script src="/admin-console/admin-timeline.js"></script>
   <script src="/admin-console/admin.js"></script>

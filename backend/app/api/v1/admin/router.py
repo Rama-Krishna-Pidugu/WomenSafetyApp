@@ -164,6 +164,91 @@ def incidents(
     return {"incidents": [_incident(r) for r in rows]}
 
 
+SOS_ALERT_MAX_AGE_HOURS = 24
+SOS_ALERT_CONTACTS = 3
+
+
+def _parse_ts(value: Any) -> Optional[datetime]:
+    try:
+        ts = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
+@router.get("/sos-alerts")
+def sos_alerts(
+    min_age_seconds: int = Query(10, ge=0, le=3600),
+    _admin: str = Depends(require_admin),
+):
+    """Live SOS board: incidents still active after ``min_age_seconds`` (default 10 s, so an accidental
+    trigger cancelled right away never reaches the admin) with the user's details and their top 3
+    emergency contacts by priority (the first two are the primary contacts).
+
+    Unlike the masked user list, the full phone numbers are returned: the safety team needs them to
+    dispatch help. Every read is audit-logged by ``require_admin``.
+    """
+    now = datetime.now(timezone.utc)
+    try:
+        client = get_client()
+        rows = (
+            client.table("safety_incidents").select("*").in_("status", INCIDENT_STATUS_IN["active"])
+            .order("created_at", desc=True).limit(200).execute().data or []
+        )
+    except Exception as err:
+        raise to_http_error(err, "load SOS alerts")
+
+    alerts: List[Dict[str, Any]] = []
+    for row in rows:
+        started = _parse_ts(row.get("started_at") or row.get("created_at"))
+        if started is None:
+            continue
+        age = (now - started).total_seconds()
+        if age < min_age_seconds or age > SOS_ALERT_MAX_AGE_HOURS * 3600:
+            continue
+        try:
+            user_rows = client.table("users").select("*").eq("firebase_uid", row.get("user_id")).limit(1).execute().data
+            user = user_rows[0] if user_rows else None
+            contacts = []
+            if user:
+                contacts = [
+                    c for c in (
+                        client.table("emergency_contacts").select("*").eq("user_id", user["id"])
+                        .order("priority", desc=False).execute().data or []
+                    ) if c.get("is_active") is not False
+                ][:SOS_ALERT_CONTACTS]
+        except Exception as err:  # noqa: BLE001 - one broken lookup must not hide the other alerts
+            logger.warning(f"admin sos-alerts lookup failed for incident {row.get('id')}: {err}")
+            user, contacts = None, []
+        alerts.append({
+            "incident_id": row["id"],
+            "status": INCIDENT_STATUS_OUT.get(row.get("status", ""), "active"),
+            "trigger": row.get("trigger_type"),
+            "started_at": row.get("started_at") or row.get("created_at"),
+            "active_seconds": int(age),
+            "lat": row.get("latitude"),
+            "lng": row.get("longitude"),
+            "danger_score": row.get("danger_score") or 0,
+            "user": {
+                "id": str(user["id"]) if user else None,
+                "full_name": user.get("full_name") if user else None,
+                "phone": user.get("phone") if user else None,
+                "blood_group": user.get("blood_group") if user else None,
+            } if user else None,
+            "contacts": [
+                {
+                    "name": c.get("name"),
+                    "phone": c.get("phone"),
+                    "relationship": c.get("relationship"),
+                    "priority": c.get("priority"),
+                    "primary": i < 2,
+                }
+                for i, c in enumerate(contacts)
+            ],
+        })
+    return {"alerts": alerts, "count": len(alerts), "min_age_seconds": min_age_seconds}
+
+
 @router.get("/incidents/{incident_id}/photos")
 def incident_photos(
     incident_id: str,

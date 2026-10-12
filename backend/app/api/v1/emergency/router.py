@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, status, HTTPException
+from fastapi import APIRouter, Depends, Query, Request, status, HTTPException
 from typing import List, Dict, Any, Optional
 import re
 import uuid
@@ -217,9 +217,38 @@ def _sync_status(raw: str) -> str:
             "CANCELED": "CANCELLED", "ESCALATED": "ESCALATED"}.get(value, "ACTIVE")
 
 
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+
+
+def _push_sos_to_circle(
+    request: Request, uid: str, incident_id: str, event_type: str, title: str, body: str,
+    lat: Optional[float] = None, lon: Optional[float] = None,
+) -> None:
+    """FCM to the user's circle with the stable live-tracking link. Best effort: NEVER raises."""
+    try:
+        from app.api.v1.tracking_links.router import build_link_url
+        from app.repositories.tracking_link_repository import DEFAULT_TTL_HOURS, TrackingLinkRepository
+        from app.services import journey_service as js
+        from app.services.base_url import resolve_base_url
+
+        url = None
+        if _SESSION_ID_RE.match(incident_id):
+            row = TrackingLinkRepository().create_or_get(uid, incident_id, None, incident_id, DEFAULT_TTL_HOURS)
+            url = build_link_url(resolve_base_url(request), row["code"])
+        js.notify_circle(
+            uid, event_type, title, body,
+            data={"incident_id": incident_id, "tracking_url": url, "latitude": lat, "longitude": lon,
+                  "type": event_type},
+            severity="CRITICAL" if event_type == "SOS_ACTIVATED" else "INFO",
+        )
+    except Exception as err:  # noqa: BLE001
+        logger.error(f"SOS circle push {event_type} for incident {incident_id} failed: {err}")
+
+
 @router.post("/incidents/sync", status_code=status.HTTP_200_OK)
 def sync_incident_event(
     payload: IncidentSyncPayload,
+    request: Request,
     current_uid: str = Depends(get_current_firebase_uid),
 ):
     if payload.firebaseUid != current_uid:
@@ -237,6 +266,7 @@ def sync_incident_event(
     repo = IncidentRepository()
     try:
         incident = repo.get_incident_by_id(payload.clientIncidentId, current_uid)
+        newly_created = incident is None
         if incident is None:
             lat = payload.location.lat if payload.location else None
             lon = payload.location.lon if payload.location else None
@@ -272,10 +302,23 @@ def sync_incident_event(
             repo.update_incident_status(
                 payload.clientIncidentId, current_uid, IncidentStatusUpdate(status=new_status)
             )
+            if new_status in ("RESOLVED", "CLOSED", "CANCELLED"):
+                _push_sos_to_circle(
+                    request, current_uid, payload.clientIncidentId, "SOS_CANCELLED",
+                    "✅ SOS ended", "{name} ended the SOS and has marked themselves safe.",
+                )
     except PermissionError:
         raise HTTPException(status_code=403, detail="Access denied to this incident")
     except Exception as err:
         raise to_http_error(err, "sync incident event")
+
+    if newly_created and new_status == "ACTIVE":
+        loc = payload.location
+        _push_sos_to_circle(
+            request, current_uid, payload.clientIncidentId, "SOS_ACTIVATED",
+            "🚨 SOS Activated", "{name} needs help. Open the live location - it updates every few seconds.",
+            loc.lat if loc else None, loc.lon if loc else None,
+        )
 
     return {"success": True, "data": {"incidentId": payload.clientIncidentId, "step": payload.step}}
 

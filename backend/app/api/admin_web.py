@@ -19,10 +19,10 @@ STATIC = Path(__file__).resolve().parent.parent / "static"
 _CSP = "; ".join(
     [
         "default-src 'none'",
-        "script-src 'self' https://browser.sentry-cdn.com",
-        "style-src 'self'",
-        "img-src 'self' data: https://*.amazonaws.com",
-        "connect-src 'self' https://*.ingest.sentry.io https://*.ingest.us.sentry.io",
+        "script-src 'self' https://browser.sentry-cdn.com https://unpkg.com",
+        "style-src 'self' https://unpkg.com",
+        "img-src 'self' data: https://*.amazonaws.com https://*.tile.openstreetmap.org",
+        "connect-src 'self' https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.firebaseio.com",
         "base-uri 'none'",
         "form-action 'self'",
         "frame-ancestors 'none'",

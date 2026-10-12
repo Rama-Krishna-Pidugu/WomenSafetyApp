@@ -59,7 +59,8 @@ export class EmergencyService {
       userId: payload.userId ?? 'anonymous',
       timestamp: payload.timestamp || new Date().toISOString(),
       source,
-      location: locationData || { latitude: 12.9716, longitude: 77.5946, address: 'Location unavailable' },
+      // Never invent coordinates: with no GPS fix the alert goes out without a position.
+      location: locationData,
       detectedKeyword: payload.detectedKeyword,
       recognizedText: payload.recognizedText,
       confidence: payload.confidence,

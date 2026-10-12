@@ -5,6 +5,9 @@ from app.models.notification_log import NotificationLog
 from app.db.database import get_supabase
 from app.core.logging import logger
 
+_CHANNEL_ENUM = frozenset({"PUSH", "SMS", "EMAIL"})
+
+
 class NotificationRepository:
     def __init__(self, db: Optional[Session] = None):
         self.db = db
@@ -24,9 +27,12 @@ class NotificationRepository:
         supabase = get_supabase()
         if supabase is not None:
             try:
+                # public.notifications.notification_type is a delivery-channel enum (PUSH/SMS/EMAIL);
+                # event names (SOS_ALERT, JOURNEY_STARTED, ...) are kept in `channel`'s sibling log row
+                # below and would make the insert fail with 22P02 if written here.
                 data = {
                     "message": body,
-                    "notification_type": notification_type,
+                    "notification_type": notification_type if notification_type in _CHANNEL_ENUM else "PUSH",
                     "status": status,
                     "sent_at": datetime.utcnow().isoformat(),
                 }

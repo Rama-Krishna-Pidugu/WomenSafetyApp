@@ -247,8 +247,11 @@ export async function pushLocationUpdate(
   coords: { lat: number; lng: number },
   active: boolean
 ): Promise<void> {
+  const generation = sharingGeneration;
   const batteryLevel = await readBatteryLevel();
   const rtdbAuth = await getRtdbAuth();
+  // Sharing was stopped while this tick was awaiting: a late PUT would re-open the ended session.
+  if (active && generation !== sharingGeneration) return;
   if (!rtdbAuth) {
     reportSharingFailure(sessionId, "No Firebase ID token: live location cannot be published");
   }

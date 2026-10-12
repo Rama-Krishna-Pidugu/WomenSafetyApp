@@ -104,6 +104,7 @@
     token = null;
     expiresAt = 0;
     if (expiryTimer) { clearInterval(expiryTimer); expiryTimer = null; }
+    if (sosTimer) { clearInterval(sosTimer); sosTimer = null; }
     $("sessionInfo").textContent = "";
     try { sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(EXP_KEY); } catch (e) { /* ignore */ }
     showApp(false);
@@ -322,6 +323,103 @@
   $("logModule").addEventListener("change", loadLogs);
   $("logLevel").addEventListener("change", loadLogs);
 
+  // ---------- live SOS board: one map, one marker + card per active SOS ----------
+  var RTDB = "https://women-safety-3d446-default-rtdb.firebaseio.com/tracking_sessions/";
+  var sosTimer = null, sosMap = null, sosLayer = null, sosMarkers = {}, sosLive = {}, sosSelected = null, fitted = false;
+  var lastAlerts = [];
+  function ensureMap() {
+    if (sosMap || !window.L) { return; }
+    sosMap = L.map("sosMap").setView([20.59, 78.96], 5);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "\u00a9 OpenStreetMap" }).addTo(sosMap);
+    sosLayer = L.layerGroup().addTo(sosMap);
+  }
+  // Live position written by the phone every ~4.5 s; falls back to the incident's first fix.
+  function livePos(a) {
+    return fetch(RTDB + encodeURIComponent(a.incident_id) + ".json", { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (d && typeof d.lat === "number" && typeof d.lng === "number") {
+          sosLive[a.incident_id] = { lat: d.lat, lng: d.lng, at: d.updatedAt || null };
+        }
+      }).catch(function () { /* keep the last known position */ });
+  }
+  function posOf(a) {
+    var l = sosLive[a.incident_id];
+    if (l) { return l; }
+    return a.lat != null ? { lat: a.lat, lng: a.lng, at: null } : null;
+  }
+  function renderSosAlerts(alerts) {
+    var board = $("sosBoard"), host = $("sosList");
+    clear(host);
+    board.hidden = !alerts.length;
+    $("sosCount").textContent = alerts.length ? String(alerts.length) : "";
+    ensureMap();
+    var seen = {}, pts = [];
+    alerts.forEach(function (a) {
+      var u = a.user || {}, pos = posOf(a);
+      seen[a.incident_id] = true;
+      if (sosMap && pos) {
+        var m = sosMarkers[a.incident_id];
+        if (!m) {
+          m = L.circleMarker([pos.lat, pos.lng], { radius: 10, color: "#fff", weight: 2, fillColor: "#dc2626", fillOpacity: 1 }).addTo(sosLayer);
+          m.on("click", function () { selectSos(a.incident_id); });
+          m.bindTooltip(u.full_name || "Unknown user", { permanent: true, direction: "top", offset: [0, -8] });
+          sosMarkers[a.incident_id] = m;
+        } else { m.setLatLng([pos.lat, pos.lng]); }
+        pts.push([pos.lat, pos.lng]);
+      }
+      var card = el("div", null, "tile" + (sosSelected === a.incident_id ? " sel" : ""));
+      card.addEventListener("click", function () { selectSos(a.incident_id); });
+      card.appendChild(el("strong", (u.full_name || "Unknown user") + " \u00b7 " + (u.phone || "no phone")));
+      var ageMs = pos && pos.at ? Date.now() - pos.at : null;
+      card.appendChild(el("div", "Active " + a.active_seconds + "s \u00b7 " + (a.trigger || "SOS") +
+        (pos ? " \u00b7 " + pos.lat.toFixed(5) + ", " + pos.lng.toFixed(5) : " \u00b7 no location yet") +
+        (ageMs != null ? " \u00b7 updated " + Math.round(ageMs / 1000) + "s ago" : ""),
+        ageMs != null && ageMs > 30000 ? "muted stale" : "muted"));
+      if (pos) {
+        var link = el("a", "Open in Google Maps", "ghost small");
+        link.href = "https://maps.google.com/?q=" + encodeURIComponent(pos.lat + "," + pos.lng);
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        link.addEventListener("click", function (e) { e.stopPropagation(); });
+        card.appendChild(link);
+      }
+      var rows = (a.contacts || []).map(function (c) {
+        return [c.priority, c.name, c.phone, c.relationship, c.primary ? pill("Primary", "ok") : ""];
+      });
+      var t = el("table");
+      table(t, ["#", "Contact", "Phone", "Relation", ""], rows);
+      card.appendChild(t);
+      host.appendChild(card);
+    });
+    Object.keys(sosMarkers).forEach(function (id) {
+      if (!seen[id]) { sosLayer.removeLayer(sosMarkers[id]); delete sosMarkers[id]; delete sosLive[id]; }
+    });
+    if (sosMap && pts.length && !fitted) {
+      fitted = true;
+      sosMap.invalidateSize();
+      if (pts.length === 1) { sosMap.setView(pts[0], 16); } else { sosMap.fitBounds(pts, { padding: [40, 40] }); }
+    }
+    if (!alerts.length) { fitted = false; }
+  }
+  function selectSos(id) {
+    sosSelected = id;
+    var m = sosMarkers[id];
+    if (sosMap && m) { sosMap.setView(m.getLatLng(), 17); }
+    renderSosAlerts(lastAlerts);
+  }
+  function pollSos() {
+    api("/admin/sos-alerts").then(function (d) {
+      lastAlerts = d.alerts || [];
+      return Promise.all(lastAlerts.map(livePos));
+    }).then(function () { renderSosAlerts(lastAlerts); })
+      .catch(function (err) { if (err.status === 401 || err.status === 403) { expireSession(); } });
+  }
+  function startSosPolling() {
+    if (sosTimer) { clearInterval(sosTimer); }
+    pollSos();
+    sosTimer = setInterval(pollSos, 5000);
+  }
+
   // ---------- boot ----------
   function start() {
     // Validate the admin session before revealing anything.
@@ -331,6 +429,7 @@
       showApp(true);
       loaded = { overview: true };
       loadOverview();
+      startSosPolling();
     });
   }
   if (token) {

@@ -238,3 +238,28 @@ def test_ping_rearms_no_contact(wd, monkeypatch):
         assert r.json()["watchdog_stage"] == 0
     finally:
         app.dependency_overrides.clear()
+
+
+def test_sos_alerts_after_10s_with_top3_contacts(env):
+    seed(env)
+    now = datetime.now(timezone.utc)
+    env.tables["safety_incidents"] = [
+        {"id": "old", "user_id": USER, "trigger_type": "MANUAL_BUTTON", "status": "ACTIVE", "latitude": 1.0,
+         "longitude": 2.0, "started_at": (now - timedelta(seconds=30)).isoformat(),
+         "created_at": (now - timedelta(seconds=30)).isoformat()},
+        {"id": "fresh", "user_id": USER, "trigger_type": "MANUAL_BUTTON", "status": "ACTIVE",
+         "started_at": (now - timedelta(seconds=3)).isoformat(), "created_at": now.isoformat()},
+        {"id": "done", "user_id": USER, "trigger_type": "MANUAL_BUTTON", "status": "RESOLVED",
+         "started_at": (now - timedelta(minutes=5)).isoformat(), "created_at": now.isoformat()},
+    ]
+    env.tables["emergency_contacts"] = [
+        {"id": f"c{i}", "user_id": "u1", "name": f"Contact {i}", "phone": f"+91900000000{i}",
+         "relationship": "Friend", "priority": i, "is_active": True}
+        for i in (4, 1, 3, 2)
+    ]
+    body = client.get("/api/v1/admin/sos-alerts").json()
+    assert [a["incident_id"] for a in body["alerts"]] == ["old"]
+    alert = body["alerts"][0]
+    assert alert["user"]["full_name"] == "Asha K" and alert["user"]["phone"] == "+911"
+    assert [c["name"] for c in alert["contacts"]] == ["Contact 1", "Contact 2", "Contact 3"]
+    assert [c["primary"] for c in alert["contacts"]] == [True, True, False]
