@@ -35,13 +35,15 @@ import { generateTrackingSessionId, getShareUrl } from "./trackingLinkService";
 import { getMyProfile, getCachedProfile } from "./profileService";
 import { startLiveLocationSharing, stopLiveLocationSharing } from "./liveLocationSharing";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
-import { startSosAudioRecording, stopSosAudioRecording } from "./audioRecordingService";
 import {
-  startSosPhotoCapture,
+  PHOTO_INTERVAL_SECONDS,
+  startSosPhotoInterval,
   startSosVideoRecording,
+  stopSosPhotoInterval,
   stopSosVideoRecording,
 } from "./photoEvidenceService";
 import { processUploadQueue } from "./evidenceUploadService";
+import { notifySosStarted, notifySosEnded } from "../modules/voice/services/sosSignal";
 
 // ──────────────────────────────────────────────────────────────
 // Types
@@ -230,7 +232,13 @@ const SERVICE_EMITTED_STEPS = new Set([
   "VIDEO_STARTED",
   "VIDEO_STOPPED",
   "PHOTO_CAPTURED",
+  "PHOTO_INTERVAL_STARTED",
+  "PHOTO_INTERVAL_STOPPED",
+  "VIDEO_STOP_NO_FILE",
 ]);
+
+// The video recorder is also the audio recorder (one recorder, mic never contended).
+let videoRecordingStarted = false;
 
 async function syncStepToBackend(inc: SOSIncident, rawStep: string, data?: Record<string, unknown>): Promise<void> {
   if (SERVICE_EMITTED_STEPS.has(rawStep)) return;
@@ -366,6 +374,7 @@ export async function getIncidentById(id: string): Promise<SOSIncident | undefin
  * @returns The incidentId (use to track / cancel this incident)
  */
 export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
+  notifySosStarted();
   // Module 18: fresh incident, fresh behavior-analysis buffer.
   behaviorAnalysisService.reset();
 
@@ -485,37 +494,29 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
   // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
   // None of these may block or abort the SOS pipeline.
-  try {
-    const audioUri = await startSosAudioRecording(incidentId);
-    if (audioUri !== null) {
-      await appendLog(incidentId, "AUDIO_STARTED", { startedAt: Date.now() });
-    }
-  } catch (audioErr) {
-    console.warn("[sosOrchestrator] Audio recording init error:", audioErr);
-  }
-
-  try {
-    const photos = await startSosPhotoCapture(incidentId);
-    if (photos.length > 0) {
-      await appendLog(incidentId, "PHOTO_CAPTURED", {
-        count: photos.length,
-        fileName: photos[0]?.fileName,
-        frontSha256: photos.find((p) => p.facing === "front")?.sha256,
-        backSha256: photos.find((p) => p.facing === "back")?.sha256,
-        uploadStatus: "PENDING_UPLOAD",
-        capturedAt: Date.now(),
-      });
-    }
-  } catch (photoErr) {
-    console.warn("[sosOrchestrator] Photo evidence capture error:", photoErr);
-  }
-
+  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
+  // (two recorders at once conflict on Android). Photos are then taken on an interval.
+  videoRecordingStarted = false;
   try {
     if (await startSosVideoRecording(incidentId)) {
-      await appendLog(incidentId, "VIDEO_STARTED", { startedAt: Date.now() });
+      videoRecordingStarted = true;
+      const startedAt = Date.now();
+      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
+      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
+    } else {
+      await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
     }
   } catch (videoErr) {
     console.warn("[sosOrchestrator] Video recording start error:", videoErr);
+  }
+
+  try {
+    if (activeIncidentId === incidentId) {
+      startSosPhotoInterval(incidentId);
+      await appendLog(incidentId, "PHOTO_INTERVAL_STARTED", { intervalSeconds: PHOTO_INTERVAL_SECONDS });
+    }
+  } catch (photoErr) {
+    console.warn("[sosOrchestrator] Photo interval start error:", photoErr);
   }
 
   // ── Step 8: Start 4.5s live location watch & live SMS updates ───
@@ -604,6 +605,7 @@ export async function cancelSOS(
   if (activeIncidentId === incidentId) {
     activeIncidentId = null;
   }
+  notifySosEnded();
   // Stop 4.5s live location sharing stream
   void stopLiveLocationSharing(incidentId);
   void gpsTrailService.stop(incidentId);
@@ -613,30 +615,36 @@ export async function cancelSOS(
   // Module 6 & 7: stop recorders. Each finished segment is already hashed and queued for upload
   // by its service, which also emits AUDIO_RECORDING_STOPPED / VIDEO_RECORDING_STOPPED.
   try {
-    const audioResult = await stopSosAudioRecording();
-    if (audioResult) {
-      await appendLog(incidentId, "AUDIO_STOPPED", {
-        durationSeconds: audioResult.segments.reduce((n, s) => n + s.durationSeconds, 0),
-        sizeBytes: audioResult.sizeBytes,
-        tamperSeal: audioResult.tamperSeal,
-      });
+    const photoCount = await stopSosPhotoInterval();
+    if (photoCount > 0) {
+      await appendLog(incidentId, "PHOTO_INTERVAL_STOPPED", { count: photoCount, uploadStatus: "PENDING_UPLOAD" });
     }
-  } catch (audioErr) {
-    console.warn("[sosOrchestrator] Audio recording stop error:", audioErr);
+  } catch (photoErr) {
+    console.warn("[sosOrchestrator] Photo interval stop error:", photoErr);
   }
 
   try {
     const videoResult = await stopSosVideoRecording();
     if (videoResult) {
+      const durationSeconds = videoResult.segments.reduce((n, s) => n + s.durationSeconds, 0);
       await appendLog(incidentId, "VIDEO_STOPPED", {
-        durationSeconds: videoResult.segments.reduce((n, s) => n + s.durationSeconds, 0),
+        durationSeconds,
         sizeBytes: videoResult.sizeBytes,
         sha256: videoResult.sha256,
         uploadStatus: "PENDING_UPLOAD",
       });
+      await appendLog(incidentId, "AUDIO_STOPPED", { durationSeconds, viaVideo: true });
+    } else if (videoRecordingStarted) {
+      // Never silent: recorder was started but nothing came back.
+      await appendLog(incidentId, "VIDEO_STOP_NO_FILE", {
+        reason: "Video recorder was running but produced no file (see EVIDENCE_UPLOAD_FAILED events for the cause)",
+      });
     }
   } catch (videoErr) {
     console.warn("[sosOrchestrator] Video recording stop error:", videoErr);
+    await appendLog(incidentId, "VIDEO_STOP_NO_FILE", { reason: `Exception while stopping video: ${String(videoErr)}` });
+  } finally {
+    videoRecordingStarted = false;
   }
 
   // Resume any evidence uploads that are waiting (offline / backoff).

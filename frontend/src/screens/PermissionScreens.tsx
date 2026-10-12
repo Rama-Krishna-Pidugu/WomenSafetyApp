@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { View, Text, Animated, Easing, StyleSheet, Platform, PermissionsAndroid, NativeModules, AppState } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Users, Bluetooth, Bell, Camera as CameraIcon, Footprints, MapPin, Mic as MicIcon, Phone, MessageSquare, ShieldCheck, BatteryCharging, type LucideIcon } from "lucide-react-native";
+import { Users, Bluetooth, Bell, Camera as CameraIcon, Footprints, MapPin, Mic as MicIcon, Phone, MessageSquare, ShieldCheck, BatteryCharging, Image as ImageIcon, type LucideIcon } from "lucide-react-native";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import * as Contacts from "expo-contacts/legacy";
@@ -11,9 +11,10 @@ import { ProgressBar } from "../components/ds/ProgressBar";
 import { Dialog } from "../components/ds/Dialog";
 import { AppButton } from "../components/ds/AppButton";
 import { colors } from "../theme/tokens";
+import { requestGalleryPermission } from "../services/galleryService";
 import { deviceRegistrationService } from "../services/deviceRegistrationService";
 
-export type PermissionKey = "location" | "notifications" | "contacts" | "activity" | "microphone" | "camera" | "bluetooth" | "send_sms" | "call_phone" | "battery";
+export type PermissionKey = "location" | "notifications" | "contacts" | "activity" | "microphone" | "camera" | "bluetooth" | "send_sms" | "call_phone" | "battery" | "gallery";
 export type PermissionState = "ask" | "requesting" | "granted" | "denied";
 
 export type PermissionSpec = {
@@ -67,6 +68,16 @@ export const PERMISSIONS: PermissionSpec[] = [
       "Used for audio recording during an active SOS emergency or voice trigger activation.",
     systemBody: "Allow Aegis to access the microphone?",
     deniedBody: "Audio evidence will not be recorded during an SOS.",
+  },
+  {
+    key: "gallery",
+    icon: ImageIcon,
+    title: "Save to Gallery",
+    reason: "To keep a copy of your emergency photos and videos on this phone.",
+    detail:
+      "Photos and videos captured during an SOS are also saved to an 'Aegis Evidence' album in your gallery, so you always have a copy on your device even before they upload.",
+    systemBody: "Allow Aegis to save photos and videos to your gallery?",
+    deniedBody: "Evidence will still upload securely, but no copy will be saved to your gallery.",
   },
   {
     key: "send_sms" as PermissionKey,
@@ -239,6 +250,10 @@ export async function requestNativePermission(key: PermissionKey): Promise<boole
         const { status } = await ExpoCamera.requestMicrophonePermissionsAsync();
         return status === "granted";
       }
+    } else if (key === "gallery") {
+      // Optional feature: never block the walkthrough if the media library is unavailable.
+      await requestGalleryPermission();
+      return true;
     } else if (key === "send_sms") {
       if (Platform.OS === "android") {
         const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.SEND_SMS);

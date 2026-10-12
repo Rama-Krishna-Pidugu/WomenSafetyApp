@@ -33,6 +33,7 @@ class SafetyForegroundBridge {
   private notificationListeners: Set<(action: SafetyNotificationAction) => void> = new Set();
   private transcriptListeners: Set<(data: NativeVoiceTranscriptEvent) => void> = new Set();
   private emergencyKeywordListeners: Set<(data: NativeEmergencyKeywordEvent) => void> = new Set();
+  private lastStart: { title: string; message: string; language: SupportedLanguage } | null = null;
 
   private constructor() {
     if (Platform.OS === 'android' && SafetyForegroundModule) {
@@ -100,6 +101,7 @@ class SafetyForegroundBridge {
       return true;
     }
 
+    this.lastStart = { title, message, language };
     try {
       logger.info(`[SafetyForegroundBridge] startSafetyService requested | title: "${title}", message: "${message}", lang: "${language}"`);
       await SafetyForegroundModule.startSafetyService(title, message, language);
@@ -124,6 +126,42 @@ class SafetyForegroundBridge {
       return true;
     } catch (err) {
       logger.error('[SafetyForegroundBridge] Failed to update language in SafetyForegroundService:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Release the microphone but keep the foreground service (GPS/notification) alive.
+   * Falls back to stopping the whole service on an older native build without pauseListening.
+   */
+  public async pauseListening(): Promise<boolean> {
+    if (Platform.OS !== 'android' || !SafetyForegroundModule) return true;
+    try {
+      if (typeof SafetyForegroundModule.pauseListening === 'function') {
+        await SafetyForegroundModule.pauseListening();
+        return true;
+      }
+      return await this.stopSafetyService();
+    } catch (err) {
+      logger.error('[SafetyForegroundBridge] Failed to pause listening:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Re-acquire the microphone after an SOS. Falls back to restarting the service on old native builds.
+   */
+  public async resumeListening(): Promise<boolean> {
+    if (Platform.OS !== 'android' || !SafetyForegroundModule) return true;
+    try {
+      if (typeof SafetyForegroundModule.resumeListening === 'function') {
+        await SafetyForegroundModule.resumeListening();
+        return true;
+      }
+      const s = this.lastStart;
+      return await this.startSafetyService(s?.title, s?.message, s?.language);
+    } catch (err) {
+      logger.error('[SafetyForegroundBridge] Failed to resume listening:', err);
       return false;
     }
   }

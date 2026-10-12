@@ -16,6 +16,7 @@
 import { Camera } from "expo-camera";
 import { emitIncidentEvent } from "./incidentSyncService";
 import { enqueueEvidenceUpload, hashFile } from "./evidenceUploadService";
+import { saveToGallery } from "./galleryService";
 
 export type CameraFacing = "front" | "back";
 
@@ -23,9 +24,10 @@ export const VIDEO_SEGMENT_SECONDS = 60;
 
 /** Implemented by <EvidenceCameraHost /> and registered while it is mounted. */
 export interface EvidenceCameraController {
-  takePicture(facing: CameraFacing): Promise<{ uri: string } | null>;
-  /** Resolves with the recorded file when recording ends (stopRecording() or maxDuration). */
-  recordVideo(facing: CameraFacing, maxDurationSec: number): Promise<{ uri: string } | null>;
+  /** `whileRecording` grabs a still from the running video without interrupting it (null if unsupported). */
+  takePicture(facing: CameraFacing, opts?: { whileRecording?: boolean }): Promise<{ uri: string } | null>;
+  /** Resolves with the recorded file when recording ends (stopRecording() or maxDuration). Records WITH audio unless opts.mute. */
+  recordVideo(facing: CameraFacing, maxDurationSec: number, opts?: { mute?: boolean }): Promise<{ uri: string } | null>;
   stopRecording(): void;
   /** Unmounts the camera view so the hardware is released. */
   release(): void;
@@ -65,7 +67,7 @@ export interface VideoRecordingResult {
 
 function reportFailure(
   incidentId: string,
-  kind: "photo" | "video",
+  kind: "photo" | "video" | "audio",
   reason: string,
   extra: Record<string, unknown> = {}
 ): void {
@@ -114,7 +116,8 @@ function releaseCamera(): void {
 /** Captures one photo with the given camera. Returns null (after logging) on any failure. */
 export async function captureEvidencePhoto(
   incidentId: string,
-  facing: CameraFacing = "back"
+  facing: CameraFacing = "back",
+  opts: { duringRecording?: boolean } = {}
 ): Promise<PhotoCaptureResult | null> {
   try {
     if (verificationHold) return null; // camera is lent to face verification; not a failure
@@ -127,11 +130,13 @@ export async function captureEvidencePhoto(
       return null;
     }
     const startedAt = Date.now();
-    const pic = await controller.takePicture(facing);
+    const pic = await controller.takePicture(facing, opts.duringRecording ? { whileRecording: true } : undefined);
     if (!pic?.uri) {
-      reportFailure(incidentId, "photo", "Camera returned no image", { facing });
+      // A still taken during video is best-effort: the caller falls back, so it is not a failure.
+      if (!opts.duringRecording) reportFailure(incidentId, "photo", "Camera returned no image", { facing });
       return null;
     }
+    void saveToGallery(pic.uri);
     const { sizeBytes, sha256 } = await hashFile(pic.uri);
     const fileName = `photo_${incidentId}_${facing}_${startedAt}.jpg`;
     const result: PhotoCaptureResult = {
@@ -161,7 +166,7 @@ export async function captureEvidencePhoto(
     });
     return result;
   } catch (err) {
-    reportFailure(incidentId, "photo", `Photo capture failed: ${String(err)}`, { facing });
+    if (!opts.duringRecording) reportFailure(incidentId, "photo", `Photo capture failed: ${String(err)}`, { facing });
     return null;
   }
 }
@@ -178,15 +183,20 @@ export async function startSosPhotoCapture(incidentId: string): Promise<PhotoCap
 }
 
 // ──────────────────────────────────────────────────────────────
-// Video (rear camera, rotating 60s segments)
+// Video (rear camera, rotating 60s segments, WITH audio)
 // ──────────────────────────────────────────────────────────────
+
+const MAX_CONSECUTIVE_VIDEO_FAILURES = 3;
+const VIDEO_RETRY_DELAY_MS = 2000;
 
 interface VideoSession {
   incidentId: string;
   active: boolean;
+  /** Record without audio (microphone permission missing). */
+  mute: boolean;
   segments: VideoRecordingResult[];
   loop: Promise<void>;
-  /** True while the camera is handed over to the face-verification screen. */
+  /** True while the camera is handed to another consumer (face verification / photo burst). */
   paused: boolean;
   /** Resolved by the loop once the segment is finalised and the camera is released. */
   onPaused?: () => void;
@@ -202,6 +212,8 @@ async function finaliseVideoSegment(
   startMs: number,
   index: number
 ): Promise<void> {
+  // Local copy in the gallery first: independent of hashing/upload and never fatal.
+  void saveToGallery(uri);
   try {
     const { sizeBytes, sha256 } = await hashFile(uri);
     const durationSeconds = Math.max(1, Math.round((Date.now() - startMs) / 1000));
@@ -232,37 +244,51 @@ async function finaliseVideoSegment(
   }
 }
 
+/** If the session is paused, releases the camera, signals the pauser and waits for resume/stop. */
+async function parkIfPaused(session: VideoSession): Promise<void> {
+  if (!session.active || !session.paused) return;
+  releaseCamera();
+  session.onPaused?.();
+  await new Promise<void>((resolve) => {
+    session.resume = resolve;
+  });
+}
+
 async function videoLoop(session: VideoSession): Promise<void> {
   let index = 0;
+  let failures = 0;
   while (session.active && controller) {
+    await parkIfPaused(session);
+    if (!session.active || !controller) break;
     const startMs = Date.now();
     let file: { uri: string } | null = null;
+    let error: string | null = null;
     try {
-      file = await controller.recordVideo("back", VIDEO_SEGMENT_SECONDS);
+      file = await controller.recordVideo("back", VIDEO_SEGMENT_SECONDS, { mute: session.mute });
     } catch (err) {
-      reportFailure(session.incidentId, "video", `Video recording failed: ${String(err)}`, { segment: index });
-      break;
+      error = `Video recording failed: ${String(err)}`;
     }
     if (file?.uri) {
+      failures = 0;
       await finaliseVideoSegment(session, file.uri, startMs, index);
+      index += 1;
+    } else if (session.paused || !session.active) {
+      // Stopped on purpose (verification / photo burst / end of SOS) before a file existed.
     } else {
-      if (session.active) reportFailure(session.incidentId, "video", "Camera returned no video", { segment: index });
-      break;
-    }
-    index += 1;
-    if (session.active && session.paused) {
-      releaseCamera();
-      session.onPaused?.();
-      await new Promise<void>((resolve) => {
-        session.resume = resolve;
+      failures += 1;
+      reportFailure(session.incidentId, "video", error ?? "Camera returned no video", {
+        segment: index,
+        attempt: failures,
       });
+      if (failures >= MAX_CONSECUTIVE_VIDEO_FAILURES) break;
+      await new Promise<void>((r) => setTimeout(r, VIDEO_RETRY_DELAY_MS));
     }
   }
   releaseCamera();
   session.onPaused?.();
 }
 
-/** Starts rear-camera video recording. Resolves true if recording was started. Never throws. */
+/** Starts rear-camera video recording (with audio). Resolves true if started. Never throws. */
 export async function startSosVideoRecording(incidentId: string): Promise<boolean> {
   if (videoSession?.active) return true;
   try {
@@ -274,7 +300,24 @@ export async function startSosVideoRecording(incidentId: string): Promise<boolea
       reportFailure(incidentId, "video", "Camera permission denied");
       return false;
     }
-    const session: VideoSession = { incidentId, active: true, segments: [], loop: Promise.resolve(), paused: false };
+    let mute = false;
+    try {
+      const mic = await Camera.requestMicrophonePermissionsAsync();
+      if (!mic?.granted) mute = true;
+    } catch {
+      mute = true;
+    }
+    if (mute) {
+      reportFailure(incidentId, "audio", "Microphone permission denied: video is recorded without audio");
+    }
+    const session: VideoSession = {
+      incidentId,
+      active: true,
+      mute,
+      segments: [],
+      loop: Promise.resolve(),
+      paused: false,
+    };
     videoSession = session;
     session.loop = videoLoop(session).catch((err) =>
       reportFailure(incidentId, "video", `Video loop crashed: ${String(err)}`)
@@ -283,7 +326,7 @@ export async function startSosVideoRecording(incidentId: string): Promise<boolea
       type: "VIDEO_RECORDING_STARTED",
       incidentId,
       source: "EVIDENCE",
-      data: { facing: "back", segmentSeconds: VIDEO_SEGMENT_SECONDS },
+      data: { facing: "back", segmentSeconds: VIDEO_SEGMENT_SECONDS, withAudio: !mute },
     });
     return true;
   } catch (err) {
@@ -295,12 +338,10 @@ export async function startSosVideoRecording(incidentId: string): Promise<boolea
 let verificationHold = false;
 
 /**
- * Hands the (single) camera to the face-verification screen: ends the current video segment
- * (it is still hashed and queued), releases the hardware and blocks further evidence captures
- * until resumeEvidenceCameraAfterVerification(). Resolves once the camera is free. Never throws.
+ * Ends the current video segment cleanly (it is still hashed, saved and queued), releases the
+ * hardware and parks the video loop until resumeVideoInternal(). Resolves once the camera is free.
  */
-export async function pauseEvidenceCameraForVerification(): Promise<void> {
-  verificationHold = true;
+async function pauseVideoInternal(): Promise<void> {
   const session = videoSession;
   if (!session?.active) {
     releaseCamera();
@@ -319,15 +360,33 @@ export async function pauseEvidenceCameraForVerification(): Promise<void> {
   releaseCamera();
 }
 
-/** Re-enables evidence capture; continues video recording if the SOS is still active. */
-export function resumeEvidenceCameraAfterVerification(): void {
-  verificationHold = false;
+function resumeVideoInternal(): void {
   const session = videoSession;
   if (session) {
     session.paused = false;
     session.resume?.();
     session.resume = undefined;
   }
+}
+
+/**
+ * Hands the (single) camera to the face-verification screen: segments the running video
+ * (nothing is lost), releases the hardware and blocks further evidence captures until
+ * resumeEvidenceCameraAfterVerification(). Resolves once the camera is free. Never throws.
+ */
+export async function pauseEvidenceCameraForVerification(): Promise<void> {
+  verificationHold = true;
+  try {
+    await pauseVideoInternal();
+  } catch {
+    releaseCamera();
+  }
+}
+
+/** Re-enables evidence capture; continues video recording if the SOS is still active. */
+export function resumeEvidenceCameraAfterVerification(): void {
+  verificationHold = false;
+  resumeVideoInternal();
 }
 
 export function isVideoRecordingActive(): boolean {
@@ -349,6 +408,9 @@ export async function stopSosVideoRecording(): Promise<VideoRecordingResult | nu
     /* ignore */
   }
   await session.loop;
+  if (session.segments.length === 0) {
+    reportFailure(session.incidentId, "video", "Video recording stopped but no file was produced");
+  }
   void emitIncidentEvent({
     type: "VIDEO_RECORDING_STOPPED",
     incidentId: session.incidentId,
@@ -360,4 +422,116 @@ export async function stopSosVideoRecording(): Promise<VideoRecordingResult | nu
     },
   });
   return session.segments[session.segments.length - 1] ?? null;
+}
+
+// ──────────────────────────────────────────────────────────────
+// Periodic photos for the whole SOS
+// ──────────────────────────────────────────────────────────────
+
+/**
+ * Seconds between photos during an SOS. NOTE: cheap on-device "person present" detection is not
+ * available with the current dependencies (it needs a native ML library such as ML Kit / Vision
+ * Camera frame processors), so every interval photo is kept and uploaded; the backend tags
+ * faces_detected after upload.
+ */
+export const PHOTO_INTERVAL_SECONDS = 10;
+/** If stills cannot be taken while video is recording, video is briefly segmented this often instead. */
+export const PHOTO_INTERRUPT_INTERVAL_SECONDS = 30;
+
+interface PhotoSession {
+  incidentId: string;
+  active: boolean;
+  count: number;
+  /** Device cannot take a still while recording: interrupt (segment) the video instead. */
+  interruptMode: boolean;
+  /** Consecutive failed stills-while-recording (the first can fail while the camera is still warming up). */
+  stillFailures: number;
+  lastInterruptAt: number;
+  timer: ReturnType<typeof setTimeout> | null;
+  wake?: () => void;
+  loop: Promise<void>;
+}
+
+let photoSession: PhotoSession | null = null;
+
+async function photoTick(s: PhotoSession): Promise<void> {
+  if (verificationHold) return;
+  if (videoSession?.active) {
+    if (!s.interruptMode) {
+      const r = await captureEvidencePhoto(s.incidentId, "back", { duringRecording: true });
+      if (r) {
+        s.count += 1;
+        s.stillFailures = 0;
+        return;
+      }
+      s.stillFailures += 1;
+      if (s.stillFailures < 2) return;
+      s.interruptMode = true;
+      console.warn("[PhotoEvidenceService] stills while recording unsupported; segmenting video for photos");
+    }
+    if (Date.now() - s.lastInterruptAt < PHOTO_INTERRUPT_INTERVAL_SECONDS * 1000) return;
+    s.lastInterruptAt = Date.now();
+    await pauseVideoInternal();
+    try {
+      for (const facing of ["front", "back"] as CameraFacing[]) {
+        if (!s.active) break;
+        if (await captureEvidencePhoto(s.incidentId, facing)) s.count += 1;
+      }
+    } finally {
+      releaseCamera();
+      if (!verificationHold) resumeVideoInternal();
+    }
+    return;
+  }
+  for (const facing of ["front", "back"] as CameraFacing[]) {
+    if (!s.active) break;
+    if (await captureEvidencePhoto(s.incidentId, facing)) s.count += 1;
+  }
+  releaseCamera();
+}
+
+/** Takes photos every PHOTO_INTERVAL_SECONDS until stopSosPhotoInterval(). Never throws. */
+export function startSosPhotoInterval(incidentId: string, intervalSec: number = PHOTO_INTERVAL_SECONDS): void {
+  if (photoSession?.active) return;
+  const s: PhotoSession = {
+    incidentId,
+    active: true,
+    count: 0,
+    interruptMode: false,
+    stillFailures: 0,
+    lastInterruptAt: 0,
+    timer: null,
+    loop: Promise.resolve(),
+  };
+  photoSession = s;
+  s.loop = (async () => {
+    while (s.active) {
+      try {
+        await photoTick(s);
+      } catch (err) {
+        reportFailure(incidentId, "photo", `Interval photo failed: ${String(err)}`);
+      }
+      if (!s.active) break;
+      await new Promise<void>((resolve) => {
+        s.wake = resolve;
+        s.timer = setTimeout(resolve, intervalSec * 1000);
+      });
+    }
+  })();
+}
+
+export function isPhotoIntervalActive(): boolean {
+  return !!photoSession?.active;
+}
+
+/** Stops the photo interval, waits for an in-flight capture, returns how many photos were taken. */
+export async function stopSosPhotoInterval(): Promise<number> {
+  const s = photoSession;
+  if (!s) return 0;
+  s.active = false;
+  photoSession = null;
+  if (s.timer) clearTimeout(s.timer);
+  s.wake?.();
+  await s.loop.catch(() => undefined);
+  return s.count;
 }

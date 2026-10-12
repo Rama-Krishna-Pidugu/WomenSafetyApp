@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 
 from app.core.security import get_current_firebase_uid
 from app.db.database import get_supabase
@@ -13,11 +15,24 @@ SELF_VERIFY_WINDOW = timedelta(minutes=5)
 
 # A failed verification = no match or an unusable photo. Successes are not counted, so the owner is
 # never locked out for succeeding; the cap exists to stop guessing/replay against the matcher.
-VERIFY_FAILED_EVENTS = ["FACE_VERIFY_NO_MATCH", "FACE_VERIFY_REJECTED_QUALITY"]
+SOS_STOP_REJECTED_EVENT = "FACE_SOS_STOP_REJECTED"
+SOS_STOP_VERIFIED_EVENT = "FACE_SOS_STOP_VERIFIED"
+VERIFY_FAILED_EVENTS = ["FACE_VERIFY_NO_MATCH", "FACE_VERIFY_REJECTED_QUALITY", SOS_STOP_REJECTED_EVENT]
 VERIFY_MAX_FAILURES = 10
 VERIFY_WINDOW = timedelta(minutes=5)
 
 MATCH_THRESHOLD = 0.40
+
+# purpose=sos_stop: only the account owner's "Self" face may stop an SOS. Trusted-person faces are never
+# consulted. OpenCV's published SFace cosine decision threshold is 0.363 for the fp32 model; this
+# deployment runs the weaker int8 model, so a clearly stricter 0.50 is used, plus a margin: if a
+# non-Self enrolled face resembles the probe nearly as much as Self does, the match is ambiguous.
+PURPOSE_GENERAL = "general"
+PURPOSE_SOS_STOP = "sos_stop"
+VALID_PURPOSES = {PURPOSE_GENERAL, PURPOSE_SOS_STOP}
+SOS_STOP_THRESHOLD = 0.50
+SOS_STOP_OTHER_MARGIN = 0.05
+CONSECUTIVE_REJECTION_WINDOW = timedelta(hours=1)
 
 
 def _is_self(relationship) -> bool:
@@ -269,18 +284,73 @@ async def delete_trusted_face(
     }
 
 
+def _consecutive_sos_rejections(uid: str) -> int:
+    """Rejected SOS-stop attempts since the last accepted one (within an hour), including the one just logged."""
+    since = (datetime.now(timezone.utc) - CONSECUTIVE_REJECTION_WINDOW).isoformat()
+    client = _client()
+    last_ok = (
+        client.table("system_logs").select("created_at").eq("user_id", uid).eq("event", SOS_STOP_VERIFIED_EVENT)
+        .gte("created_at", since).order("created_at", desc=True).limit(1).execute().data or []
+    )
+    start = str(last_ok[0].get("created_at")) if last_ok else since
+    rows = (
+        client.table("system_logs").select("id").eq("user_id", uid).eq("event", SOS_STOP_REJECTED_EVENT)
+        .gt("created_at", start).execute().data or []
+    )
+    return len(rows)
+
+
+def _sos_stop_rejection(uid: str, request: Request, reason: str, message: str, similarity=None) -> dict:
+    """verified=false for an SOS stop. The phone then uploads the probe photo as 'intruder_face' evidence."""
+    _log(SOS_STOP_REJECTED_EVENT, uid, request, "WARNING", reason=reason, similarity=similarity)
+    try:
+        consecutive = _consecutive_sos_rejections(uid)
+    except Exception:
+        consecutive = 1
+    return {
+        "success": True,
+        "verified": False,
+        "purpose": PURPOSE_SOS_STOP,
+        "message": message,
+        "similarity": similarity,
+        "threshold": SOS_STOP_THRESHOLD,
+        "match": None,
+        "mismatch_capture_requested": True,
+        "consecutive_rejections": consecutive,
+    }
+
+
+def _similarity(probe, stored):
+    try:
+        return float(face_service.verify(probe, stored)["similarity"])
+    except (TypeError, ValueError):
+        return None
+
+
 @router.post("/verify")
 async def verify_face(
     request: Request,
     image: UploadFile = File(...),
+    purpose_form: Optional[str] = Form(None, alias="purpose"),
+    purpose_query: Optional[str] = Query(None, alias="purpose"),
     firebase_uid: str = Depends(get_current_firebase_uid),
 ):
-    """Verify a captured face against the user's trusted faces.
+    """Verify a captured face against the user's enrolled faces.
+
+    purpose=general (default): any enrolled face (Self or trusted person) at MATCH_THRESHOLD.
+    purpose=sos_stop: ONLY the account owner's "Self" face, at the stricter SOS_STOP_THRESHOLD with a margin
+    over any other enrolled face. No Self face => rejected (never falls back to trusted people). A rejection
+    carries mismatch_capture_requested=true so the phone can upload the probe as evidence.
 
     This is a face-similarity check, NOT liveness detection: a held-up photo of an enrolled person could
     pass. The image is processed in memory and never stored or logged. After 10 failed checks in 5 minutes
     the user is locked out of verification until the oldest failure ages out.
     """
+
+    purpose = (purpose_form or purpose_query or PURPOSE_GENERAL).strip().lower()
+    if purpose not in VALID_PURPOSES:
+        raise HTTPException(status_code=400, detail="Invalid purpose.")
+    sos_stop = purpose == PURPOSE_SOS_STOP
 
     failures = _verify_failures(firebase_uid)
     if len(failures) >= VERIFY_MAX_FAILURES:
@@ -308,7 +378,10 @@ async def verify_face(
     _validate_image_bytes(image_bytes)
 
     try:
-        probe_embedding = face_service.get_embedding(image_bytes)
+        # sos_stop uses the strict one-person gate (any visible second face is refused).
+        probe_embedding = (
+            face_service.get_embedding(image_bytes, strict=True) if sos_stop else face_service.get_embedding(image_bytes)
+        )
     except ValueError as exc:
         _log("FACE_VERIFY_REJECTED_QUALITY", firebase_uid, request, "WARNING")
         raise HTTPException(
@@ -346,6 +419,9 @@ async def verify_face(
 
     trusted_faces = result.data or []
 
+    if sos_stop:
+        return _verify_sos_stop(firebase_uid, request, probe_embedding, trusted_faces)
+
     if not trusted_faces:
         _log("FACE_VERIFY_NO_FACES", firebase_uid, request)
         return {
@@ -376,7 +452,7 @@ async def verify_face(
             best_match = trusted_face
 
     if best_match is None:
-        _log("FACE_VERIFY_NO_MATCH", firebase_uid, request, "WARNING", reason="no_valid_embeddings")
+        _log("FACE_VERIFY_NO_MATCH", firebase_uid, request, "WARNING", reason="no_valid_faces")
         return {
             "success": True,
             "verified": False,
@@ -407,4 +483,45 @@ async def verify_face(
             if verified
             else None
         ),
+    }
+
+
+def _verify_sos_stop(uid: str, request: Request, probe_embedding, faces: list) -> dict:
+    self_faces = [f for f in faces if _is_self(f.get("relationship")) and f.get("embedding")]
+    if not self_faces:
+        return _sos_stop_rejection(
+            uid, request, "no_self_face",
+            "Your own face is not registered, so a face check cannot stop this SOS. Register your face in settings.",
+        )
+
+    scored = [(s, f) for f in self_faces if (s := _similarity(probe_embedding, f["embedding"])) is not None]
+    if not scored:
+        return _sos_stop_rejection(uid, request, "no_valid_self_embedding", "Your registered face could not be read. Please re-enrol it.")
+    best_self, self_face = max(scored, key=lambda p: p[0])
+
+    # Non-Self faces are NEVER a way to pass; they only make an ambiguous match stricter.
+    other_sims = [
+        s for f in faces
+        if not _is_self(f.get("relationship")) and f.get("embedding")
+        and (s := _similarity(probe_embedding, f["embedding"])) is not None
+    ]
+    best_other = max(other_sims) if other_sims else None
+
+    if best_self < SOS_STOP_THRESHOLD:
+        return _sos_stop_rejection(uid, request, "below_threshold", "This is not the account owner's face. The SOS is still active.", best_self)
+    if best_other is not None and best_self - best_other < SOS_STOP_OTHER_MARGIN:
+        return _sos_stop_rejection(uid, request, "ambiguous_margin", "This face could not be told apart from another person. The SOS is still active.", best_self)
+
+    _log("FACE_VERIFY_MATCH", uid, request, is_self=True, purpose=PURPOSE_SOS_STOP)
+    log_event(MODULE_FACE, SELF_VERIFIED_EVENT, user_id=uid, actor=uid, ip=client_ip(request))
+    log_event(MODULE_FACE, SOS_STOP_VERIFIED_EVENT, user_id=uid, actor=uid, ip=client_ip(request))
+    return {
+        "success": True,
+        "verified": True,
+        "purpose": PURPOSE_SOS_STOP,
+        "similarity": best_self,
+        "threshold": SOS_STOP_THRESHOLD,
+        "match": {"id": self_face["id"], "name": self_face["name"], "relationship": self_face["relationship"]},
+        "mismatch_capture_requested": False,
+        "consecutive_rejections": 0,
     }

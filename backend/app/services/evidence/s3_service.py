@@ -6,6 +6,10 @@ from app.core.config import settings
 from app.core.logging import logger
 
 
+# Lifetime of the temporary links handed to the owner for the in-app Recordings screen.
+EVIDENCE_VIEW_TTL_SECONDS = 3 * 60 * 60  # 10800 s
+
+
 class StorageNotConfigured(RuntimeError):
     """S3_BUCKET is not set."""
 
@@ -32,6 +36,10 @@ class EvidenceStorage(Protocol):
 
     def delete_object(self, object_key: str) -> None:
         """Permanently remove the object. Missing objects are not an error."""
+        ...
+
+    def read_object(self, object_key: str, max_bytes: int) -> bytes:
+        """Optional: first max_bytes of the object (used for best-effort photo tagging)."""
         ...
 
 
@@ -102,7 +110,7 @@ class S3EvidenceStorage:
         return {"size_bytes": int(res.get("ContentLength", 0)), "content_type": res.get("ContentType")}
 
     def presign_get(self, object_key: str, expires_in: Optional[int] = None) -> str:
-        ttl = self.expires_in if expires_in is None else max(1, min(int(expires_in), self.expires_in))
+        ttl = self.expires_in if expires_in is None else max(1, min(int(expires_in), EVIDENCE_VIEW_TTL_SECONDS))
         return self._s3.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": object_key},
@@ -112,6 +120,10 @@ class S3EvidenceStorage:
 
     def delete_object(self, object_key: str) -> None:
         self._s3.delete_object(Bucket=self.bucket, Key=object_key)
+
+    def read_object(self, object_key: str, max_bytes: int) -> bytes:
+        res = self._s3.get_object(Bucket=self.bucket, Key=object_key, Range=f"bytes=0-{max_bytes - 1}")
+        return res["Body"].read(max_bytes)
 
 
 _storage: Optional[S3EvidenceStorage] = None

@@ -31,6 +31,9 @@ import { keywordDetectionService } from '../../voice/services/keywordDetectionSe
 import { voiceRecognitionService } from '../../voice/services/voiceRecognitionService';
 import { requestMicrophonePermissions } from '../../voice/services/voicePermissions';
 import { safetyForegroundBridge } from '../../voice/services/safetyForegroundBridge';
+import { setVoiceJourneyActive } from '../../voice/services/journeyGate';
+import { notifySosStarted, notifySosEnded, onSosEnded } from '../../voice/services/sosSignal';
+import { pauseVoiceListeningForSos, resumeVoiceListeningAfterSos } from '../../voice/services/voiceListeningControl';
 import { SupportedLanguage } from '../../voice/types/voiceRecognition.types';
 import { BehaviorAnalysisService } from '../../behavior/services/BehaviorAnalysisService';
 import type { BehaviorReport } from '../../behavior/types/behavior.types';
@@ -54,6 +57,8 @@ type JourneyEventListener = (journey: ActiveJourney | null) => void;
 export const ACTIVE_JOURNEY_STORAGE_KEY = '@aegis_active_journey_v1';
 const MAX_PERSISTED_AGE_MS = 24 * 3600 * 1000;
 const TICK_MS = 5000;
+/** If no SOS incident exists this long after the SOS fired, assume it ended and give the mic back. */
+const SOS_MIC_BACKSTOP_MS = 30_000;
 const SPEED_MPS: Record<string, number> = { walk: 1.4, bike: 6, cab: 8, transit: 6 };
 
 interface PersistedJourney {
@@ -133,10 +138,20 @@ export class JourneyService {
   /** Tracks the last speech transcript evaluated to avoid duplicate evaluation */
   private lastEvaluatedText: string = '';
   private lastEvaluatedAt = 0;
+  /** When the current SOS fired (0 = none). Used only as a backstop to resume voice listening. */
+  private sosFiredAt = 0;
 
   private constructor() {
     logger.info('[JourneyService] Initialized with foreground safety & background voice monitoring.');
     this.bindNotificationActions();
+    // SOS finished (cancelSOS -> notifySosEnded): allow a new voice SOS in the same journey.
+    onSosEnded(() => {
+      this.sosFiredAt = 0;
+      if (this.activeJourney) {
+        this.sosPending = false;
+        this.gate.reset();
+      }
+    });
   }
 
   public static getInstance(): JourneyService {
@@ -187,6 +202,8 @@ export class JourneyService {
       const decision = this.gate.observe({ detected: true, confidence }, Date.now());
       if (decision !== 'trigger') {
         logger.info(`[JourneyService] Native keyword "${data.keyword}" (${Math.round(confidence * 100)}%) awaiting confirmation.`);
+        // Native already released the mic on the keyword; nothing fires yet, so listen again.
+        void resumeVoiceListeningAfterSos();
         return;
       }
       await this.handleVoiceDistress({
@@ -229,6 +246,15 @@ export class JourneyService {
         const dest = config.destination;
         if (typeof dest.lat !== 'number' || typeof dest.lng !== 'number') {
           throw new Error('Journey destination needs coordinates (lat/lng).');
+        }
+
+        // Voice SOS protection is a core part of a journey: verify the microphone up front and fail
+        // visibly (the caller surfaces this error) instead of silently running without it.
+        const mic = await requestMicrophonePermissions();
+        if (!mic.granted) {
+          throw new Error(
+            mic.message || 'Microphone permission is required to start a Safe Journey (voice SOS protection).'
+          );
         }
 
         this.currentUserId = await this.resolveUserId(userId);
@@ -314,9 +340,14 @@ export class JourneyService {
     } catch {
       saved = null;
     }
-    if (!saved) return null;
-    if (Date.now() - new Date(saved.startedAt).getTime() > MAX_PERSISTED_AGE_MS) {
-      await AsyncStorage.removeItem(ACTIVE_JOURNEY_STORAGE_KEY).catch(() => {});
+    const expired = !!saved && Date.now() - new Date(saved.startedAt).getTime() > MAX_PERSISTED_AGE_MS;
+    if (!saved || expired) {
+      if (expired) await AsyncStorage.removeItem(ACTIVE_JOURNEY_STORAGE_KEY).catch(() => {});
+      // No journey to resume: a leftover foreground service (e.g. after a crash) must not keep the mic.
+      setVoiceJourneyActive(false);
+      void safetyForegroundBridge.isServiceRunning().then((running) => {
+        if (running) return safetyForegroundBridge.stopSafetyService();
+      }).catch(() => {});
       return null;
     }
     this.currentUserId = await this.resolveUserId();
@@ -363,22 +394,29 @@ export class JourneyService {
 
     const activeLang = language || voiceRecognitionService.getCurrentLanguage() || 'en-US';
 
-    // Voice + foreground service (best effort, never blocks the journey).
+    // Voice + foreground service. The mic gate opens ONLY for the lifetime of the journey.
+    this.sosFiredAt = 0;
     await voiceRecognitionService.stopListening().catch(() => {});
-    await requestMicrophonePermissions().catch(() => {});
-    try {
-      await safetyForegroundBridge.startSafetyService(
-        'WomenSafty Safety Mode Active',
-        `Journey to ${p.destination.name} · Voice SOS & GPS active`,
-        activeLang
-      );
-    } catch (fgErr) {
-      logger.warn('[JourneyService] Failed to start foreground service:', fgErr);
-    }
-    try {
-      await voiceRecognitionService.startListening(activeLang, true);
-    } catch (voiceErr) {
-      logger.warn('[JourneyService] Voice recognition start skipped/failed on journey start:', voiceErr);
+    const mic = await requestMicrophonePermissions().catch(() => ({ granted: false }));
+    if (mic.granted) {
+      setVoiceJourneyActive(true);
+      try {
+        await safetyForegroundBridge.startSafetyService(
+          'WomenSafty Safety Mode Active',
+          `Journey to ${p.destination.name} · Voice SOS & GPS active`,
+          activeLang
+        );
+      } catch (fgErr) {
+        logger.warn('[JourneyService] Failed to start foreground service:', fgErr);
+      }
+      try {
+        await voiceRecognitionService.startListening(activeLang, true);
+      } catch (voiceErr) {
+        logger.warn('[JourneyService] Voice recognition start skipped/failed on journey start:', voiceErr);
+      }
+    } else {
+      // Resumed journey whose mic permission was revoked: keep GPS protection, no mic, no service.
+      logger.warn('[JourneyService] Microphone permission missing: voice SOS disabled for this journey.');
     }
 
     // Behavior detectors (running / sudden stop / impact) as additional signals.
@@ -416,6 +454,9 @@ export class JourneyService {
     const uploader = this.uploader;
 
     this.activeJourney.state = 'ENDED';
+    // Close the mic gate FIRST so nothing can re-open the microphone while we tear down.
+    setVoiceJourneyActive(false);
+    this.sosFiredAt = 0;
     locationService.stopLocationTracking();
     this.clearTimers();
     this.unsubBehavior?.();
@@ -423,7 +464,7 @@ export class JourneyService {
     BehaviorAnalysisService.stopMonitoring();
     this.lastEvaluatedText = '';
 
-    voiceRecognitionService.stopListening().catch((err) => {
+    voiceRecognitionService.shutdownForJourneyEnd().catch((err) => {
       logger.warn('[JourneyService] Error stopping voice recognition on end journey:', err);
     });
     safetyForegroundBridge.stopSafetyService().catch((err) => {
@@ -529,6 +570,12 @@ export class JourneyService {
   private onTick(): void {
     if (!this.activeJourney || !this.monitor || !this.escalation) return;
     const now = Date.now();
+    if (this.sosFiredAt && now - this.sosFiredAt > SOS_MIC_BACKSTOP_MS && !getActiveIncidentId()) {
+      logger.info('[JourneyService] No active SOS incident after fire: returning microphone to voice listening.');
+      this.sosFiredAt = 0;
+      notifySosEnded();
+      void resumeVoiceListeningAfterSos();
+    }
     this.handleSignals(this.monitor.tick(now), now);
     this.applyEffects(this.escalation.tick(now), now);
     this.refreshMonitoring(now);
@@ -661,6 +708,8 @@ export class JourneyService {
         this.escalation?.reset();
         this.gate.reset();
         logger.info('[JourneyService] SOS countdown cancelled by user.');
+        // The mic was released when the trigger word fired; no SOS will run, so take it back.
+        void resumeVoiceListeningAfterSos();
         if (this.activeJourney) {
           void journeyApi.event(this.activeJourney.journeyId, { type: 'JOURNEY_CHECKIN_OK', data: { via: 'sos_countdown_cancel' } });
         }
@@ -673,6 +722,10 @@ export class JourneyService {
     const j = this.activeJourney;
     if (!j) return;
     j.state = 'EMERGENCY';
+    // SOS owns the microphone now (video recorder). Release the voice listener.
+    this.sosFiredAt = Date.now();
+    notifySosStarted();
+    void pauseVoiceListeningForSos();
     if (this.persisted) {
       this.persisted.sosTriggered = true;
       void this.persist();
@@ -802,6 +855,8 @@ export class JourneyService {
   }): Promise<void> {
     const j = this.activeJourney;
     if (!j || this.sosPending) return;
+    // Trigger word detected: stop listening and release the microphone right away.
+    void pauseVoiceListeningForSos();
     const latencyMs = opts.nativeDetectedAtMs ? Date.now() - opts.nativeDetectedAtMs : 0;
     logger.warn(`[VoiceTriggerTiming] Voice SOS distress activated: "${opts.keyword}" (${Math.round(opts.confidence * 100)}%) in ${latencyMs}ms total latency.`);
     const f = this.lastFix;

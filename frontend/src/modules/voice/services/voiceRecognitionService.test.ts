@@ -1,10 +1,16 @@
 import { voiceRecognitionService } from './voiceRecognitionService';
 import { safetyForegroundBridge } from './safetyForegroundBridge';
 import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
+import { setVoiceJourneyActive } from './journeyGate';
 
 describe('VoiceRecognitionService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    setVoiceJourneyActive(true);
+  });
+
+  afterEach(() => {
+    setVoiceJourneyActive(false);
   });
 
   it('should initialize with default en-US language and IDLE state', () => {

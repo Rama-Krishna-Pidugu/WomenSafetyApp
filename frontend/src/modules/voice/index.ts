@@ -8,6 +8,8 @@ export * from './types/voiceRecognition.types';
 export * from './services/voicePermissions';
 export * from './services/voiceRecognitionService';
 export * from './services/safetyForegroundBridge';
+export * from './services/sosSignal';
+export * from './services/voiceListeningControl';
 export * from './services/aiVoiceModelService';
 export * from './hooks/useVoiceRecognition';
 export * from './hooks/useVoiceSpeech';

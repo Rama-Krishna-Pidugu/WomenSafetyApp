@@ -14,6 +14,7 @@
  * EVIDENCE_UPLOAD_FAILED timeline event.
  */
 
+import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import * as FileSystem from "expo-file-system/legacy";
@@ -23,7 +24,7 @@ import { API_ENDPOINTS } from "../api/apiEndpoints";
 import { networkMonitor } from "../api/networkMonitor";
 import { emitIncidentEvent } from "./incidentSyncService";
 
-export type EvidenceKind = "audio" | "video" | "photo";
+export type EvidenceKind = "audio" | "video" | "photo" | "intruder_face";
 export type UploadJobStatus = "queued" | "uploading" | "done" | "failed";
 
 export interface PresignResponse {
@@ -295,7 +296,10 @@ export async function processUploadQueue(opts: { ignoreBackoff?: boolean } = {})
   }
 }
 
-/** Hook the queue into connectivity changes. Idempotent. */
+/**
+ * Hook the queue into connectivity changes and app foregrounding, and drain whatever is already
+ * queued (e.g. jobs left from a previous run). Idempotent; called at app start and on enqueue.
+ */
 export function startEvidenceUploadService(): void {
   if (started) return;
   started = true;
@@ -306,6 +310,14 @@ export function startEvidenceUploadService(): void {
   } catch (err) {
     console.warn("[EvidenceUpload] Could not subscribe to network changes:", err);
   }
+  try {
+    AppState.addEventListener("change", (state) => {
+      if (state === "active") void processUploadQueue({ ignoreBackoff: true });
+    });
+  } catch (err) {
+    console.warn("[EvidenceUpload] Could not subscribe to app state changes:", err);
+  }
+  void processUploadQueue().catch(() => undefined);
 }
 
 /** Persists an upload job and starts processing in the background. Returns the job. */

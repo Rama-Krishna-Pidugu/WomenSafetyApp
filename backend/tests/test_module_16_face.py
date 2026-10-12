@@ -207,7 +207,7 @@ def test_face_code_has_no_path_that_persists_or_logs_images():
         "service": (root / "services/face/face_service.py").read_text(encoding="utf-8"),
     }
     forbidden = [r"\bopen\(", r"imwrite", r"\.write\(", r"write_bytes", r"NamedTemporaryFile", r"mkstemp", r"boto3",
-                 r".uploadw*(", r"storage", r"put_object", r"logger\.", r"logging\.", r"print\(.*(image|bytes)"]
+                 r"\.upload\w*\(", r"storage", r"put_object", r"logger\.", r"logging\.", r"print\(.*(image|bytes)"]
     for name, src in sources.items():
         code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
         for pat in forbidden:

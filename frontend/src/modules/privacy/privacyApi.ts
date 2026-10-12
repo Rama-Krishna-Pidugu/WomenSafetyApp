@@ -31,10 +31,18 @@ export interface PrivacyStatus {
 export interface MyEvidence {
   id: string;
   incident_id: string;
-  kind: 'photo' | 'video' | 'audio';
+  kind: 'photo' | 'video' | 'audio' | 'intruder_face';
   status: string;
   created_at?: string | null;
+  /** Legacy field; the endpoint now returns `url`. */
   download_url?: string | null;
+  /** Presigned GET url, valid `expires_in` seconds (3 h). */
+  url?: string | null;
+  expires_at?: string | null;
+  expires_in?: number | null;
+  size_bytes?: number | null;
+  content_type?: string | null;
+  faces_detected?: number | null;
   duration_sec?: number | null;
 }
 
@@ -55,11 +63,13 @@ export const privacyApi = {
     await apiClient.post(`/api/v1/me/privacy/revoke/${encodeURIComponent(incidentId)}`);
   },
 
-  async myEvidence(opts: { limit?: number; offset?: number } = {}): Promise<MyEvidence[]> {
+  async myEvidence(opts: { limit?: number; offset?: number; incidentId?: string; kind?: string } = {}): Promise<MyEvidence[]> {
     const res = await apiClient.get('/api/v1/evidence/mine', {
-      params: { limit: opts.limit ?? 50, offset: opts.offset ?? 0 },
+      params: { limit: opts.limit ?? 50, incident_id: opts.incidentId, kind: opts.kind },
     });
-    return res.data ?? [];
+    // The endpoint returns {items:[...]}; older deployments returned a bare list.
+    const body = res.data;
+    return Array.isArray(body) ? body : body?.items ?? [];
   },
 
   async deleteEvidence(id: string): Promise<void> {

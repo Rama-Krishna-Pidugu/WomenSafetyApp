@@ -43,8 +43,11 @@ class FaceRepository {
 
   async verifyFace(
     imageUri: string,
+    purpose: "sos_stop" | "general" = "general",
   ): Promise<FaceVerificationResponse> {
     const formData = new FormData();
+
+    formData.append("purpose", purpose);
 
     formData.append("image", {
       uri: imageUri,

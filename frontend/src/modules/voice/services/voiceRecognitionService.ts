@@ -12,6 +12,8 @@ import {
 } from '../types/voiceRecognition.types';
 import { requestMicrophonePermissions } from './voicePermissions';
 import { safetyForegroundBridge } from './safetyForegroundBridge';
+import { isVoiceJourneyActive } from './journeyGate';
+import { onSosStarted, onSosEnded } from './sosSignal';
 import { HardwareError } from '../../../errors/AppError';
 import { logger } from '../../../utils/logger';
 
@@ -25,6 +27,8 @@ export class VoiceRecognitionService {
   private volumeLevel: number = 0; // 0 to 10
   private isContinuousMonitoring: boolean = false;
   private restartTimeout: any = null;
+  /** True while an SOS owns the microphone (recorder). Listening is released and must not restart. */
+  private sosPaused: boolean = false;
 
   private stateListeners: Set<(state: SpeechRecognitionState) => void> = new Set();
   private textListeners: Set<(text: string, partial: string) => void> = new Set();
@@ -37,6 +41,7 @@ export class VoiceRecognitionService {
     logger.info('VoiceRecognitionService initialized with expo-speech-recognition and native safety bridge.');
     this.bindVoiceEvents();
     this.bindNativeForegroundBridgeEvents();
+    this.bindSosLifecycle();
   }
 
   public static getInstance(): VoiceRecognitionService {
@@ -67,6 +72,83 @@ export class VoiceRecognitionService {
         this.notifyText();
       });
     }
+  }
+
+  /**
+   * The mic is released the moment a trigger word fires or an SOS starts, and re-acquired only after
+   * the SOS ends (and only if the journey is still active).
+   */
+  private bindSosLifecycle(): void {
+    onSosStarted(() => {
+      void this.pauseForSos();
+    });
+    onSosEnded(() => {
+      void this.resumeAfterSos();
+    });
+    if (Platform.OS === 'android') {
+      safetyForegroundBridge.onEmergencyKeyword(() => {
+        void this.pauseForSos();
+      });
+    }
+  }
+
+  public isPausedForSos(): boolean {
+    return this.sosPaused;
+  }
+
+  /** Release the microphone immediately (trigger word detected / SOS starting). Idempotent. */
+  public async pauseForSos(): Promise<void> {
+    if (this.sosPaused) return;
+    if (!isVoiceJourneyActive()) return; // nothing is listening outside a journey
+    logger.info('[VoiceRecognitionService] Pausing listening for SOS: microphone released.');
+    this.sosPaused = true;
+    // Keep isContinuousMonitoring semantics: auto-restart must not fire while paused.
+    if (this.restartTimeout) {
+      clearTimeout(this.restartTimeout);
+      this.restartTimeout = null;
+    }
+    try {
+      await ExpoSpeechRecognitionModule.abort();
+    } catch (_err) {
+      // safe ignore
+    }
+    if (Platform.OS === 'android') {
+      await safetyForegroundBridge.pauseListening().catch(() => false);
+    }
+    this.recognizedText = '';
+    this.partialText = '';
+    this.notifyText();
+    this.updateState('IDLE');
+  }
+
+  /** Resume after an SOS ended. No-op unless the journey is still active. Returns true if resumed. */
+  public async resumeAfterSos(): Promise<boolean> {
+    if (!this.sosPaused) return false;
+    this.sosPaused = false;
+    if (!isVoiceJourneyActive()) {
+      logger.info('[VoiceRecognitionService] SOS ended but no journey is active: staying silent.');
+      return false;
+    }
+    logger.info('[VoiceRecognitionService] SOS ended and journey still active: resuming listening.');
+    try {
+      if (Platform.OS === 'android') {
+        this.isContinuousMonitoring = true;
+        await safetyForegroundBridge.resumeListening();
+        this.updateState('LISTENING');
+      } else {
+        await this.startListening(this.currentLanguage, true);
+      }
+      return true;
+    } catch (err) {
+      logger.warn('[VoiceRecognitionService] Could not resume listening after SOS:', err);
+      return false;
+    }
+  }
+
+  /** Journey ended: clear all pause state and make sure nothing keeps the mic. */
+  public async shutdownForJourneyEnd(): Promise<void> {
+    this.sosPaused = false;
+    await this.stopListening();
   }
 
   /**
@@ -160,12 +242,12 @@ export class VoiceRecognitionService {
   }
 
   private scheduleAutoRestart(delayMs: number = 300): void {
-    if (!this.isContinuousMonitoring) return;
+    if (!this.isContinuousMonitoring || this.sosPaused || !isVoiceJourneyActive()) return;
     if (this.restartTimeout) {
       clearTimeout(this.restartTimeout);
     }
     this.restartTimeout = setTimeout(async () => {
-      if (!this.isContinuousMonitoring) return;
+      if (!this.isContinuousMonitoring || this.sosPaused || !isVoiceJourneyActive()) return;
       try {
         logger.info(`[VoiceRecognitionService] Auto-restarting continuous speech recognition in [${this.currentLanguage}]...`);
         await this.startListening(this.currentLanguage, true);
@@ -209,6 +291,18 @@ export class VoiceRecognitionService {
    * @param continuousBackground If true, automatically recovers and runs continuously in background safety mode
    */
   public async startListening(locale?: SupportedLanguage, continuousBackground: boolean = false): Promise<void> {
+    // Owner rule: the microphone is used ONLY during an active Safe Journey.
+    if (!isVoiceJourneyActive()) {
+      const msg = 'Voice listening is only available during an active Safe Journey.';
+      this.isContinuousMonitoring = false;
+      this.notifyError(msg);
+      throw new HardwareError(msg);
+    }
+    if (this.sosPaused) {
+      // The SOS recorder owns the mic; resumeAfterSos() will bring listening back.
+      logger.info('[VoiceRecognitionService] startListening ignored: paused for SOS.');
+      return;
+    }
     const permResult = await requestMicrophonePermissions();
     if (!permResult.granted) {
       this.isContinuousMonitoring = false;

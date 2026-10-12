@@ -237,8 +237,9 @@ export function SosScreen({
           <Card style={styles.evidenceCard}>
             <Text style={styles.evidenceTitle}>Evidence saved privately</Text>
             <Text style={styles.evidenceSub}>
-              Audio and video clips are stored on your device only. Delete them
-              now, or request a full wipe from Data &amp; Privacy.
+              Recordings are saved on your device and uploaded securely when
+              you are online. Delete them from My recordings, or request a full
+              wipe from Data &amp; Privacy.
             </Text>
           </Card>
         </View>

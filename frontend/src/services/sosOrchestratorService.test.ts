@@ -14,7 +14,9 @@ jest.mock("./audioRecordingService", () => ({
   stopSosAudioRecording: jest.fn().mockResolvedValue(null),
 }));
 jest.mock("./photoEvidenceService", () => ({
-  startSosPhotoCapture: jest.fn().mockResolvedValue([]),
+  PHOTO_INTERVAL_SECONDS: 10,
+  startSosPhotoInterval: jest.fn(),
+  stopSosPhotoInterval: jest.fn().mockResolvedValue(0),
   startSosVideoRecording: jest.fn().mockResolvedValue(false),
   stopSosVideoRecording: jest.fn().mockResolvedValue(null),
 }));
@@ -50,6 +52,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { syncIncidentEvent } from "./incidentSyncService";
 import { triggerSOS, cancelSOS, getIncidentById, getActiveIncidentId } from "./sosOrchestratorService";
 import * as behaviorAnalysisService from "./behaviorAnalysisService";
+import * as audioRecorder from "./audioRecordingService";
+import * as photoSvc from "./photoEvidenceService";
 
 const mockedSync = syncIncidentEvent as jest.Mock;
 
@@ -200,5 +204,47 @@ describe("sosOrchestratorService — Module 18 AI behavior analysis integration"
 
     await cancelSOS(incidentId, "resolved");
     expect(mockedReset).toHaveBeenCalled();
+  });
+});
+
+describe("sosOrchestratorService evidence pipeline", () => {
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    jest.clearAllMocks();
+    mockedSync.mockResolvedValue(undefined);
+    (photoSvc.startSosVideoRecording as jest.Mock).mockResolvedValue(true);
+    (photoSvc.stopSosPhotoInterval as jest.Mock).mockResolvedValue(3);
+    (photoSvc.stopSosVideoRecording as jest.Mock).mockResolvedValue({
+      segments: [{ durationSeconds: 12 }],
+      sizeBytes: 100,
+      sha256: "a".repeat(64),
+    });
+  });
+
+  it("uses ONE recorder: video (with audio) and never starts the separate audio recorder", async () => {
+    const id = await triggerSOS("BUTTON");
+    expect(photoSvc.startSosVideoRecording).toHaveBeenCalledWith(id);
+    expect(audioRecorder.startSosAudioRecording).not.toHaveBeenCalled();
+    const inc = await getIncidentById(id);
+    expect(inc?.timeline.map((t) => t.step)).toEqual(expect.arrayContaining(["VIDEO_STARTED", "AUDIO_STARTED"]));
+  });
+
+  it("starts the photo interval for the SOS and stops it (and the video) on cancel", async () => {
+    const id = await triggerSOS("BUTTON");
+    expect(photoSvc.startSosPhotoInterval).toHaveBeenCalledWith(id);
+    await cancelSOS(id, "resolved");
+    expect(photoSvc.stopSosPhotoInterval).toHaveBeenCalled();
+    expect(photoSvc.stopSosVideoRecording).toHaveBeenCalled();
+    expect(audioRecorder.stopSosAudioRecording).not.toHaveBeenCalled();
+    const steps = (await getIncidentById(id))?.timeline.map((t) => t.step);
+    expect(steps).toEqual(expect.arrayContaining(["VIDEO_STOPPED", "PHOTO_INTERVAL_STOPPED"]));
+  });
+
+  it("logs VIDEO_STOP_NO_FILE instead of staying silent when the recorder returns nothing", async () => {
+    (photoSvc.stopSosVideoRecording as jest.Mock).mockResolvedValue(null);
+    const id = await triggerSOS("BUTTON");
+    await cancelSOS(id, "resolved");
+    const steps = (await getIncidentById(id))?.timeline.map((t) => t.step);
+    expect(steps).toContain("VIDEO_STOP_NO_FILE");
   });
 });

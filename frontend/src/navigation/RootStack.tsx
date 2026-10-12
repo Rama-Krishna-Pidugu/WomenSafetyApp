@@ -62,6 +62,7 @@ import { loadAdminSession, adminLogout } from "../data/adminAuth";
 import { type TabKey } from "../components/app/BottomNav";
 import { saveProfile, clearCurrentProfile, getMyProfile } from "../services/profileService";
 import { contactStorageService } from "../services/contactStorageService";
+import { startEvidenceUploadService } from "../services/evidenceUploadService";
 import { API_BASE_URL } from "../api/config";
 import { auth, getPasswordSessionToken, getAuthHeader, setPhoneConfirmation, getPhoneConfirmation } from "../services/firebaseConfig";
 import { addEmergencyActionListener } from "../modules/EmergencyModule";
@@ -579,6 +580,8 @@ function FaceVerificationRouteScreen({
   );
   return (
     <FaceVerificationScreen
+      purpose="sos_stop"
+      requireSelf
       onVerified={() => {
         verified.current = true; // cancelSOS (via the cancelled Sos state) stops the recorders
         // Back to the SOS screen in its "cancelled" state, which ends the incident (cancelSOS).
@@ -714,6 +717,11 @@ const AUTH_ROUTES_NO_SHAKE = new Set(["Splash", "Onboarding", "Welcome", "Login"
 
 function MobileApp() {
   const navigationRef = useNavigationContainerRef<RootStackParamList>();
+
+  // Evidence uploads: drain the persisted queue now, whenever connectivity returns and on foreground.
+  useEffect(() => {
+    startEvidenceUploadService();
+  }, []);
 
   // Single shake path: the cancellable countdown (SosCountdownHost). Ignored while signed out
   // or when an SOS is already on screen, so a shake cannot restart or double-trigger it.

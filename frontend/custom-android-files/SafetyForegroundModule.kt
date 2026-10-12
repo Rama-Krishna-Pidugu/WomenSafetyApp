@@ -127,6 +127,42 @@ class SafetyForegroundModule(private val reactContext: ReactApplicationContext) 
     }
 
     @ReactMethod
+    fun pauseListening(promise: Promise) {
+        try {
+            val intent = Intent(reactContext, SafetyForegroundService::class.java).apply {
+                action = SafetyForegroundService.ACTION_PAUSE_LISTENING
+            }
+            if (!SafetyForegroundService.isRunning) {
+                promise.resolve(false)
+                return
+            }
+            reactContext.startService(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "[SafetyForegroundModule] Error pausing listening: ${e.message}", e)
+            promise.reject("PAUSE_LISTENING_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun resumeListening(promise: Promise) {
+        try {
+            val intent = Intent(reactContext, SafetyForegroundService::class.java).apply {
+                action = SafetyForegroundService.ACTION_RESUME_LISTENING
+            }
+            if (!SafetyForegroundService.isRunning) {
+                promise.resolve(false)
+                return
+            }
+            reactContext.startService(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "[SafetyForegroundModule] Error resuming listening: ${e.message}", e)
+            promise.reject("RESUME_LISTENING_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun stopSafetyService(promise: Promise) {
         try {
             Log.i(TAG, "[SafetyForegroundModule] Stopping SafetyForegroundService...")

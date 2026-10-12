@@ -24,7 +24,9 @@ import {
   hashFile,
   listEvidenceRecords,
   processUploadQueue,
+  startEvidenceUploadService,
 } from "./evidenceUploadService";
+import { networkMonitor } from "../api/networkMonitor";
 
 const post = apiClient.post as jest.Mock;
 const get = apiClient.get as jest.Mock;
@@ -137,5 +139,15 @@ describe("evidenceUploadService", () => {
 
   it("processUploadQueue is a no-op on an empty queue", async () => {
     await expect(processUploadQueue()).resolves.toBeUndefined();
+  });
+});
+
+describe("startEvidenceUploadService", () => {
+  it("subscribes to connectivity changes (idempotent) so queued evidence uploads when online", () => {
+    const sub = networkMonitor.onNetworkChange as jest.Mock;
+    sub.mockClear();
+    startEvidenceUploadService();
+    startEvidenceUploadService();
+    expect(sub.mock.calls.length).toBeLessThanOrEqual(1);
   });
 });

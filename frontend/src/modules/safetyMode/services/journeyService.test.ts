@@ -40,10 +40,13 @@ jest.mock('../../voice/services/voiceRecognitionService', () => ({
     getCurrentLanguage: () => 'en-US',
     stopListening: jest.fn().mockResolvedValue(undefined),
     startListening: jest.fn().mockResolvedValue(undefined),
+    shutdownForJourneyEnd: jest.fn().mockResolvedValue(undefined),
+    pauseForSos: jest.fn().mockResolvedValue(undefined),
+    resumeAfterSos: jest.fn().mockResolvedValue(true),
   },
 }));
 jest.mock('../../voice/services/voicePermissions', () => ({
-  requestMicrophonePermissions: jest.fn().mockResolvedValue(true),
+  requestMicrophonePermissions: jest.fn().mockResolvedValue({ granted: true }),
 }));
 jest.mock('../../voice/services/safetyForegroundBridge', () => ({
   safetyForegroundBridge: {
@@ -52,6 +55,7 @@ jest.mock('../../voice/services/safetyForegroundBridge', () => ({
     onVoiceTranscript: jest.fn(),
     startSafetyService: jest.fn().mockResolvedValue(undefined),
     stopSafetyService: jest.fn().mockResolvedValue(undefined),
+    isServiceRunning: jest.fn().mockResolvedValue(false),
   },
 }));
 jest.mock('../../behavior/services/BehaviorAnalysisService', () => ({
@@ -89,6 +93,11 @@ import { sendSilentSms } from '../../../services/sosNativeService';
 import { triggerSOS } from '../../../services/sosOrchestratorService';
 import { getSosCountdownState, fireSosCountdown, cancelSosCountdown, __resetSosCountdownStore } from '../sosCountdownStore';
 import type { JourneyConfig } from '../types/journey.types';
+import { voiceRecognitionService } from '../../voice/services/voiceRecognitionService';
+import { requestMicrophonePermissions } from '../../voice/services/voicePermissions';
+import { safetyForegroundBridge } from '../../voice/services/safetyForegroundBridge';
+import { isVoiceJourneyActive } from '../../voice/services/journeyGate';
+import { notifySosEnded, __resetSosSignal } from '../../voice/services/sosSignal';
 
 const api = journeyApi as jest.Mocked<typeof journeyApi>;
 const T0 = 1_700_000_000_000;
@@ -359,5 +368,57 @@ describe('ping / end / resume', () => {
     expect(api.start).not.toHaveBeenCalled();
     expect(sendSilentSms).not.toHaveBeenCalled();
     expect(resumed?.monitoring?.destination.name).toBe('Home');
+  });
+});
+
+describe('microphone gating', () => {
+  it('refuses to start a journey (visibly) when the microphone is denied', async () => {
+    (requestMicrophonePermissions as jest.Mock).mockResolvedValueOnce({ granted: false, message: 'Microphone permission was denied.' });
+    await expect(journeyService.startJourney(config, 'uid-1')).rejects.toThrow(/denied/i);
+    expect(api.start).not.toHaveBeenCalled();
+    expect(safetyForegroundBridge.startSafetyService).not.toHaveBeenCalled();
+    expect(isVoiceJourneyActive()).toBe(false);
+  });
+
+  it('opens the mic gate and starts listening with the journey, closes both when it ends', async () => {
+    expect(isVoiceJourneyActive()).toBe(false);
+    await journeyService.startJourney(config, 'uid-1');
+    expect(isVoiceJourneyActive()).toBe(true);
+    expect(safetyForegroundBridge.startSafetyService).toHaveBeenCalled();
+    expect(voiceRecognitionService.startListening).toHaveBeenCalledWith('en-US', true);
+
+    journeyService.endJourney();
+    expect(isVoiceJourneyActive()).toBe(false);
+    expect(voiceRecognitionService.shutdownForJourneyEnd).toHaveBeenCalled();
+    expect(safetyForegroundBridge.stopSafetyService).toHaveBeenCalled();
+  });
+
+  it('releases the mic when the trigger word fires and when SOS fires; cancelling the countdown resumes', async () => {
+    await journeyService.startJourney(config, 'uid-1');
+    (voiceRecognitionService.pauseForSos as jest.Mock).mockClear();
+    await journeyService.evaluateTranscript('help', 'en-US', 'uid-1');
+    expect(voiceRecognitionService.pauseForSos).toHaveBeenCalled();
+    cancelSosCountdown();
+    expect(voiceRecognitionService.resumeAfterSos).toHaveBeenCalled();
+  });
+
+  it('does not leave a stale foreground service running when there is no journey to resume', async () => {
+    (safetyForegroundBridge.isServiceRunning as jest.Mock).mockResolvedValueOnce(true);
+    await journeyService.resumeIfPersisted();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(safetyForegroundBridge.stopSafetyService).toHaveBeenCalled();
+    expect(isVoiceJourneyActive()).toBe(false);
+  });
+
+  it('backstop: gives the mic back if no SOS incident exists 30 s after the SOS fired', async () => {
+    await journeyService.startJourney(config, 'uid-1');
+    await journeyService.evaluateTranscript('help', 'en-US', 'uid-1');
+    fireSosCountdown();
+    (voiceRecognitionService.resumeAfterSos as jest.Mock).mockClear();
+    jest.advanceTimersByTime(40_000);
+    expect(voiceRecognitionService.resumeAfterSos).toHaveBeenCalled();
+    notifySosEnded();
+    __resetSosSignal();
   });
 });

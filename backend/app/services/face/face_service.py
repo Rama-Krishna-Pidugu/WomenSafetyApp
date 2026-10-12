@@ -35,6 +35,7 @@ MIN_FACE_PX = 80  # shortest side of the detected face box
 MIN_SHARPNESS = 30.0  # variance of the Laplacian of the 112x112 grey face crop
 MIN_BRIGHTNESS = 45.0  # mean grey level of the face crop (0-255)
 MAX_BRIGHTNESS = 215.0
+STRICT_SECOND_FACE_RATIO = 0.10  # SOS-stop: even a small second face in frame is refused
 SECOND_FACE_RATIO = 0.35  # a second face this big (area vs the largest) means "more than one person"
 
 
@@ -42,7 +43,12 @@ class FaceQualityError(ValueError):
     """The photo is unusable for matching; the message is shown to the user as is."""
 
 
-def assess_quality(face_sizes: list[tuple[float, float]], sharpness: float, brightness: float) -> None:
+def assess_quality(
+    face_sizes: list[tuple[float, float]],
+    sharpness: float,
+    brightness: float,
+    second_face_ratio: float = SECOND_FACE_RATIO,
+) -> None:
     """Raise FaceQualityError with user guidance unless the largest face is usable.
 
     face_sizes: (width, height) of every detected face box, any order.
@@ -52,7 +58,7 @@ def assess_quality(face_sizes: list[tuple[float, float]], sharpness: float, brig
         raise FaceQualityError(
             "No face detected in the photo. Please ensure your face is well-lit, centered, and facing the camera directly."
         )
-    if len(areas) > 1 and areas[1] >= SECOND_FACE_RATIO * areas[0]:
+    if len(areas) > 1 and areas[1] >= second_face_ratio * areas[0]:
         raise FaceQualityError("More than one face is visible. Please make sure only one person is in the photo.")
     largest = max(face_sizes, key=lambda s: s[0] * s[1])
     if min(largest) < MIN_FACE_PX:
@@ -200,7 +206,7 @@ class FaceService:
         return best_image, best_face, best_all
 
     @staticmethod
-    def _check_quality(image: np.ndarray, face: np.ndarray, all_faces: list) -> None:
+    def _check_quality(image: np.ndarray, face: np.ndarray, all_faces: list, second_face_ratio: float = SECOND_FACE_RATIO) -> None:
         x, y, w, h = [int(v) for v in face[:4]]
         ih, iw = image.shape[:2]
         x0, y0 = max(x, 0), max(y, 0)
@@ -210,7 +216,7 @@ class FaceService:
         grey = cv2.cvtColor(cv2.resize(crop, (112, 112), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         sharpness = float(cv2.Laplacian(grey, cv2.CV_64F).var())
         brightness = float(grey.mean())
-        assess_quality([(float(f[2]), float(f[3])) for f in all_faces], sharpness, brightness)
+        assess_quality([(float(f[2]), float(f[3])) for f in all_faces], sharpness, brightness, second_face_ratio)
 
     # -----------------------------------------------------------------------
     # Embedding generation
@@ -219,6 +225,7 @@ class FaceService:
     def get_embedding(
         self,
         image_bytes: bytes,
+        strict: bool = False,
     ) -> list[float]:
         """
         Generate an SFace embedding from an uploaded image.
@@ -230,7 +237,7 @@ class FaceService:
 
         image, face, all_faces = self._detect_face(image)
 
-        self._check_quality(image, face, all_faces)
+        self._check_quality(image, face, all_faces, STRICT_SECOND_FACE_RATIO if strict else SECOND_FACE_RATIO)
 
         # OpenCV performs the required face alignment internally.
         aligned_face = self.recognizer.alignCrop(

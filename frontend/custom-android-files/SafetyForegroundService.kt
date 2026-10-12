@@ -53,11 +53,20 @@ class SafetyForegroundService : Service() {
         const val ACTION_START = "com.nameisrk.aegiswomensafety.action.START_SAFETY_SERVICE"
         const val ACTION_STOP = "com.nameisrk.aegiswomensafety.action.STOP_SAFETY_SERVICE"
         const val ACTION_UPDATE_LANGUAGE = "com.nameisrk.aegiswomensafety.action.UPDATE_LANGUAGE"
+        const val ACTION_PAUSE_LISTENING = "com.nameisrk.aegiswomensafety.action.PAUSE_LISTENING"
+        const val ACTION_RESUME_LISTENING = "com.nameisrk.aegiswomensafety.action.RESUME_LISTENING"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_MESSAGE = "extra_message"
         const val EXTRA_LANGUAGE = "extra_language"
 
         private const val MAX_CONSECUTIVE_FATAL_ERRORS = 5
+
+        /**
+         * True while the microphone must NOT be used (an SOS is running and its video recorder owns the
+         * mic). The foreground service + notification stay up, only the SpeechRecognizer is released.
+         */
+        @Volatile
+        var listeningPaused: Boolean = false
 
         @Volatile
         var isRunning: Boolean = false
@@ -119,8 +128,31 @@ class SafetyForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START
+        if (intent == null) {
+            // The system re-delivered us after the process was killed. A Safe Journey cannot be
+            // assumed to still be active (JS state is gone), so never re-open the microphone.
+            Log.w(TAG, "[SafetyForegroundService] Restarted by system with null intent. Stopping (mic must not run without a journey).")
+            stopListening()
+            stopService()
+            return START_NOT_STICKY
+        }
+        val action = intent.action ?: ACTION_START
         Log.i(TAG, "[SafetyForegroundService] onStartCommand: action=$action, flags=$flags, startId=$startId")
+
+        if (action == ACTION_PAUSE_LISTENING) {
+            pauseListeningInternal("js-request")
+            return START_NOT_STICKY
+        }
+
+        if (action == ACTION_RESUME_LISTENING) {
+            Log.i(TAG, "[SafetyForegroundService] Resuming listening after SOS.")
+            listeningPaused = false
+            emergencyTriggered = false
+            if (isRunning) {
+                initAndStartSpeechRecognizer()
+            }
+            return START_NOT_STICKY
+        }
 
         if (action == ACTION_STOP) {
             Log.i(TAG, "[SafetyForegroundService] Service received ACTION_STOP. Tearing down...")
@@ -136,15 +168,16 @@ class SafetyForegroundService : Service() {
             val newLang = intent?.getStringExtra(EXTRA_LANGUAGE) ?: "en-US"
             Log.i(TAG, "[SafetyForegroundService] Updating language to: $newLang")
             currentLanguage = newLang
-            if (isRunning) {
+            if (isRunning && !listeningPaused) {
                 scheduleRestart(100L)
             }
-            return START_STICKY
+            return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "WomenSafty Safety Mode Active"
-        val message = intent?.getStringExtra(EXTRA_MESSAGE) ?: "Monitoring live location & emergency voice keywords"
-        currentLanguage = intent?.getStringExtra(EXTRA_LANGUAGE) ?: currentLanguage
+        val title = intent.getStringExtra(EXTRA_TITLE) ?: "WomenSafty Safety Mode Active"
+        val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Monitoring live location & emergency voice keywords"
+        currentLanguage = intent.getStringExtra(EXTRA_LANGUAGE) ?: currentLanguage
+        listeningPaused = false
 
         // 1. Audit and log all required runtime permissions for Android 14+
         checkAndLogPermissions()
@@ -211,7 +244,25 @@ class SafetyForegroundService : Service() {
             isRunning = true
         }
 
-        return START_STICKY
+        // NOT_STICKY: if the OS kills us, do not silently come back with an open microphone.
+        return START_NOT_STICKY
+    }
+
+    /** Swiping the app away kills the JS journey; tear everything (mic included) down. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Log.w(TAG, "[SafetyForegroundService] onTaskRemoved: app swiped away. Releasing microphone and stopping service.")
+        stopListening()
+        stopService()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    /** Release the SpeechRecognizer (microphone) but keep the foreground service alive. */
+    private fun pauseListeningInternal(reason: String) {
+        Log.i(TAG, "[SafetyForegroundService] Pausing listening ($reason). Microphone released.")
+        listeningPaused = true
+        stopListening()
+        unmuteRecognitionBeep()
+        currentState = RecognitionState.IDLE
     }
 
     override fun onDestroy() {
@@ -248,7 +299,7 @@ class SafetyForegroundService : Service() {
 
     private fun initAndStartSpeechRecognizer() {
         mainHandler.post {
-            if (!isRunning) return@post
+            if (!isRunning || listeningPaused) return@post
 
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
                 Log.e(TAG, "[SafetyForegroundService] SpeechRecognizer.isRecognitionAvailable returned FALSE on this device.")
@@ -337,7 +388,7 @@ class SafetyForegroundService : Service() {
     }
 
     private fun startListeningSession() {
-        if (!isRunning || speechRecognizer == null) return
+        if (!isRunning || listeningPaused || speechRecognizer == null) return
 
         try {
             Log.i(TAG, "[SafetyForegroundService] SPEECH_RESTART_NO_NOTIFICATION")
@@ -480,6 +531,10 @@ class SafetyForegroundService : Service() {
         if (matchedKeyword != null && (!emergencyTriggered || System.currentTimeMillis() - lastEmergencyAt > 30_000L)) {
             emergencyTriggered = true
             lastEmergencyAt = detectedAt
+            // Release the microphone immediately so the SOS video recorder can take it. JS resumes
+            // listening via ACTION_RESUME_LISTENING only if the journey is still active after the SOS.
+            listeningPaused = true
+            mainHandler.post { pauseListeningInternal("keyword-detected") }
             Log.i(TAG, "[SafetyForegroundService] KEYWORD_NO_NOTIFICATION_SOUND")
             Log.w(TAG, "[SafetyForegroundService] Keyword matched: \"$matchedKeyword\" | Emergency dispatch started (first trigger)")
             try {
@@ -539,13 +594,13 @@ class SafetyForegroundService : Service() {
     }
 
     private fun scheduleRestart(delayMs: Long) {
-        if (!isRunning) return
+        if (!isRunning || listeningPaused) return
         currentState = RecognitionState.RESTARTING
         muteRecognitionBeep()
 
         restartRunnable?.let { mainHandler.removeCallbacks(it) }
         restartRunnable = Runnable {
-            if (!isRunning) return@Runnable
+            if (!isRunning || listeningPaused) return@Runnable
             muteRecognitionBeep()
             if (speechRecognizer == null) {
                 initAndStartSpeechRecognizer()
@@ -563,13 +618,13 @@ class SafetyForegroundService : Service() {
     }
 
     private fun scheduleRecreation(delayMs: Long) {
-        if (!isRunning) return
+        if (!isRunning || listeningPaused) return
         currentState = RecognitionState.RESTARTING
         muteRecognitionBeep()
 
         restartRunnable?.let { mainHandler.removeCallbacks(it) }
         restartRunnable = Runnable {
-            if (!isRunning) return@Runnable
+            if (!isRunning || listeningPaused) return@Runnable
             muteRecognitionBeep()
             initAndStartSpeechRecognizer()
         }
@@ -647,6 +702,7 @@ class SafetyForegroundService : Service() {
     private fun stopService() {
         Log.i(TAG, "[SafetyForegroundService] Notification removed - Journey ended")
         isRunning = false
+        listeningPaused = false
         hasPlayedStartupAlert = false
         emergencyTriggered = false
         releaseWakeLock()

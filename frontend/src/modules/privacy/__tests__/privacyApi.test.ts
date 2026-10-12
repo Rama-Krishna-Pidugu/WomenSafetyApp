@@ -21,9 +21,11 @@ describe('privacyApi', () => {
   });
 
   it('lists own evidence and deletes one or all for an incident', async () => {
-    c.get.mockResolvedValue({ data: [{ id: 'a' }] });
-    expect(await privacyApi.myEvidence({ offset: 10 })).toEqual([{ id: 'a' }]);
-    expect(c.get).toHaveBeenCalledWith('/api/v1/evidence/mine', { params: { limit: 50, offset: 10 } });
+    c.get.mockResolvedValue({ data: { items: [{ id: 'a' }] } });
+    expect(await privacyApi.myEvidence()).toEqual([{ id: 'a' }]);
+    expect(c.get).toHaveBeenCalledWith('/api/v1/evidence/mine', { params: { limit: 50 } });
+    c.get.mockResolvedValue({ data: [{ id: 'b' }] });
+    expect(await privacyApi.myEvidence()).toEqual([{ id: 'b' }]);
     await privacyApi.deleteEvidence('a');
     expect(c.delete).toHaveBeenCalledWith('/api/v1/evidence/a');
     await privacyApi.deleteIncidentEvidence('inc');

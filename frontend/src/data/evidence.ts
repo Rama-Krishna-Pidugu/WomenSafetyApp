@@ -10,7 +10,7 @@ import {
 } from "../services/evidenceUploadService";
 import type { Evidence, EvidenceAccessLog, EvidenceType, SecureRetrieval } from "./models";
 
-const KIND_TO_TYPE: Record<EvidenceKind, EvidenceType> = { audio: "audio", video: "video", photo: "image" };
+const KIND_TO_TYPE: Record<EvidenceKind, EvidenceType> = { audio: "audio", video: "video", photo: "image", intruder_face: "image" };
 const TYPE_TO_KIND: Partial<Record<EvidenceType, EvidenceKind>> = { audio: "audio", video: "video", image: "photo" };
 
 function toEvidence(r: EvidenceApiRecord): Evidence {

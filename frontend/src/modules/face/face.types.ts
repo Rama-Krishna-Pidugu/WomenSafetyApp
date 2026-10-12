@@ -22,6 +22,10 @@ export interface FaceVerificationResponse {
   similarity?: number;
   threshold?: number;
   message?: string;
+  purpose?: "sos_stop" | "general";
+  /** sos_stop rejection: the phone should upload the probe photo as 'intruder_face' evidence. */
+  mismatch_capture_requested?: boolean;
+  consecutive_rejections?: number;
   match?: {
     id: string;
     name: string;

@@ -21,7 +21,7 @@ import {
 } from "../../services/photoEvidenceService";
 
 type Mode = "picture" | "video";
-type Cfg = { facing: CameraFacing; mode: Mode; epoch: number } | null;
+type Cfg = { facing: CameraFacing; mode: Mode; epoch: number; mute: boolean } | null;
 const READY_TIMEOUT_MS = 8000;
 
 export function EvidenceCameraHost() {
@@ -30,6 +30,12 @@ export function EvidenceCameraHost() {
   const readyWaiters = useRef<Array<() => void>>([]);
   const cfgRef = useRef<Cfg>(null);
   const busy = useRef<Promise<unknown>>(Promise.resolve());
+  // True only while camRef.recordAsync() is in flight.
+  const recording = useRef(false);
+  // recordVideo() calls queued or running; a stop that arrives before recording actually starts
+  // is remembered (stopEarly) so it cannot be lost, which used to leave the camera held for 60 s.
+  const pendingVideo = useRef(0);
+  const stopEarly = useRef(false);
 
   useEffect(() => {
     const update = (next: Cfg) => {
@@ -46,11 +52,11 @@ export function EvidenceCameraHost() {
         });
       });
 
-    const configure = async (facing: CameraFacing, mode: Mode): Promise<boolean> => {
+    const configure = async (facing: CameraFacing, mode: Mode, mute = true): Promise<boolean> => {
       const cur = cfgRef.current;
-      if (cur && cur.facing === facing && cur.mode === mode && camRef.current) return true;
+      if (cur && cur.facing === facing && cur.mode === mode && cur.mute === mute && camRef.current) return true;
       const ready = waitReady();
-      update({ facing, mode, epoch: (cur?.epoch ?? 0) + 1 });
+      update({ facing, mode, mute, epoch: (cur?.epoch ?? 0) + 1 });
       return ready;
     };
 
@@ -62,19 +68,56 @@ export function EvidenceCameraHost() {
     };
 
     const ctrl: EvidenceCameraController = {
-      takePicture: (facing) =>
-        serial(async () => {
+      takePicture: (facing, opts) => {
+        if (opts?.whileRecording) {
+          // Grab a still from the live recording view WITHOUT reconfiguring (that would kill the
+          // video). Not supported on every device: null tells the caller to fall back.
+          return (async () => {
+            const cur = cfgRef.current;
+            if (!recording.current || !cur || cur.facing !== facing || !camRef.current) return null;
+            try {
+              const pic = await camRef.current.takePictureAsync({ quality: 0.7, skipProcessing: true, shutterSound: false });
+              return pic?.uri ? { uri: pic.uri } : null;
+            } catch {
+              return null;
+            }
+          })();
+        }
+        return serial(async () => {
           if (!(await configure(facing, "picture"))) return null;
           const pic = await camRef.current?.takePictureAsync({ quality: 0.7, skipProcessing: true, shutterSound: false });
           return pic?.uri ? { uri: pic.uri } : null;
-        }),
-      recordVideo: (facing, maxDurationSec) =>
-        serial(async () => {
-          if (!(await configure(facing, "video"))) return null;
-          const vid = await camRef.current?.recordAsync({ maxDuration: maxDurationSec });
-          return vid?.uri ? { uri: vid.uri } : null;
-        }),
+        });
+      },
+      recordVideo: (facing, maxDurationSec, opts) => {
+        pendingVideo.current += 1;
+        return serial(async () => {
+          try {
+            if (stopEarly.current) return null;
+            // Video is recorded WITH audio (mute=false): the video file doubles as the audio evidence.
+            if (!(await configure(facing, "video", opts?.mute ?? false))) return null;
+            if (stopEarly.current) return null;
+            recording.current = true;
+            try {
+              const vid = await camRef.current?.recordAsync({ maxDuration: maxDurationSec });
+              return vid?.uri ? { uri: vid.uri } : null;
+            } finally {
+              recording.current = false;
+            }
+          } finally {
+            pendingVideo.current -= 1;
+            if (pendingVideo.current <= 0) {
+              pendingVideo.current = 0;
+              stopEarly.current = false;
+            }
+          }
+        });
+      },
       stopRecording: () => {
+        if (!recording.current) {
+          if (pendingVideo.current > 0) stopEarly.current = true;
+          return;
+        }
         try {
           camRef.current?.stopRecording();
         } catch {
@@ -82,6 +125,7 @@ export function EvidenceCameraHost() {
         }
       },
       release: () => {
+        stopEarly.current = false;
         void serial(async () => update(null));
       },
     };
@@ -96,13 +140,13 @@ export function EvidenceCameraHost() {
   return (
     <View pointerEvents="none" style={styles.host} accessible={false} importantForAccessibility="no-hide-descendants">
       <CameraView
-        key={`${cfg.facing}-${cfg.mode}-${cfg.epoch}`}
+        key={`${cfg.facing}-${cfg.mode}-${cfg.mute}-${cfg.epoch}`}
         ref={camRef}
         style={styles.camera}
         facing={cfg.facing}
         mode={cfg.mode}
-        // Muted: the microphone is owned by the audio-evidence recorder during SOS.
-        mute
+        // Video evidence carries the audio track (single recorder, no mic conflict); stills are muted.
+        mute={cfg.mute}
         onCameraReady={() => {
           const waiters = readyWaiters.current;
           readyWaiters.current = [];

@@ -37,8 +37,11 @@ class _Query:
         self._op, self._payload, self._filters = "select", None, []
         self._orders, self._limit, self._range, self._count = [], None, None, False
 
-    def select(self, *_a, count=None, **_k):
+    def select(self, *a, count=None, **_k):
         self._op = "select"
+        cols = a[0] if a and isinstance(a[0], str) else "*"
+        # Like PostgREST, return only the requested plain columns (no joins/aliases/star).
+        self._cols = None if ("*" in cols or "(" in cols or ":" in cols) else [c.strip() for c in cols.split(",") if c.strip()]
         self._count = bool(count)
         return self
 
@@ -169,4 +172,6 @@ class _Query:
             matched = matched[self._range[0] : self._range[1] + 1]
         if self._limit is not None:
             matched = matched[: self._limit]
+        if getattr(self, "_cols", None):
+            matched = [{c: r[c] for c in self._cols if c in r} for r in matched]
         return SimpleNamespace(data=[dict(r) for r in matched], count=total if self._count else None)

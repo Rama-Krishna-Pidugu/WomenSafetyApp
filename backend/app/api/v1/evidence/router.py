@@ -5,7 +5,7 @@ POST /evidence/{id}/complete (server verifies the object with HEAD) or /fail.
 """
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -21,12 +21,14 @@ from app.repositories.evidence_repository import (
     EvidenceRepository,
 )
 from app.services.evidence.chain import verify_chain
+from app.services.evidence.face_tagging import MAX_TAG_BYTES, count_faces
 from app.repositories.incident_repository import IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, TimelineEventCreate
 from app.services import admin_access
 from app.services.system_log import MODULE_EVIDENCE, client_ip, log_event
 from app.services.evidence.s3_service import (
     EvidenceStorage,
+    EVIDENCE_VIEW_TTL_SECONDS,
     ObjectNotFound,
     StorageNotConfigured,
     get_evidence_storage,
@@ -35,7 +37,8 @@ from app.services.evidence.s3_service import (
 router = APIRouter(prefix="/evidence", tags=["Evidence & Media Module"])
 
 MB = 1024 * 1024
-MAX_SIZE_BYTES = {"audio": 50 * MB, "photo": 15 * MB, "video": 300 * MB}
+MAX_SIZE_BYTES = {"audio": 50 * MB, "photo": 15 * MB, "video": 300 * MB, "intruder_face": 15 * MB}
+PHOTO_KINDS = ("photo", "intruder_face")  # kinds whose images get a best-effort face count
 # content type -> file extension, per kind
 ALLOWED_CONTENT_TYPES: Dict[str, Dict[str, str]] = {
     "audio": {
@@ -50,13 +53,19 @@ ALLOWED_CONTENT_TYPES: Dict[str, Dict[str, str]] = {
         "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
         "image/heic": "heic", "image/heif": "heif",
     },
+    "intruder_face": {
+        "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+    },
 }
-UPLOADED_EVENT = {"audio": "AUDIO_UPLOADED", "video": "VIDEO_UPLOADED", "photo": "PHOTO_CAPTURED"}
+UPLOADED_EVENT = {
+    "audio": "AUDIO_UPLOADED", "video": "VIDEO_UPLOADED", "photo": "PHOTO_CAPTURED",
+    "intruder_face": "PHOTO_CAPTURED",
+}
 
 
 class PresignRequest(BaseModel):
     incident_id: str = Field(..., min_length=1, max_length=128)
-    kind: Literal["audio", "video", "photo"]
+    kind: Literal["audio", "video", "photo", "intruder_face"]
     content_type: str = Field(..., min_length=3, max_length=100)
     file_name: str = Field(..., min_length=1, max_length=255)
     size_bytes: int = Field(..., gt=0)
@@ -103,6 +112,7 @@ class EvidenceRecord(BaseModel):
     size_bytes: int
     sha256: str
     duration_sec: Optional[float] = None
+    faces_detected: Optional[int] = None
     status: str
     object_key: str
     created_at: Optional[str] = None
@@ -136,6 +146,7 @@ def _record(row: Dict[str, Any], storage: Optional[EvidenceStorage] = None) -> E
         size_bytes=int(row["size_bytes"]),
         sha256=row["sha256"],
         duration_sec=row.get("duration_sec"),
+        faces_detected=row.get("faces_detected"),
         status=row["status"],
         object_key=row["object_key"],
         created_at=str(row["created_at"]) if row.get("created_at") else None,
@@ -154,6 +165,22 @@ def _get_owned(uid: str, evidence_id: str) -> Dict[str, Any]:
     if not row:
         raise HTTPException(status_code=404, detail="Evidence not found")
     return row
+
+
+def _tag_faces(uid: str, row: Dict[str, Any], storage: EvidenceStorage) -> Dict[str, Any]:
+    """Best-effort face count. Never raises; only writes the column when a count was obtained."""
+    try:
+        reader = getattr(storage, "read_object", None)
+        if reader is None:
+            return row
+        count = count_faces(reader(row["object_key"], MAX_TAG_BYTES))
+        if count is None:
+            return row
+        updated = EvidenceRepository().update(uid, str(row["id"]), {"faces_detected": count})
+        return updated or {**row, "faces_detected": count}
+    except Exception as err:  # noqa: BLE001 - tagging must never fail the confirm call
+        logger.warning(f"Face tagging skipped for evidence {row.get('id')}: {type(err).__name__}")
+        return row
 
 
 def _log_event(
@@ -288,6 +315,8 @@ def complete_upload(
                 )
                 or row
             )
+        if row["kind"] in PHOTO_KINDS and row.get("faces_detected") is None:
+            row = _tag_faces(uid, row, storage)
         if row.get("chain_seq") is None:
             try:
                 row = EvidenceRepository().append_to_chain(uid, row) or row
@@ -355,27 +384,40 @@ def list_evidence(
         raise to_http_error(err, "list evidence")
 
 
-@router.get("/mine", response_model=List[EvidenceRecord])
+@router.get("/mine")
 def list_my_evidence(
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    incident_id: Optional[str] = Query(None, min_length=1, max_length=128),
+    kind: Optional[Literal["audio", "video", "photo", "intruder_face"]] = None,
+    limit: int = Query(100, ge=1, le=200),
     uid: str = Depends(get_current_firebase_uid),
     storage: EvidenceStorage = Depends(storage_dep),
 ):
-    """The caller's own evidence across all incidents, newest first."""
+    """The caller's own uploaded evidence, newest first, with temporary (3 h) viewing links."""
     try:
-        rows = (
-            get_client()
-            .table("incident_evidence")
-            .select("*")
-            .eq("user_id", uid)
-            .order("created_at", desc=True)
-            .range(offset, offset + limit - 1)
-            .execute()
-            .data
-            or []
-        )
-        return [_record(r, storage) for r in rows]
+        query = get_client().table("incident_evidence").select("*").eq("user_id", uid).eq("status", "uploaded")
+        if incident_id:
+            query = query.eq("incident_id", incident_id)
+        if kind:
+            query = query.eq("kind", kind)
+        rows = query.order("created_at", desc=True).limit(limit).execute().data or []
+        now = datetime.now(timezone.utc)
+        expires_at = (now + timedelta(seconds=EVIDENCE_VIEW_TTL_SECONDS)).isoformat()
+        items = []
+        for r in rows:
+            items.append({
+                "id": str(r["id"]),
+                "kind": r["kind"],
+                "incident_id": r["incident_id"],
+                "created_at": str(r["created_at"]) if r.get("created_at") else None,
+                "size_bytes": int(r["size_bytes"]),
+                "content_type": r["content_type"],
+                "duration_sec": r.get("duration_sec"),
+                "faces_detected": r.get("faces_detected"),
+                "url": storage.presign_get(r["object_key"], EVIDENCE_VIEW_TTL_SECONDS),
+                "expires_at": expires_at,
+                "expires_in": EVIDENCE_VIEW_TTL_SECONDS,
+            })
+        return {"items": items}
     except Exception as err:
         raise to_http_error(err, "list my evidence")
 
