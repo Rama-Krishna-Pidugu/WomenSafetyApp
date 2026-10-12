@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert, TextInput } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert, TextInput, ActivityIndicator } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   AlertCircle,
@@ -570,12 +570,14 @@ export function JourneyConsentScreen({
   onBack,
   onStart,
   isStarting = false,
+  startPhase = null,
   errorMessage = null,
   onRetry,
 }: {
   onBack?: () => void;
   onStart?: () => void;
   isStarting?: boolean;
+  startPhase?: string | null;
   errorMessage?: string | null;
   onRetry?: () => void;
 }) {
@@ -585,6 +587,15 @@ export function JourneyConsentScreen({
     { icon: ShieldCheck, title: "Your data stays yours", body: "Nothing is sold, shared or published. Only chosen contacts can see this journey." },
     { icon: Trash2, title: "Wipe it whenever you want", body: "Request a full wipe of your journeys anytime from Data & Privacy." },
   ];
+
+  const phaseLabel =
+    startPhase === "preparing"
+      ? "Preparing journey…"
+      : startPhase === "gps"
+      ? "Starting location tracking…"
+      : startPhase === "voice"
+      ? "Starting voice protection…"
+      : "Starting monitored journey…";
 
   return (
     <View style={styles.screen}>
@@ -614,12 +625,30 @@ export function JourneyConsentScreen({
         </View>
       </ScrollView>
 
+      {isStarting ? (
+        <View style={styles.startProgressCard} testID="start-journey-progress" accessibilityLiveRegion="polite">
+          <ActivityIndicator size="small" color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.startProgressTitle}>{phaseLabel}</Text>
+            <Text style={styles.startProgressSub}>
+              Connecting GPS sensor and native background monitoring
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {errorMessage ? (
-        <View style={styles.consentErrorBox} testID="journey-start-error">
+        <View style={styles.consentErrorBox} testID="journey-start-error" accessibilityRole="alert">
           <AlertCircle size={16} color={colors.emergency} />
           <Text style={styles.consentErrorText}>{errorMessage}</Text>
           {onRetry ? (
-            <Pressable onPress={onRetry} style={styles.retryBtn}>
+            <Pressable
+              onPress={onRetry}
+              style={styles.retryBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Retry starting journey"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
               <Text style={styles.retryBtnText}>Retry</Text>
             </Pressable>
           ) : null}
@@ -633,7 +662,7 @@ export function JourneyConsentScreen({
           loading={isStarting}
           disabled={isStarting}
         >
-          {isStarting ? "Starting monitored journey..." : "Start monitored journey"}
+          Start monitored journey
         </AppButton>
       </View>
     </View>
@@ -1345,6 +1374,7 @@ export function SafetyModeScreen({
   const [selectedTransport, setSelectedTransport] = useState<TransportMode>("cab");
   const [selectedContacts, setSelectedContacts] = useState<JourneyContact[]>([]);
   const [isStarting, setIsStarting] = useState(false);
+  const [startPhase, setStartPhase] = useState<string | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const isStartingRef = useRef(false);
 
@@ -1359,6 +1389,7 @@ export function SafetyModeScreen({
       setStep("destination");
       return;
     }
+    if (isStartingRef.current) return;
     const config: JourneyConfig = {
       destination,
       transport: selectedTransport,
@@ -1367,7 +1398,16 @@ export function SafetyModeScreen({
     try {
       isStartingRef.current = true;
       setIsStarting(true);
+      setStartPhase("preparing");
       setStartupError(null);
+
+      // Transition visual feedback across actual architectural stages
+      const phaseTimer1 = setTimeout(() => {
+        if (isStartingRef.current) setStartPhase("gps");
+      }, 700);
+      const phaseTimer2 = setTimeout(() => {
+        if (isStartingRef.current) setStartPhase("voice");
+      }, 1800);
 
       // Startup timeout guard (12 seconds) so the screen never stays stuck on 'Please wait'
       const startPromise = startJourney(config);
@@ -1379,6 +1419,8 @@ export function SafetyModeScreen({
       );
 
       await Promise.race([startPromise, timeoutPromise]);
+      clearTimeout(phaseTimer1);
+      clearTimeout(phaseTimer2);
       setStep("active");
     } catch (err: any) {
       const msg = err instanceof Error ? err.message : "Please check location and service access and try again.";
@@ -1390,6 +1432,7 @@ export function SafetyModeScreen({
     } finally {
       setIsStarting(false);
       isStartingRef.current = false;
+      setStartPhase(null);
     }
   };
 
@@ -1469,6 +1512,7 @@ export function SafetyModeScreen({
         onBack={() => setStep("contacts")}
         onStart={handleStart}
         isStarting={isStarting}
+        startPhase={startPhase}
         errorMessage={startupError}
         onRetry={handleStart}
       />
@@ -1528,6 +1572,29 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "600",
     color: colors.primary,
+  },
+  startProgressCard: {
+    marginHorizontal: 32,
+    marginBottom: 12,
+    padding: 12,
+    backgroundColor: `${colors.primary}12`,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: `${colors.primary}30`,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  startProgressTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.primary,
+  },
+  startProgressSub: {
+    fontSize: 12,
+    color: colors.mutedForeground,
+    marginTop: 2,
+    lineHeight: 16,
   },
   consentErrorBox: {
     marginHorizontal: 32,

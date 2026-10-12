@@ -25,7 +25,13 @@ from app.schemas.journey import (
 )
 from app.services import journey_service as js
 from app.services.base_url import resolve_base_url
-from app.services.system_log import MODULE_JOURNEY, client_ip, log_event
+from app.services.system_log import (
+    MODULE_GPS,
+    MODULE_JOURNEY,
+    client_ip,
+    log_event,
+    should_sample_location_log,
+)
 
 router = APIRouter(prefix="/journeys", tags=["Safe Journey"])
 
@@ -193,7 +199,7 @@ def get_journey(journey_id: str, request: Request, uid: str = Depends(get_curren
 
 
 @router.post("/{journey_id}/ping")
-def ping(journey_id: str, payload: JourneyPing, uid: str = Depends(get_current_firebase_uid)):
+def ping(journey_id: str, payload: JourneyPing, request: Request, uid: str = Depends(get_current_firebase_uid)):
     repo = JourneyRepository()
     try:
         journey = _owned(repo, uid, journey_id)
@@ -214,6 +220,22 @@ def ping(journey_id: str, payload: JourneyPing, uid: str = Depends(get_current_f
         if payload.battery is not None:
             fields["last_battery"] = payload.battery
         repo.update(journey_id, fields)
+
+        # Sampled structured event logging for location updates
+        if should_sample_location_log(f"journey-{journey_id}", 30.0):
+            log_event(
+                MODULE_GPS,
+                "LOCATION_UPDATE_SAVED",
+                user_id=uid,
+                ip=client_ip(request),
+                data={
+                    "journey_id": journey_id,
+                    "lat": payload.lat,
+                    "lng": payload.lng,
+                    "accuracy": payload.accuracy,
+                    "battery": payload.battery,
+                },
+            )
 
         prev_battery = journey.get("last_battery")
         if (
@@ -240,13 +262,22 @@ def ping(journey_id: str, payload: JourneyPing, uid: str = Depends(get_current_f
     except HTTPException:
         raise
     except Exception as err:
+        log_event(
+            MODULE_GPS,
+            "LOCATION_UPDATE_FAILED",
+            user_id=uid,
+            level="ERROR",
+            ip=client_ip(request),
+            data={"journey_id": journey_id, "error": str(err)},
+        )
         raise to_http_error(err, "record journey ping")
     return {"status": "ACTIVE", "watchdog_stage": stage, "ts": ts}
 
 
 @router.post("/{journey_id}/events", status_code=status.HTTP_201_CREATED)
-def add_event(journey_id: str, payload: JourneyEventCreate, uid: str = Depends(get_current_firebase_uid)):
-    if payload.type not in JOURNEY_EVENT_TYPES:
+def add_event(journey_id: str, payload: JourneyEventCreate, request: Request, uid: str = Depends(get_current_firebase_uid)):
+    norm_type = payload.type.strip().upper()
+    if norm_type not in JOURNEY_EVENT_TYPES:
         raise HTTPException(status_code=422, detail=f"Unsupported event type. Allowed: {sorted(JOURNEY_EVENT_TYPES)}")
     severity = (payload.severity or "INFO").upper()
     if severity not in SEVERITIES:
@@ -255,8 +286,17 @@ def add_event(journey_id: str, payload: JourneyEventCreate, uid: str = Depends(g
     try:
         journey = _owned(repo, uid, journey_id)
         row = js.record_event(
-            repo, journey, payload.type, severity=severity, data=payload.data,
+            repo, journey, norm_type, severity=severity, data=payload.data,
             occurred_at=js.to_iso(payload.occurred_at), client_event_id=payload.client_event_id,
+        )
+        # Mirror event to system_logs audit table
+        log_event(
+            MODULE_JOURNEY,
+            norm_type,
+            user_id=uid,
+            level="WARN" if severity in ("HIGH", "CRITICAL") else "INFO",
+            ip=client_ip(request),
+            data={"journey_id": journey_id, **(payload.data or {})},
         )
     except HTTPException:
         raise
@@ -312,6 +352,10 @@ def escalate(
     )
     log_event(MODULE_JOURNEY, "JOURNEY_ESCALATED", user_id=uid, level="WARN", ip=client_ip(request),
               data={"journey_id": journey_id, "stage": payload.stage})
+    if payload.stage == 3:
+        log_event(MODULE_JOURNEY, "JOURNEY_STATUS_CHANGED", user_id=uid, level="CRITICAL", ip=client_ip(request),
+                  data={"journey_id": journey_id, "status": "SOS", "stage": 3})
+
     photo_window = None
     if payload.stage == 3:
         # AI/monitor decided this journey is now an SOS: alert admins and open the 15-minute,
@@ -361,5 +405,7 @@ def end_journey(journey_id: str, payload: JourneyEnd, request: Request, uid: str
             data={"journey_id": journey_id},
         )
     log_event(MODULE_JOURNEY, "JOURNEY_ENDED", user_id=uid, ip=client_ip(request),
+              data={"journey_id": journey_id, "status": end_status})
+    log_event(MODULE_JOURNEY, "JOURNEY_STATUS_CHANGED", user_id=uid, ip=client_ip(request),
               data={"journey_id": journey_id, "status": end_status})
     return _view(updated, request)

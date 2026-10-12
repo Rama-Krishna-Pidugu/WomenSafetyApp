@@ -31,6 +31,7 @@ import {
   X,
   AlertCircle,
   RotateCcw,
+  Siren,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { AppButton } from "../components/ds/AppButton";
@@ -470,46 +471,66 @@ export function SafeRouteScreen({
   }, [destination, trackingSessionId]);
 
   const [smsSentStatus, setSmsSentStatus] = useState<string | null>(null);
+  const [isStartingNav, setIsStartingNav] = useState(false);
+  const [navStartupError, setNavStartupError] = useState<string | null>(null);
+  const isStartingNavRef = useRef(false);
 
   const handleStartNavigation = async () => {
-    setScreenState("navigating");
-    if (externalStartNav) externalStartNav();
-
-    const sessionId = generateTrackingSessionId();
-    setTrackingSessionId(sessionId);
-    const startedUrl = await startLiveLocationSharing(sessionId);
-
-    if (!geofenceConfig.autoSendSms) {
-      setSmsSentStatus("Live tracking active. Auto-SMS is turned off in Zone Settings.");
-      return;
-    }
-
+    if (isStartingNavRef.current) return;
     try {
-      const contacts = await contactStorageService.getStoredEmergencyContacts();
-      const trackingUrl = startedUrl;
-      const destinationClause = destinationName ? ` to ${destinationName}` : "";
-      const smsMessage = `🛡️ Aegis Safety Live Tracking: I have started sharing my live location${destinationClause}. Track my real-time location live on map: ${trackingUrl}`;
+      isStartingNavRef.current = true;
+      setIsStartingNav(true);
+      setNavStartupError(null);
 
-      if (contacts && contacts.length > 0) {
-        const phoneNumbers = contacts.map((c) => c.phone).filter(Boolean);
-        if (phoneNumbers.length > 0) {
-          const sent = await sendSilentSms(phoneNumbers, smsMessage);
-          if (sent) {
-            setSmsSentStatus(`Live tracking link sent via SMS to ${phoneNumbers.length} emergency contact(s)!`);
-          } else {
-            const firstPhone = phoneNumbers[0];
-            const smsUrl = `sms:${firstPhone}${Platform.OS === 'ios' ? '&' : '?'}body=${encodeURIComponent(smsMessage)}`;
-            Linking.canOpenURL(smsUrl).then((supported) => {
-              if (supported) Linking.openURL(smsUrl);
-            });
-            setSmsSentStatus(`Live tracking SMS prepared for ${contacts[0].name} (${firstPhone})`);
-          }
-        }
-      } else {
-        setSmsSentStatus(`Live tracking link generated: ${trackingUrl}`);
+      const sessionId = generateTrackingSessionId();
+      setTrackingSessionId(sessionId);
+      const startedUrl = await startLiveLocationSharing(sessionId);
+
+      setScreenState("navigating");
+      if (externalStartNav) externalStartNav();
+
+      if (!geofenceConfig.autoSendSms) {
+        setSmsSentStatus("Live tracking active. Auto-SMS is turned off in Zone Settings.");
+        return;
       }
-    } catch (err) {
-      setSmsSentStatus("Live tracking active.");
+
+      try {
+        const contacts = await contactStorageService.getStoredEmergencyContacts();
+        const trackingUrl = startedUrl;
+        const destinationClause = destinationName ? ` to ${destinationName}` : "";
+        const smsMessage = `🛡️ Aegis Safety Live Tracking: I have started sharing my live location${destinationClause}. Track my real-time location live on map: ${trackingUrl}`;
+
+        if (contacts && contacts.length > 0) {
+          const phoneNumbers = contacts.map((c) => c.phone).filter(Boolean);
+          if (phoneNumbers.length > 0) {
+            const sent = await sendSilentSms(phoneNumbers, smsMessage);
+            if (sent) {
+              setSmsSentStatus(`Live tracking link sent via SMS to ${phoneNumbers.length} emergency contact(s)!`);
+            } else {
+              const firstPhone = phoneNumbers[0];
+              const smsUrl = `sms:${firstPhone}${Platform.OS === 'ios' ? '&' : '?'}body=${encodeURIComponent(smsMessage)}`;
+              Linking.canOpenURL(smsUrl).then((supported) => {
+                if (supported) Linking.openURL(smsUrl);
+              });
+              setSmsSentStatus(`Live tracking SMS prepared for ${contacts[0].name} (${firstPhone})`);
+            }
+          }
+        } else {
+          setSmsSentStatus(`Live tracking link generated: ${trackingUrl}`);
+        }
+      } catch (err) {
+        setSmsSentStatus("Live tracking active.");
+      }
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : "Failed to start safe navigation. Please check network and GPS.";
+      setNavStartupError(msg);
+      Alert.alert("Navigation Startup Error", msg, [
+        { text: "Cancel", style: "cancel" },
+        { text: "Retry", onPress: () => void handleStartNavigation() },
+      ]);
+    } finally {
+      setIsStartingNav(false);
+      isStartingNavRef.current = false;
     }
   };
 
@@ -965,11 +986,53 @@ export function SafeRouteScreen({
 
       {/* Action Footer Buttons */}
       <View style={styles.footer}>
+        {navStartupError ? (
+          <View style={styles.navErrorBox} accessibilityRole="alert">
+            <AlertCircle size={16} color={colors.emergency} />
+            <Text style={styles.navErrorText}>{navStartupError}</Text>
+            <Pressable
+              onPress={() => void handleStartNavigation()}
+              style={styles.navRetryBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Retry starting safe navigation"
+            >
+              <RotateCcw size={13} color="#fff" />
+              <Text style={styles.navRetryBtnText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {screenState === "navigating" ? (
           <View style={styles.buttonRow}>
+            <Pressable
+              style={styles.navSosBtn}
+              onPress={() => {
+                Alert.alert("Emergency SOS", "Trigger emergency SOS alert?", [
+                  { text: "Cancel", style: "cancel" },
+                  {
+                    text: "Trigger SOS",
+                    style: "destructive",
+                    onPress: () => {
+                      import("../services/sosOrchestratorService").then(({ triggerSOS }) => {
+                        void triggerSOS("BUTTON");
+                      }).catch(() => {});
+                    },
+                  },
+                ]);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Trigger emergency SOS"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Siren size={18} color="#fff" />
+              <Text style={styles.navSosBtnText}>SOS</Text>
+            </Pressable>
+
             {onOpenFamilyTracking && trackingSessionId && (
               <Pressable
                 style={styles.secondaryActionBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Family tracking live share"
                 onPress={() =>
                   onOpenFamilyTracking({
                     sessionId: trackingSessionId,
@@ -994,7 +1057,12 @@ export function SafeRouteScreen({
             </View>
           </View>
         ) : (
-          <AppButton leading={<Navigation size={18} color="#fff" />} onPress={handleStartNavigation}>
+          <AppButton
+            leading={<Navigation size={18} color="#fff" />}
+            onPress={handleStartNavigation}
+            loading={isStartingNav}
+            disabled={isStartingNav}
+          >
             Start Safe Navigation
           </AppButton>
         )}
@@ -1366,6 +1434,53 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     color: colors.mutedForeground,
+  },
+  navErrorBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: `${colors.emergency}15`,
+    borderWidth: 1,
+    borderColor: `${colors.emergency}35`,
+    borderRadius: radii.lg,
+    padding: 10,
+    marginBottom: 10,
+    gap: 8,
+  },
+  navErrorText: {
+    flex: 1,
+    fontSize: 12,
+    color: colors.emergency,
+    lineHeight: 16,
+  },
+  navRetryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: colors.emergency,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radii.md,
+  },
+  navRetryBtnText: {
+    color: "#fff",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  navSosBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    backgroundColor: colors.emergency,
+    paddingHorizontal: 16,
+    height: 48,
+    borderRadius: 18,
+  },
+  navSosBtnText: {
+    color: "#fff",
+    fontSize: 15,
+    fontWeight: "800",
+    letterSpacing: 0.5,
   },
 });
 

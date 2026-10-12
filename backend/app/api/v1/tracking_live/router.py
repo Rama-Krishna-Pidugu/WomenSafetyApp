@@ -4,12 +4,18 @@ from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Deque, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.api.v1.incidents.errors import to_http_error
 from app.core.security import get_current_firebase_uid
 from app.repositories.incident_repository import get_client
+from app.services.system_log import (
+    MODULE_TRACKING,
+    client_ip,
+    log_event,
+    should_sample_location_log,
+)
 
 router = APIRouter(prefix="/tracking", tags=["Live Tracking"])
 
@@ -58,7 +64,7 @@ def _epoch_ms(value) -> int:
 
 
 @router.post("/live")
-def publish_live(payload: LivePositionIn, uid: str = Depends(get_current_firebase_uid)):
+def publish_live(payload: LivePositionIn, request: Request, uid: str = Depends(get_current_firebase_uid)):
     _check_rate(uid)
     try:
         db = get_client()
@@ -80,11 +86,37 @@ def publish_live(payload: LivePositionIn, uid: str = Depends(get_current_firebas
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         db.table(TABLE).upsert(row, on_conflict="session_id").execute()
+
+        # Structured location logging (sampled or if is_sos)
+        if payload.is_sos or should_sample_location_log(f"live-{payload.session_id}", 30.0):
+            log_event(
+                MODULE_TRACKING,
+                "LOCATION_UPDATE_SAVED",
+                user_id=uid,
+                ip=client_ip(request),
+                data={
+                    "session_id": payload.session_id,
+                    "lat": payload.lat,
+                    "lng": payload.lng,
+                    "accuracy": payload.accuracy,
+                    "battery": payload.battery,
+                    "is_sos": payload.is_sos,
+                },
+            )
     except HTTPException:
         raise
     except Exception as err:
+        log_event(
+            MODULE_TRACKING,
+            "LOCATION_UPDATE_FAILED",
+            user_id=uid,
+            level="ERROR",
+            ip=client_ip(request),
+            data={"session_id": payload.session_id, "error": str(err)},
+        )
         raise to_http_error(err, "publish live position")
     return {"ok": True}
+
 
 
 @router.get("/live/{session_id}")
