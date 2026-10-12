@@ -1,5 +1,6 @@
 import { FakeCallScreen } from "../screens/FakeCallScreen";
 import { IncomingCallScreen } from "../screens/IncomingCallScreen";
+import { listenForFakeCallTaps } from "../services/fakeCallScheduler";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { NavigationContainer, useNavigationContainerRef } from "@react-navigation/native";
@@ -85,7 +86,7 @@ export type RootStackParamList = {
   Permissions: undefined;
   Home: undefined;
   FakeCall: undefined;
-  IncomingCall: undefined;
+  IncomingCall: { callerName?: string; phoneNumber?: string; ringtone?: string } | undefined;
   Safety: undefined;
   SafetyMode: undefined;
   History: undefined;
@@ -643,8 +644,8 @@ function FakeCallRouteScreen({ navigation }: P<"FakeCall">) {
   return <FakeCallScreen onBack={() => navigation.goBack()} />;
 }
 
-function IncomingCallRouteScreen({ navigation }: P<"IncomingCall">) {
-  return <IncomingCallScreen />;
+function IncomingCallRouteScreen({ route, navigation }: P<"IncomingCall">) {
+  return <IncomingCallScreen routeParams={route.params} onEnd={() => navigation.goBack()} />;
 }
 
 function FamilyLiveTrackingRouteScreen({ navigation, route }: P<"FamilyLiveTracking">) {
@@ -739,10 +740,20 @@ function MobileApp() {
           navigationRef.navigate("Sos", { state: "active" });
         } else if (action === "LIVE_LOCATION") {
           navigationRef.navigate("Home");
+        } else if (action === "FAKE_CALL") {
+          navigationRef.navigate("IncomingCall");
         }
       }
     });
-    return () => subscription.remove();
+    const unsubNotificationTaps = listenForFakeCallTaps(() => {
+      if (navigationRef.isReady()) {
+        navigationRef.navigate("IncomingCall");
+      }
+    });
+    return () => {
+      subscription.remove();
+      unsubNotificationTaps();
+    };
   }, [navigationRef]);
 
   let prefixes = ["aegis://", "aegiswomensafety://"];

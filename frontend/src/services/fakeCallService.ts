@@ -1,16 +1,18 @@
 /**
  * Module 8: Fake Call Generator Service
  * Bridges React Native Fake Call settings with Native Android SharedPreferences & AlarmManager.
+ * Provides resilient fallbacks via fakeCallScheduler (expo-notifications) when native modules are absent.
  */
 
 import { NativeModules, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { FakeCallConfig, CallerProfile, FakeCallReadiness } from "../types/fakeCall";
 import { logger } from '../utils/logger';
+import { scheduleJsFakeCall, cancelJsFakeCall } from "./fakeCallScheduler";
 
 const STORAGE_KEY_CONFIG = "@fake_call_instant_config";
 
-const getNativeModule = () => NativeModules.FakeCallModule;
+const getNativeModule = () => NativeModules.FakeCallModule || NativeModules.FakeCallNative;
 
 export const DEFAULT_FAKE_CALL_CONFIG: FakeCallConfig = {
   callerName: "Mom",
@@ -116,30 +118,61 @@ export class FakeCallService {
    */
   public async scheduleFakeCall(delaySeconds: number): Promise<void> {
     console.log(`[FakeCallService] Scheduling fake call in ${delaySeconds} seconds`);
+    const cfg = await this.getConfig();
     const mod = getNativeModule();
-    if (Platform.OS === "android" && mod?.scheduleFakeCall) {
-      try {
-        await mod.scheduleFakeCall(delaySeconds);
-        return;
-      } catch (err) {
-        console.warn("[FakeCallService] Native schedule failed, trying fallback:", err);
+
+    // 1. Try Native Android AlarmManager
+    if (Platform.OS === "android") {
+      if (mod?.scheduleFakeCall) {
+        try {
+          await mod.scheduleFakeCall(delaySeconds);
+          return;
+        } catch (err) {
+          console.warn("[FakeCallService] Native scheduleFakeCall failed, trying fallback:", err);
+        }
       }
+      if (mod?.scheduleAlarm) {
+        try {
+          const triggerTime = Date.now() + delaySeconds * 1000;
+          mod.scheduleAlarm(triggerTime);
+          return;
+        } catch (err) {
+          console.warn("[FakeCallService] Native scheduleAlarm failed, trying fallback:", err);
+        }
+      }
+    }
+
+    // 2. Fallback to JS Notification Scheduler (iOS, Expo Go, Web, or unlinked native)
+    try {
+      await scheduleJsFakeCall(delaySeconds, cfg.callerName);
+    } catch (err) {
+      logger.error("[FakeCallService] JS fallback schedule error:", err);
     }
   }
 
   /**
-   * Cancel any active scheduled fake call.
+   * Cancel any active scheduled fake call across native and JS layers.
    */
   public async cancelScheduledFakeCall(): Promise<void> {
     const mod = getNativeModule();
-    if (Platform.OS === "android" && mod?.cancelScheduledFakeCall) {
-      try {
-        await mod.cancelScheduledFakeCall();
-        return;
-      } catch (err) {
-        console.warn("[FakeCallService] Native cancel error:", err);
+    if (Platform.OS === "android") {
+      if (mod?.cancelScheduledFakeCall) {
+        try {
+          await mod.cancelScheduledFakeCall();
+        } catch (err) {
+          console.warn("[FakeCallService] Native cancelScheduledFakeCall error:", err);
+        }
+      }
+      if (mod?.cancelAlarm) {
+        try {
+          mod.cancelAlarm();
+        } catch (err) {
+          console.warn("[FakeCallService] Native cancelAlarm error:", err);
+        }
       }
     }
+
+    await cancelJsFakeCall();
   }
 
   /**

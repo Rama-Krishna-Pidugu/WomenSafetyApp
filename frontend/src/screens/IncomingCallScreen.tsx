@@ -1,88 +1,102 @@
-import { useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, StyleSheet, Animated, Easing, Vibration } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  Pressable,
+  StyleSheet,
+  Vibration,
+  StatusBar,
+  Modal,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
   Phone,
   PhoneOff,
+  Mic,
   MicOff,
   Volume2,
   Grid,
-  Heart,
-  UserCheck,
-  ChevronUp,
+  User,
+  X,
 } from "lucide-react-native";
 import { useNavigation } from "@react-navigation/native";
-import { colors } from "../theme/tokens";
 import { soundService } from "../services/soundService";
 import { fakeCallService } from "../services/fakeCallService";
 import { FakeCallConfig } from "../types/fakeCall";
 
-export function IncomingCallScreen() {
-  const navigation = useNavigation();
+interface IncomingCallScreenProps {
+  routeParams?: {
+    callerName?: string;
+    phoneNumber?: string;
+    ringtone?: string;
+  };
+  onEnd?: () => void;
+}
+
+const KEYPAD_KEYS = [
+  ["1", "2", "3"],
+  ["4", "5", "6"],
+  ["7", "8", "9"],
+  ["*", "0", "#"],
+];
+
+export function IncomingCallScreen({ routeParams, onEnd }: IncomingCallScreenProps) {
+  let navigation: any = null;
+  try {
+    navigation = useNavigation();
+  } catch {}
+
   const [callStatus, setCallStatus] = useState<"incoming" | "active">("incoming");
   const [durationSeconds, setDurationSeconds] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeakerOn, setIsSpeakerOn] = useState(false);
+  const [showKeypad, setShowKeypad] = useState(false);
+  const [dialedDigits, setDialedDigits] = useState("");
   const [config, setConfig] = useState<FakeCallConfig | null>(null);
-
-  // Calling Animation: Pulsing Ripple Rings
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const opacityAnim = useRef(new Animated.Value(0.6)).current;
 
   useEffect(() => {
     async function loadConfig() {
       const cfg = await fakeCallService.getConfig();
-      setConfig(cfg);
+      setConfig({
+        ...cfg,
+        callerName: routeParams?.callerName || cfg.callerName || "Mom",
+        phoneNumber: routeParams?.phoneNumber || cfg.phoneNumber || "+91 98765 43210",
+        ringtone: routeParams?.ringtone || cfg.ringtone || "Marimba",
+      });
     }
     loadConfig();
-  }, []);
+  }, [routeParams]);
 
+  const activeCallerName = routeParams?.callerName || config?.callerName || "Mom";
+  const activePhoneNumber = routeParams?.phoneNumber || config?.phoneNumber || "+91 98765 43210";
+  const activeRingtone = routeParams?.ringtone || config?.ringtone || "Marimba";
+
+  // Ringtone and Vibration lifecycle during incoming state
   useEffect(() => {
     if (!config) return;
 
     if (callStatus === "incoming") {
       setDurationSeconds(0);
 
-      // 1. Play Ringtone
-      soundService.playRingtone(config.ringtone);
+      // 1. Play Ringtone on loop
+      soundService.playRingtone(activeRingtone);
 
-      // 2. Start Vibrate if enabled
-      if (config.vibrate) {
+      // 2. Start Vibration if enabled
+      if (config.vibrate !== false) {
         Vibration.vibrate([1000, 1000], true);
       }
 
-      // 3. Start Pulsing Ringing Animation
-      const animationLoop = Animated.loop(
-        Animated.parallel([
-          Animated.timing(pulseAnim, {
-            toValue: 1.4,
-            duration: 1400,
-            easing: Easing.out(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(opacityAnim, {
-            toValue: 0,
-            duration: 1400,
-            easing: Easing.out(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ])
-      );
-      animationLoop.start();
-
       return () => {
-        animationLoop.stop();
-        pulseAnim.setValue(1);
-        opacityAnim.setValue(0.6);
+        soundService.stopRingtone();
         Vibration.cancel();
       };
     } else {
       soundService.stopRingtone();
       Vibration.cancel();
     }
-  }, [config, callStatus]);
+  }, [config, callStatus, activeRingtone]);
 
-  // Active call timer interval
+  // Active call duration timer
   useEffect(() => {
     let interval: ReturnType<typeof setInterval> | null = null;
     if (callStatus === "active") {
@@ -95,7 +109,7 @@ export function IncomingCallScreen() {
     };
   }, [callStatus]);
 
-  // Clean up on unmount
+  // Guaranteed cleanup on unmount
   useEffect(() => {
     return () => {
       soundService.stopRingtone();
@@ -105,19 +119,28 @@ export function IncomingCallScreen() {
   }, []);
 
   const handleAcceptCall = async () => {
+    console.log(`[IncomingCallScreen] User answered call. Stopping ringtone, starting voice for: "${activeCallerName}"`);
     await soundService.stopRingtone();
     Vibration.cancel();
     setCallStatus("active");
-    if (config?.autoPlayVoice && config?.callerName) {
-      soundService.playVoice(config.callerName);
+    if (config?.autoPlayVoice !== false) {
+      soundService.playVoice(activeCallerName);
+    } else {
+      console.log("[IncomingCallScreen] autoPlayVoice is disabled in settings; voice playback skipped.");
     }
   };
 
-  const handleRejectCall = async () => {
+  const handleFinishCall = async () => {
+    console.log("[IncomingCallScreen] User ended/declined call. Stopping ringtone and voice.");
     await soundService.stopRingtone();
     await soundService.stopVoice();
     Vibration.cancel();
-    navigation.goBack();
+
+    if (onEnd) {
+      onEnd();
+    } else if (navigation?.canGoBack?.() && navigation.canGoBack()) {
+      navigation.goBack();
+    }
   };
 
   const formatTimer = (totalSeconds: number) => {
@@ -126,253 +149,326 @@ export function IncomingCallScreen() {
     return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
   };
 
-  const getAvatarIcon = () => {
-    return UserCheck;
+  const getCallerInitial = (name: string) => {
+    return name.trim().charAt(0).toUpperCase() || "M";
   };
 
-  const AvatarIcon = getAvatarIcon();
-  const isAndroid = true; // Hardcoded android style for simplicity as per user prompt wanting glassmorphism android look
-
-  if (!config) {
-    return (
-      <View style={[styles.screen, { justifyContent: 'center', alignItems: 'center' }]}>
-        <Text style={{color: '#fff'}}>Loading...</Text>
-      </View>
-    );
-  }
-
   return (
-    <View style={styles.screen}>
-      <LinearGradient
-        colors={["#111827", "#0f172a", "#030712"]}
-        style={StyleSheet.absoluteFill}
-      />
+    <SafeAreaView style={styles.screen}>
+      <StatusBar barStyle="light-content" backgroundColor="#0b0f19" />
 
-      {/* 1. TOP HEADER LAYOUT */}
-      <View style={styles.topHeader}>
-        <Text style={styles.callStatusText}>
-          {callStatus === "incoming"
-            ? "Incoming call..."
-            : formatTimer(durationSeconds)}
+      {/* 1. CALLER DETAILS HEADER */}
+      <View style={styles.headerContainer}>
+        <Text style={styles.callStateLabel}>
+          {callStatus === "incoming" ? "Incoming call" : formatTimer(durationSeconds)}
         </Text>
-
-        <Text style={styles.callerName}>{config.callerName}</Text>
-        <Text style={styles.callerNumber}>Mobile +1 (555) 019-2831</Text>
+        <Text style={styles.callerNameText} numberOfLines={1}>
+          {activeCallerName}
+        </Text>
+        <Text style={styles.phoneNumberText}>
+          Mobile • {activePhoneNumber}
+        </Text>
       </View>
 
-      {/* 2. CENTER CALLER PHOTO & CALLING ANIMATION */}
-      <View style={styles.avatarContainer}>
-        {/* Animated Ringing Wave Ripple */}
-        {callStatus === "incoming" ? (
-          <Animated.View
-            style={[
-              styles.rippleRing,
-              {
-                transform: [{ scale: pulseAnim }],
-                opacity: opacityAnim,
-                borderColor: "#38bdf8",
-              },
-            ]}
-          />
-        ) : null}
-
-        <View style={styles.avatarRingAndroid}>
-          <View style={styles.avatarCore}>
-            <AvatarIcon size={64} color={colors.foreground} />
-          </View>
+      {/* 2. REALISTIC CALLER AVATAR */}
+      <View style={styles.avatarSection}>
+        <View style={styles.avatarCircle}>
+          <Text style={styles.avatarInitial}>{getCallerInitial(activeCallerName)}</Text>
         </View>
       </View>
 
-      {/* 3. BOTTOM ACTION CONTROLS */}
+      {/* 3. CALL CONTROLS */}
       {callStatus === "incoming" ? (
-        <View style={styles.androidActionsWrap}>
-          <View style={styles.swipeHintWrap}>
-            <ChevronUp size={20} color="#94a3b8" />
-            <Text style={styles.swipeHintText}>Swipe or tap to answer</Text>
+        <View style={styles.incomingControlsWrap}>
+          <View style={styles.incomingBtnCol}>
+            <Pressable
+              onPress={handleFinishCall}
+              style={[styles.actionRoundBtn, styles.declineBtn]}
+              accessibilityLabel="Decline Call"
+            >
+              <PhoneOff size={30} color="#ffffff" />
+            </Pressable>
+            <Text style={styles.btnCaption}>Decline</Text>
           </View>
 
-          <View style={styles.incomingActionsRow}>
-            <View style={styles.actionBtnCol}>
-              <Pressable onPress={handleRejectCall} style={[styles.callBtn, styles.declineBtnAndroid]}>
-                <PhoneOff size={30} color="#ffffff" />
-              </Pressable>
-              <Text style={styles.btnLabel}>Decline</Text>
-            </View>
-
-            <View style={styles.actionBtnCol}>
-              <Pressable onPress={handleAcceptCall} style={[styles.callBtn, styles.acceptBtnAndroid]}>
-                <Phone size={30} color="#ffffff" />
-              </Pressable>
-              <Text style={styles.btnLabel}>Answer</Text>
-            </View>
+          <View style={styles.incomingBtnCol}>
+            <Pressable
+              onPress={handleAcceptCall}
+              style={[styles.actionRoundBtn, styles.acceptBtn]}
+              accessibilityLabel="Answer Call"
+            >
+              <Phone size={30} color="#ffffff" />
+            </Pressable>
+            <Text style={styles.btnCaption}>Answer</Text>
           </View>
         </View>
       ) : (
-        /* ACTIVE CALL ACTIONS */
-        <View style={styles.activeActionsContainer}>
-          <View style={styles.secondaryControlsRow}>
+        /* ACTIVE CALL IN-CALL INTERFACE */
+        <View style={styles.activeControlsWrap}>
+          <View style={styles.inCallGridRow}>
             <Pressable
               onPress={() => setIsMuted(!isMuted)}
-              style={[styles.iconToolBtn, isMuted && styles.iconToolActive]}
+              style={[styles.toolBtn, isMuted && styles.toolBtnActive]}
+              accessibilityLabel="Mute Microphone"
             >
-              <MicOff size={24} color="#ffffff" />
-              <Text style={styles.toolLabel}>Mute</Text>
+              {isMuted ? <MicOff size={24} color="#ffffff" /> : <Mic size={24} color="#ffffff" />}
+              <Text style={styles.toolBtnText}>Mute</Text>
             </Pressable>
 
-            <Pressable style={styles.iconToolBtn}>
+            <Pressable
+              onPress={() => setShowKeypad(true)}
+              style={styles.toolBtn}
+              accessibilityLabel="Open Keypad"
+            >
               <Grid size={24} color="#ffffff" />
-              <Text style={styles.toolLabel}>Keypad</Text>
+              <Text style={styles.toolBtnText}>Keypad</Text>
             </Pressable>
 
             <Pressable
               onPress={() => setIsSpeakerOn(!isSpeakerOn)}
-              style={[styles.iconToolBtn, isSpeakerOn && styles.iconToolActive]}
+              style={[styles.toolBtn, isSpeakerOn && styles.toolBtnActive]}
+              accessibilityLabel="Toggle Speaker"
             >
               <Volume2 size={24} color="#ffffff" />
-              <Text style={styles.toolLabel}>Speaker</Text>
+              <Text style={styles.toolBtnText}>Speaker</Text>
             </Pressable>
           </View>
 
-          <Pressable onPress={handleRejectCall} style={[styles.callBtn, styles.declineBtnAndroid, styles.endCallBig]}>
-            <PhoneOff size={36} color="#ffffff" />
-          </Pressable>
+          <View style={styles.endCallWrap}>
+            <Pressable
+              onPress={handleFinishCall}
+              style={[styles.actionRoundBtn, styles.declineBtn, styles.endCallBtnBig]}
+              accessibilityLabel="End Call"
+            >
+              <PhoneOff size={34} color="#ffffff" />
+            </Pressable>
+            <Text style={styles.btnCaption}>End Call</Text>
+          </View>
         </View>
       )}
-    </View>
+
+      {/* KEYPAD MODAL OVERLAY */}
+      <Modal visible={showKeypad} transparent animationType="slide">
+        <View style={styles.keypadModalContainer}>
+          <SafeAreaView style={styles.keypadModalContent}>
+            <View style={styles.keypadHeader}>
+              <Text style={styles.dialedText}>{dialedDigits || " "}</Text>
+              <Pressable
+                onPress={() => setShowKeypad(false)}
+                style={styles.closeKeypadBtn}
+                accessibilityLabel="Close Keypad"
+              >
+                <X size={24} color="#ffffff" />
+              </Pressable>
+            </View>
+
+            <View style={styles.keypadGrid}>
+              {KEYPAD_KEYS.map((row, rIdx) => (
+                <View key={rIdx} style={styles.keypadRow}>
+                  {row.map((digit) => (
+                    <Pressable
+                      key={digit}
+                      style={styles.keypadKey}
+                      onPress={() => setDialedDigits((prev) => (prev + digit).slice(-16))}
+                    >
+                      <Text style={styles.keypadKeyText}>{digit}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ))}
+            </View>
+
+            <Pressable style={styles.hideKeypadAction} onPress={() => setShowKeypad(false)}>
+              <Text style={styles.hideKeypadText}>Hide Keypad</Text>
+            </Pressable>
+          </SafeAreaView>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: "#020617",
+    backgroundColor: "#0b0f19",
     justifyContent: "space-between",
-    paddingVertical: 60,
-    paddingHorizontal: 24,
+    paddingHorizontal: 28,
+    paddingVertical: 20,
   },
-  topHeader: {
+  headerContainer: {
     alignItems: "center",
-    marginTop: 20,
+    marginTop: 24,
   },
-  callStatusText: {
-    fontSize: 16,
-    color: colors.mutedForeground,
+  callStateLabel: {
+    fontSize: 15,
+    fontWeight: "500",
+    color: "#94a3b8",
     marginBottom: 8,
+    letterSpacing: 0.3,
   },
-  callerName: {
-    fontSize: 34,
-    fontWeight: "800",
+  callerNameText: {
+    fontSize: 32,
+    fontWeight: "700",
     color: "#ffffff",
     textAlign: "center",
   },
-  callerNumber: {
-    fontSize: 14,
-    color: colors.mutedForeground,
-    marginTop: 4,
+  phoneNumberText: {
+    fontSize: 15,
+    fontWeight: "400",
+    color: "#94a3b8",
+    marginTop: 6,
   },
-  avatarContainer: {
+  avatarSection: {
     alignItems: "center",
     justifyContent: "center",
     marginVertical: 40,
-    position: "relative",
   },
-  rippleRing: {
-    position: "absolute",
-    width: 160,
-    height: 160,
-    borderRadius: 80,
-    borderWidth: 3,
-  },
-  avatarRingAndroid: {
-    width: 140,
-    height: 140,
-    borderRadius: 70,
+  avatarCircle: {
+    width: 124,
+    height: 124,
+    borderRadius: 62,
+    backgroundColor: "#1e293b",
+    alignItems: "center",
+    justifyContent: "center",
     borderWidth: 2,
-    borderColor: "#38bdf840",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#38bdf810",
+    borderColor: "#334155",
+    elevation: 4,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
   },
-  avatarCore: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    backgroundColor: `${colors.surface}ff`,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: colors.border,
+  avatarInitial: {
+    fontSize: 48,
+    fontWeight: "600",
+    color: "#f8fafc",
   },
-  incomingActionsRow: {
+  incomingControlsWrap: {
     flexDirection: "row",
     justifyContent: "space-around",
     alignItems: "center",
-    paddingHorizontal: 20,
-    marginBottom: 20,
+    paddingHorizontal: 16,
+    marginBottom: 44,
   },
-  androidActionsWrap: {
-    gap: 16,
-    marginBottom: 10,
-  },
-  swipeHintWrap: {
+  incomingBtnCol: {
     alignItems: "center",
-    gap: 2,
+    gap: 10,
   },
-  swipeHintText: {
-    fontSize: 12,
-    color: "#94a3b8",
-  },
-  actionBtnCol: {
-    alignItems: "center",
-    gap: 8,
-  },
-  callBtn: {
-    width: 74,
-    height: 74,
-    borderRadius: 37,
+  actionRoundBtn: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     alignItems: "center",
     justifyContent: "center",
+    elevation: 6,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 6,
   },
-  acceptBtnAndroid: {
-    backgroundColor: "#10b981",
+  acceptBtn: {
+    backgroundColor: "#16a34a",
   },
-  declineBtnAndroid: {
-    backgroundColor: "#f43f5e",
+  declineBtn: {
+    backgroundColor: "#dc2626",
   },
-  btnLabel: {
+  endCallBtnBig: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+  },
+  btnCaption: {
     fontSize: 13,
-    fontWeight: "600",
-    color: "#cbd5e1",
+    fontWeight: "500",
+    color: "#94a3b8",
   },
-  activeActionsContainer: {
+  activeControlsWrap: {
     alignItems: "center",
-    gap: 32,
-    marginBottom: 10,
+    gap: 36,
+    marginBottom: 36,
   },
-  secondaryControlsRow: {
+  inCallGridRow: {
     flexDirection: "row",
     justifyContent: "space-around",
     width: "100%",
   },
-  iconToolBtn: {
+  toolBtn: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: "#1e293b",
     alignItems: "center",
     justifyContent: "center",
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: `${colors.surface}40`,
     gap: 4,
   },
-  iconToolActive: {
-    backgroundColor: colors.primary,
+  toolBtnActive: {
+    backgroundColor: "#3b82f6",
   },
-  toolLabel: {
+  toolBtnText: {
     fontSize: 11,
+    color: "#cbd5e1",
+    fontWeight: "500",
+  },
+  endCallWrap: {
+    alignItems: "center",
+    gap: 8,
+  },
+  keypadModalContainer: {
+    flex: 1,
+    backgroundColor: "rgba(11, 15, 25, 0.96)",
+  },
+  keypadModalContent: {
+    flex: 1,
+    justifyContent: "space-between",
+    paddingHorizontal: 32,
+    paddingVertical: 24,
+  },
+  keypadHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 20,
+    minHeight: 48,
+  },
+  dialedText: {
+    fontSize: 28,
+    fontWeight: "600",
+    color: "#ffffff",
+    letterSpacing: 2,
+    flex: 1,
+  },
+  closeKeypadBtn: {
+    padding: 8,
+  },
+  keypadGrid: {
+    gap: 16,
+    marginVertical: 24,
+  },
+  keypadRow: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+  },
+  keypadKey: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: "#1e293b",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  keypadKeyText: {
+    fontSize: 26,
+    fontWeight: "600",
     color: "#ffffff",
   },
-  endCallBig: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+  hideKeypadAction: {
+    alignItems: "center",
+    paddingVertical: 14,
+  },
+  hideKeypadText: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#94a3b8",
   },
 });

@@ -10,7 +10,19 @@ import {
   Alert,
   AppState,
 } from "react-native";
-import { Phone, Clock, Bell, Volume2, ShieldCheck, Play, CheckCircle2, AlertTriangle } from "lucide-react-native";
+import { useNavigation } from "@react-navigation/native";
+import {
+  Phone,
+  Clock,
+  Bell,
+  Volume2,
+  ShieldCheck,
+  Play,
+  CheckCircle2,
+  AlertTriangle,
+  Eye,
+  XCircle,
+} from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { NavBar } from "../components/ds/NavBar";
 import { Card } from "../components/ds/Card";
@@ -49,10 +61,18 @@ export function FakeCallScreen({
 }: {
   onBack?: () => void;
 }) {
+  let navigation: any = null;
+  try {
+    navigation = useNavigation();
+  } catch {
+    // Navigation container unavailable in unit test environments
+  }
+
   const [config, setConfig] = useState<FakeCallConfig | null>(null);
   const [customCaller, setCustomCaller] = useState("");
   const [customMinutes, setCustomMinutes] = useState("");
   const [readiness, setReadiness] = useState<FakeCallReadiness | null>(null);
+  const [scheduledCountdown, setScheduledCountdown] = useState<number | null>(null);
 
   // Re-check after the user returns from Android's settings pages.
   useEffect(() => {
@@ -75,6 +95,24 @@ export function FakeCallScreen({
     load();
   }, []);
 
+  // Handle active scheduled countdown in foreground
+  useEffect(() => {
+    if (scheduledCountdown === null || scheduledCountdown <= 0) return;
+
+    const interval = setInterval(() => {
+      setScheduledCountdown((prev) => {
+        if (prev === null || prev <= 1) {
+          clearInterval(interval);
+          openIncomingCallScreen();
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [scheduledCountdown, config]);
+
   const saveSetting = async (updates: Partial<FakeCallConfig>) => {
     if (!config) return;
     const newConfig = { ...config, ...updates };
@@ -82,15 +120,37 @@ export function FakeCallScreen({
     await fakeCallService.saveConfig(newConfig);
   };
 
+  const openIncomingCallScreen = () => {
+    if (!config) return;
+    if (navigation?.navigate) {
+      navigation.navigate("IncomingCall", {
+        callerName: config.callerName,
+        phoneNumber: config.phoneNumber,
+        ringtone: config.ringtone,
+      });
+    }
+  };
+
+  const handleCancelScheduledCall = async () => {
+    setScheduledCountdown(null);
+    await fakeCallService.cancelScheduledFakeCall();
+    Alert.alert("Fake Call Cancelled", "The scheduled fake call has been cancelled.");
+  };
+
   const runCall = async () => {
     if (!config) return;
     const delay = config.delaySeconds ?? (config.delayMinutes ? config.delayMinutes * 60 : 0);
     if (delay <= 0) {
       await fakeCallService.triggerImmediateFakeCall();
+      openIncomingCallScreen();
     } else {
       await fakeCallService.scheduleFakeCall(delay);
+      setScheduledCountdown(delay);
       const displayTime = delay >= 60 ? `${Math.floor(delay / 60)} minute(s)` : `${delay} seconds`;
-      Alert.alert("Fake Call Scheduled", `A fake call from ${config.callerName} will appear in ${displayTime}.`);
+      Alert.alert(
+        "Fake Call Scheduled",
+        `A fake call from ${config.callerName} will appear in ${displayTime}. You can cancel it at any time.`
+      );
     }
   };
 
@@ -148,6 +208,28 @@ export function FakeCallScreen({
             </Text>
           </View>
         </Card>
+
+        {scheduledCountdown !== null && scheduledCountdown > 0 && (
+          <Card style={styles.countdownCard}>
+            <View style={styles.countdownHeader}>
+              <Clock size={20} color={colors.primary} />
+              <View style={styles.countdownTextWrap}>
+                <Text style={styles.countdownTitle}>Call Incoming</Text>
+                <Text style={styles.countdownSub}>
+                  Call from {config.callerName} will trigger in {scheduledCountdown}s
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.cancelCallBtn}
+                onPress={handleCancelScheduledCall}
+                accessibilityLabel="Cancel Scheduled Fake Call"
+              >
+                <XCircle size={18} color={colors.destructive} />
+                <Text style={styles.cancelCallBtnText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </Card>
+        )}
 
         {readiness && READINESS_ITEMS.some((item) => !readiness[item.key]) && (
           <Card style={styles.readinessCard}>
@@ -306,7 +388,7 @@ export function FakeCallScreen({
             <View style={styles.toggleRow}>
               <View style={styles.toggleTextWrap}>
                 <Text style={styles.toggleLabel}>Auto-Play Voice</Text>
-                <Text style={styles.toggleSub}>Play simulated ambient audio on answer</Text>
+                <Text style={styles.toggleSub}>Simulate casual incoming speech upon answering</Text>
               </View>
               <Switch
                 value={config.autoPlayVoice}
@@ -317,17 +399,28 @@ export function FakeCallScreen({
           </Card>
         </View>
 
-        {/* 5. Trigger / Preview Button */}
-        <TouchableOpacity
-          style={styles.testBtn}
-          onPress={handleTestCall}
-          accessibilityLabel="Test Fake Call"
-        >
-          <Play size={18} color={colors.primaryForeground} />
-          <Text style={styles.testBtnText}>
-            {selectedDelaySec > 0 ? `Schedule Test Call (${selectedDelaySec}s)` : "Trigger Test Call Now"}
-          </Text>
-        </TouchableOpacity>
+        {/* 5. Trigger / Preview Actions */}
+        <View style={styles.actionsWrap}>
+          <TouchableOpacity
+            style={styles.testBtn}
+            onPress={handleTestCall}
+            accessibilityLabel="Test Fake Call"
+          >
+            <Play size={18} color={colors.primaryForeground} />
+            <Text style={styles.testBtnText}>
+              {selectedDelaySec > 0 ? `Schedule Test Call (${selectedDelaySec}s)` : "Trigger Test Call Now"}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.previewBtn}
+            onPress={openIncomingCallScreen}
+            accessibilityLabel="Preview Call Screen"
+          >
+            <Eye size={18} color={colors.primary} />
+            <Text style={styles.previewBtnText}>Preview Call Screen Immediately</Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
     </View>
   );
@@ -360,6 +453,39 @@ const styles = StyleSheet.create({
   bannerTextWrap: { flex: 1 },
   bannerTitle: { fontSize: 14, fontWeight: "700", color: colors.foreground },
   bannerSub: { fontSize: 12, color: colors.mutedForeground, marginTop: 2, lineHeight: 17 },
+  countdownCard: {
+    padding: 14,
+    borderRadius: radii.lg,
+    backgroundColor: `${colors.primary}15`,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    marginBottom: 14,
+  },
+  countdownHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  countdownTextWrap: { flex: 1 },
+  countdownTitle: { fontSize: 14, fontWeight: "700", color: colors.foreground },
+  countdownSub: { fontSize: 12, color: colors.mutedForeground, marginTop: 2 },
+  cancelCallBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radii.md,
+    backgroundColor: `${colors.destructive}15`,
+    borderWidth: 1,
+    borderColor: `${colors.destructive}40`,
+  },
+  cancelCallBtnText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.destructive,
+  },
   section: { marginTop: 18 },
   sectionTitle: {
     fontSize: 12,
@@ -431,6 +557,7 @@ const styles = StyleSheet.create({
   readinessItemTitle: { fontSize: 13, fontWeight: "600", color: colors.foreground },
   readinessWhy: { fontSize: 12, color: colors.mutedForeground, marginTop: 1, lineHeight: 16 },
   readinessAction: { fontSize: 13, fontWeight: "700", color: colors.primary },
+  actionsWrap: { marginTop: 28, gap: 10 },
   testBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -439,7 +566,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     paddingVertical: 14,
     borderRadius: radii.lg,
-    marginTop: 28,
   },
   testBtnText: { fontSize: 15, fontWeight: "700", color: colors.primaryForeground },
+  previewBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    paddingVertical: 12,
+    borderRadius: radii.lg,
+  },
+  previewBtnText: { fontSize: 14, fontWeight: "600", color: colors.primary },
 });
