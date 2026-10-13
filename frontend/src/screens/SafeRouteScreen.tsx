@@ -34,6 +34,7 @@ import {
   Siren,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppButton } from "../components/ds/AppButton";
 import { Badge } from "../components/ds/Badge";
 import { NavBar } from "../components/ds/NavBar";
@@ -89,6 +90,39 @@ type RouteView = {
   score?: number;
 };
 
+export async function openGoogleMapsDirections(
+  dest: { lat: number; lng: number; name?: string },
+  origin?: { lat: number; lng: number }
+): Promise<void> {
+  const destCoords = `${dest.lat},${dest.lng}`;
+  const originParam = origin ? `&origin=${origin.lat},${origin.lng}` : "";
+  const universalUrl = `https://www.google.com/maps/dir/?api=1${originParam}&destination=${destCoords}&travelmode=driving`;
+
+  if (Platform.OS === "android") {
+    const androidIntent = `google.navigation:q=${destCoords}&mode=d`;
+    try {
+      const canOpenIntent = await Linking.canOpenURL(androidIntent);
+      if (canOpenIntent) {
+        await Linking.openURL(androidIntent);
+        return;
+      }
+    } catch {
+      // Fall through to universal URL
+    }
+  }
+
+  try {
+    const canOpen = await Linking.canOpenURL(universalUrl);
+    if (canOpen) {
+      await Linking.openURL(universalUrl);
+    } else {
+      await Linking.openURL(`https://maps.google.com/?daddr=${destCoords}`);
+    }
+  } catch {
+    Alert.alert("Could not open Google Maps", "Please verify Google Maps or a supported web browser is installed.");
+  }
+}
+
 export function SafeRouteScreen({
   state: initialState = "results",
   onBack,
@@ -105,6 +139,7 @@ export function SafeRouteScreen({
     destinationLng?: number;
   }) => void;
 }) {
+  const insets = useSafeAreaInsets();
   const [screenState, setScreenState] = useState<SafeRouteState>(initialState);
   const [pickedRouteId, setPickedRouteId] = useState<string | null>(null);
   const initialLoc = locationService.getLastKnownLocation?.()?.coordinates;
@@ -494,6 +529,11 @@ export function SafeRouteScreen({
       setScreenState("navigating");
       if (externalStartNav) externalStartNav();
 
+      const targetDest = destination ? { lat: destination.lat, lng: destination.lng, name: destinationName || "Destination" } : target ? { lat: target.lat, lng: target.lng, name: target.name } : null;
+      if (targetDest) {
+        void openGoogleMapsDirections(targetDest, hasGpsFix ? userLocation : undefined);
+      }
+
       if (!geofenceConfig.autoSendSms) {
         setSmsSentStatus("Live tracking active. Auto-SMS is turned off in Zone Settings.");
         return;
@@ -815,7 +855,7 @@ export function SafeRouteScreen({
             safeSpots={activeSafeSpots}
             showGeofence={true}
             geofenceRadiusMeters={geofenceConfig.radiusMeters}
-            height={250}
+            height={280}
           />
         </View>
 
@@ -827,7 +867,7 @@ export function SafeRouteScreen({
           >
             <Building2 size={13} color={geofenceConfig.showPolice ? "#3B82F6" : colors.mutedForeground} />
             <Text style={[styles.chipText, geofenceConfig.showPolice && { color: "#3B82F6" }]}>
-              Police ({allSafeSpots.filter((s) => s.type === "police").length})
+              Police {placesSource === "loading" ? "(...)" : `(${allSafeSpots.filter((s) => s.type === "police").length})`}
             </Text>
           </Pressable>
 
@@ -837,7 +877,7 @@ export function SafeRouteScreen({
           >
             <Ambulance size={13} color={geofenceConfig.showHospitals ? "#EF4444" : colors.mutedForeground} />
             <Text style={[styles.chipText, geofenceConfig.showHospitals && { color: "#EF4444" }]}>
-              Hospitals ({allSafeSpots.filter((s) => s.type === "hospital").length})
+              Hospitals {placesSource === "loading" ? "(...)" : `(${allSafeSpots.filter((s) => s.type === "hospital").length})`}
             </Text>
           </Pressable>
 
@@ -847,7 +887,7 @@ export function SafeRouteScreen({
           >
             <Shield size={13} color={geofenceConfig.showShelters ? "#8B5CF6" : colors.mutedForeground} />
             <Text style={[styles.chipText, geofenceConfig.showShelters && { color: "#8B5CF6" }]}>
-              Safe spots ({allSafeSpots.filter((s) => s.type !== "police" && s.type !== "hospital").length})
+              Safe spots {placesSource === "loading" ? "(...)" : `(${allSafeSpots.filter((s) => s.type !== "police" && s.type !== "hospital").length})`}
             </Text>
           </Pressable>
         </View>
@@ -910,13 +950,35 @@ export function SafeRouteScreen({
             <Text style={styles.routesTitle}>Nearby safe reference points</Text>
             {referencePoints.length === 0 ? (
               <View style={styles.emptyPlacesBox}>
-                <MapPin size={22} color={colors.mutedForeground} />
-                <Text style={styles.emptyPlacesTitle}>
-                  {placesSource === "loading" ? "Looking nearby..." : "Still looking nearby"}
-                </Text>
-                <Text style={styles.emptyPlacesSub}>
-                  No verified police station or hospital found yet from OpenStreetMap. It retries automatically, or set a destination to see routes.
-                </Text>
+                {placesSource === "loading" ? (
+                  <>
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={styles.emptyPlacesTitle}>Looking for nearby safe places...</Text>
+                    <Text style={styles.emptyPlacesSub}>
+                      Scanning OpenStreetMap around your current location for verified police stations, hospitals, and safe havens.
+                    </Text>
+                  </>
+                ) : placesSource === "unavailable" ? (
+                  <>
+                    <AlertCircle size={22} color={colors.mutedForeground} />
+                    <Text style={styles.emptyPlacesTitle}>Network or GPS unavailable</Text>
+                    <Text style={styles.emptyPlacesSub}>
+                      Could not reach OpenStreetMap services. Tap below to retry scanning, or search a destination above.
+                    </Text>
+                    <Pressable style={styles.retryPlacesBtn} onPress={loadPlaces}>
+                      <RotateCcw size={14} color={colors.primary} />
+                      <Text style={styles.retryPlacesText}>Retry Scan</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <>
+                    <MapPin size={22} color={colors.mutedForeground} />
+                    <Text style={styles.emptyPlacesTitle}>No verified safe places within 6 km</Text>
+                    <Text style={styles.emptyPlacesSub}>
+                      No registered police stations or hospitals found in your immediate area on OpenStreetMap. You can search any destination above to view safe routes.
+                    </Text>
+                  </>
+                )}
               </View>
             ) : (
               <View style={styles.routesList}>
@@ -934,7 +996,21 @@ export function SafeRouteScreen({
                     >
                       <View style={styles.routeHeader}>
                         <Text style={styles.routeLabel}>{p.name}</Text>
-                        <Badge tone="brand">{KIND_LABELS[p.kind]}</Badge>
+                        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                          <Badge tone="brand">{KIND_LABELS[p.kind]}</Badge>
+                          <Pressable
+                            onPress={(e) => {
+                              e.stopPropagation();
+                              void openGoogleMapsDirections(p, hasGpsFix ? userLocation : undefined);
+                            }}
+                            hitSlop={8}
+                            style={styles.directMapsBtn}
+                            accessibilityLabel={`Open directions to ${p.name} in Google Maps`}
+                          >
+                            <Navigation size={12} color={colors.primary} />
+                            <Text style={styles.directMapsText}>Maps</Text>
+                          </Pressable>
+                        </View>
                       </View>
                       <Text style={styles.routeDetail}>{p.formattedDistance} from your location (OpenStreetMap)</Text>
                     </Pressable>
@@ -990,7 +1066,7 @@ export function SafeRouteScreen({
       </ScrollView>
 
       {/* Action Footer Buttons */}
-      <View style={styles.footer}>
+      <View style={[styles.footer, { paddingBottom: Math.max(insets?.bottom ?? 0, 16) }]}>
         {navStartupError ? (
           <View style={styles.navErrorBox} accessibilityRole="alert">
             <AlertCircle size={16} color={colors.emergency} />
@@ -1051,6 +1127,22 @@ export function SafeRouteScreen({
                 <Text style={styles.secondaryBtnText}>Family Share</Text>
               </Pressable>
             )}
+
+            <Pressable
+              style={styles.secondaryActionBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Open directions in Google Maps"
+              onPress={() => {
+                const targetDest = destination ? { lat: destination.lat, lng: destination.lng, name: destinationName || "Destination" } : target ? { lat: target.lat, lng: target.lng, name: target.name } : null;
+                if (targetDest) {
+                  void openGoogleMapsDirections(targetDest, hasGpsFix ? userLocation : undefined);
+                }
+              }}
+            >
+              <Navigation size={18} color={colors.primary} />
+              <Text style={[styles.secondaryBtnText, { color: colors.primary }]}>Maps</Text>
+            </Pressable>
+
             <View style={{ flex: 1 }}>
               <AppButton
                 variant="secondary"
@@ -1198,7 +1290,13 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 12, fontWeight: "700", color: colors.mutedForeground },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16, paddingBottom: 20 },
-  mapWrap: { marginVertical: 8 },
+  mapWrap: {
+    marginVertical: 8,
+    borderRadius: radii.xl,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
   liveNavCard: {
     backgroundColor: colors.surface,
     borderWidth: 1,
@@ -1272,6 +1370,37 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   secondaryBtnText: { fontSize: 14, fontWeight: "600", color: colors.foreground },
+  retryPlacesBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: `${colors.primary}15`,
+    borderRadius: radii.md,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    marginTop: 8,
+  },
+  retryPlacesText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: colors.primary,
+  },
+  directMapsBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: `${colors.primary}12`,
+    borderWidth: 1,
+    borderColor: `${colors.primary}30`,
+    borderRadius: radii.md,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  directMapsText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: colors.primary,
+  },
   searchInput: { flex: 1, color: colors.foreground, fontSize: 15, padding: 0 },
   osmPickBtn: {
     flexDirection: "row",

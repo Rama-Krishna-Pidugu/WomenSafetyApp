@@ -222,7 +222,7 @@ export class SafeRouteService {
       params.set('kinds', options.kinds.join(','));
     }
 
-    const payload = await fetchJson(`${API_BASE_URL}/places/nearby?${params.toString()}`);
+    const payload = await fetchJson(`${API_BASE_URL}/places/nearby?${params.toString()}`, 6000);
     if (payload && Array.isArray(payload.places)) {
       const places = payload.places.map(normalisePlace).filter(Boolean) as NearbySafePlace[];
       if (places.length > 0) {

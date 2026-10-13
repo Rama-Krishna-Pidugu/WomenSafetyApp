@@ -396,7 +396,6 @@ export class JourneyService {
     // Voice + foreground service. The mic gate opens ONLY for the lifetime of the journey.
     this.sosFiredAt = 0;
     voiceRecognitionService.resetForNewJourney?.();
-    await voiceRecognitionService.stopListening().catch(() => {});
     const mic = await requestMicrophonePermissions().catch(() => ({ granted: false }));
     if (mic.granted) {
       setVoiceJourneyActive(true);
@@ -531,12 +530,14 @@ export class JourneyService {
     transport: string
   ): Promise<{ route: LatLng[]; durationS: number }> {
     try {
-      const res = await safeRouteService.fetchSafeRoutes({
+      const routePromise = safeRouteService.fetchSafeRoutes({
         origin: { latitude: origin.lat, longitude: origin.lng },
         destination: { latitude: dest.lat, longitude: dest.lng },
         destinationName: name,
         maxRoutes: 1,
       });
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000));
+      const res = await Promise.race([routePromise, timeoutPromise]);
       const best = res?.routes?.[0];
       if (best && best.points.length >= 2) {
         return { route: best.points as LatLng[], durationS: Math.max(60, best.durationS) };

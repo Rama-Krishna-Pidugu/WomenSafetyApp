@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert, TextInput, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, Modal, Share, Platform, Alert, TextInput, ActivityIndicator, KeyboardAvoidingView, Dimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   AlertCircle,
@@ -198,7 +199,10 @@ export function JourneyDestinationScreen({
   const list = query.trim().length >= 2 ? results : recent;
 
   return (
-    <View style={styles.screen}>
+    <KeyboardAvoidingView
+      style={styles.screen}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
       <StepHeader
         step={1}
         title="Where are you headed?"
@@ -285,7 +289,7 @@ export function JourneyDestinationScreen({
         onPick={handleMapPick}
         onClose={() => setShowMapPicker(false)}
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -683,6 +687,7 @@ export function JourneyActiveScreen({
   onSos?: () => void;
   onBack?: () => void;
 }) {
+  const insets = useSafeAreaInsets();
   const { emergencyActive, latestEmergencyEvent, endJourney, currentJourney } = useJourney();
   const mapRef = useRef<LiveTrackingMapViewRef>(null);
   const mon = currentJourney?.monitoring;
@@ -981,7 +986,7 @@ export function JourneyActiveScreen({
       </View>
 
       {/* ── 5. Rapido-Inspired Journey Information Bottom Card ───────────────── */}
-      <View style={styles.bottomCardWrap}>
+      <View style={[styles.bottomCardWrap, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <Card style={styles.journeyInfoCard}>
           <View style={styles.dragHandle} />
 
@@ -991,9 +996,9 @@ export function JourneyActiveScreen({
               <View style={styles.destIconCircle}>
                 <MapPin size={16} color={colors.primary} />
               </View>
-              <View>
-                <Text style={styles.destTitle}>{destName}</Text>
-                <Text style={styles.destSubtitle}>{destAddress}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.destTitle} numberOfLines={1}>{destName}</Text>
+                <Text style={styles.destSubtitle} numberOfLines={1}>{destAddress}</Text>
               </View>
             </View>
 
@@ -1003,135 +1008,143 @@ export function JourneyActiveScreen({
             </View>
           </View>
 
-          {/* Subtle Progress Bar */}
-          <View style={styles.progressWrap}>
-            <View style={styles.progressHeaderRow}>
-              <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Journey in progress"}</Text>
-              <Text style={styles.progressPercentText}>
-                {progressPercent !== null ? `${Math.round(progressPercent * 100)}% completed` : ""}
-              </Text>
-            </View>
-            <ProgressBar value={progressPercent ?? 0} />
-          </View>
-
-          {/* AI Safety Status Banner */}
-          <View
-            style={[
-              styles.safetyStatusBox,
-              aiSafetyStatus === "ATTENTION" && styles.safetyStatusBoxWarning,
-              aiSafetyStatus === "HIGH_RISK" && styles.safetyStatusBoxEmergency,
-            ]}
+          {/* Scrollable Middle Details so card fits on any screen and never overflows */}
+          <ScrollView
+            style={{ maxHeight: Math.min(340, Dimensions.get("window").height * 0.42) }}
+            contentContainerStyle={{ gap: 10, paddingBottom: 4 }}
+            showsVerticalScrollIndicator={false}
+            nestedScrollEnabled={true}
           >
-            {aiSafetyStatus === "ATTENTION" ? (
-              <TriangleAlert size={16} color={colors.warning} />
-            ) : aiSafetyStatus === "HIGH_RISK" ? (
-              <Siren size={16} color={colors.emergency} />
-            ) : (
-              <ShieldCheck size={16} color={colors.success} />
-            )}
-            <View style={styles.safetyStatusTextWrap}>
-              <Text style={styles.safetyStatusTitle}>
-                {aiSafetyStatus === "ATTENTION"
-                  ? behaviorReport?.primaryReason || "Safety status: Attention"
-                  : aiSafetyStatus === "HIGH_RISK"
-                  ? behaviorReport?.primaryReason || "Safety status: High Risk"
-                  : "Safety status: Normal"}
-              </Text>
-              <Text style={styles.safetyStatusSubtitle}>
-                {aiSafetyStatus === "ATTENTION"
-                  ? behaviorReport?.reasons?.[0] || "You're moving away from your planned route."
-                  : aiSafetyStatus === "HIGH_RISK"
-                  ? behaviorReport?.reasons?.[0] || "Unexpected stop detected. Auto-SOS in 00:18."
-                  : "You're on your planned route."}
-              </Text>
-              {aiSafetyStatus === "ATTENTION" && (
-                <Pressable
-                  onPress={() => {
-                    BehaviorAnalysisService.dismissWarning();
-                    setAiSafetyStatus("NORMAL");
-                  }}
-                  style={styles.imSafeBtn}
-                  accessibilityLabel="I am safe, dismiss warning"
-                >
-                  <CheckCircle2 size={12} color={colors.primary} />
-                  <Text style={styles.imSafeBtnText}>I'm Safe</Text>
-                </Pressable>
+            {/* Subtle Progress Bar */}
+            <View style={styles.progressWrap}>
+              <View style={styles.progressHeaderRow}>
+                <Text style={styles.journeyMetaTitle}>{mon ? `Your location — ${destName}` : "Journey in progress"}</Text>
+                <Text style={styles.progressPercentText}>
+                  {progressPercent !== null ? `${Math.round(progressPercent * 100)}% completed` : ""}
+                </Text>
+              </View>
+              <ProgressBar value={progressPercent ?? 0} />
+            </View>
+
+            {/* AI Safety Status Banner */}
+            <View
+              style={[
+                styles.safetyStatusBox,
+                aiSafetyStatus === "ATTENTION" && styles.safetyStatusBoxWarning,
+                aiSafetyStatus === "HIGH_RISK" && styles.safetyStatusBoxEmergency,
+              ]}
+            >
+              {aiSafetyStatus === "ATTENTION" ? (
+                <TriangleAlert size={16} color={colors.warning} />
+              ) : aiSafetyStatus === "HIGH_RISK" ? (
+                <Siren size={16} color={colors.emergency} />
+              ) : (
+                <ShieldCheck size={16} color={colors.success} />
               )}
+              <View style={styles.safetyStatusTextWrap}>
+                <Text style={styles.safetyStatusTitle}>
+                  {aiSafetyStatus === "ATTENTION"
+                    ? behaviorReport?.primaryReason || "Safety status: Attention"
+                    : aiSafetyStatus === "HIGH_RISK"
+                    ? behaviorReport?.primaryReason || "Safety status: High Risk"
+                    : "Safety status: Normal"}
+                </Text>
+                <Text style={styles.safetyStatusSubtitle}>
+                  {aiSafetyStatus === "ATTENTION"
+                    ? behaviorReport?.reasons?.[0] || "You're moving away from your planned route."
+                    : aiSafetyStatus === "HIGH_RISK"
+                    ? behaviorReport?.reasons?.[0] || "Unexpected stop detected. Auto-SOS in 00:18."
+                    : "You're on your planned route."}
+                </Text>
+                {aiSafetyStatus === "ATTENTION" && (
+                  <Pressable
+                    onPress={() => {
+                      BehaviorAnalysisService.dismissWarning();
+                      setAiSafetyStatus("NORMAL");
+                    }}
+                    style={styles.imSafeBtn}
+                    accessibilityLabel="I am safe, dismiss warning"
+                  >
+                    <CheckCircle2 size={12} color={colors.primary} />
+                    <Text style={styles.imSafeBtnText}>I'm Safe</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Badge
+                tone={
+                  aiSafetyStatus === "ATTENTION"
+                    ? "warning"
+                    : aiSafetyStatus === "HIGH_RISK"
+                    ? "emergency"
+                    : "success"
+                }
+              >
+                {aiSafetyStatus === "ATTENTION" ? "Attention" : aiSafetyStatus === "HIGH_RISK" ? "Alert" : "On track"}
+              </Badge>
             </View>
-            <Badge
-              tone={
-                aiSafetyStatus === "ATTENTION"
-                  ? "warning"
-                  : aiSafetyStatus === "HIGH_RISK"
-                  ? "emergency"
-                  : "success"
-              }
+
+            {/* Journey status + thresholds-aware summary (only with a live journey) */}
+            {mon ? (
+              <View style={styles.journeyStatusBox} testID="journey-status">
+                <Text style={styles.journeyStatusLine}>
+                  {mon.gpsLost
+                    ? "GPS signal lost. Reconnecting."
+                    : mon.routeState === "on_route"
+                    ? "On route"
+                    : mon.routeState === "off_route"
+                    ? `Off route${mon.distanceToRouteM !== null ? ` (${Math.round(mon.distanceToRouteM)} m away)` : ""}`
+                    : "Locating you…"}
+                  {" · "}
+                  ETA {new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
+                  {mon.snoozedUntil ? " · Alerts paused" : ""}
+                </Text>
+                <Text style={styles.journeyStatusSub}>
+                  {`We check in if you stray over ${Math.round(mon.thresholds.corridor_m)} m from your route for ${Math.round(mon.thresholds.off_route_hold_s)} s, stop ${Math.round(mon.thresholds.stationary_min)} min away from your destination, or run ${Math.round(mon.thresholds.eta_grace_min)} min late.`}
+                </Text>
+                {mon.queuedCalls > 0 ? (
+                  <Text style={styles.journeyStatusSub}>{`${mon.queuedCalls} update(s) waiting for a connection`}</Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <SafetyModeVoiceCard isConsentPreview={false} />
+
+            {/* Live metrics: arrival time, battery and diagnostics */}
+            <View style={styles.miniMetricsRow}>
+              <View style={styles.miniMetric}>
+                <Navigation size={13} color={colors.primary} />
+                <Text style={styles.miniMetricValue}>
+                  {mon ? new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "—"}
+                </Text>
+                <Text style={styles.miniMetricLabel}>Arriving</Text>
+              </View>
+              <View style={styles.miniMetric}>
+                <BatteryMedium size={13} color={colors.success} />
+                <Text style={styles.miniMetricValue}>{batteryLevel !== null ? `${batteryLevel}%` : "—"}</Text>
+                <Text style={styles.miniMetricLabel}>Battery</Text>
+              </View>
+              <Pressable
+                onPress={() => setShowDebugModal(true)}
+                style={styles.miniMetric}
+                accessibilityLabel="Open Behavior Engine Diagnostics"
+              >
+                <Radio size={13} color={colors.accent} />
+                <Text style={styles.miniMetricValue}>View</Text>
+                <Text style={styles.miniMetricLabel}>Diagnostics</Text>
+              </Pressable>
+            </View>
+
+            {/* Primary Action: Share Live Location */}
+            <AppButton
+              variant={isSharingLive ? "secondary" : "primary"}
+              size="md"
+              leading={<Share2 size={16} color={isSharingLive ? colors.primary : colors.primaryForeground} />}
+              onPress={() => setShowShareModal(true)}
+              style={styles.shareBtn}
             >
-              {aiSafetyStatus === "ATTENTION" ? "Attention" : aiSafetyStatus === "HIGH_RISK" ? "Alert" : "On track"}
-            </Badge>
-          </View>
-
-          {/* Journey status + thresholds-aware summary (only with a live journey) */}
-          {mon ? (
-            <View style={styles.journeyStatusBox} testID="journey-status">
-              <Text style={styles.journeyStatusLine}>
-                {mon.gpsLost
-                  ? "GPS signal lost. Reconnecting."
-                  : mon.routeState === "on_route"
-                  ? "On route"
-                  : mon.routeState === "off_route"
-                  ? `Off route${mon.distanceToRouteM !== null ? ` (${Math.round(mon.distanceToRouteM)} m away)` : ""}`
-                  : "Locating you…"}
-                {" · "}
-                ETA {new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-                {mon.snoozedUntil ? " · Alerts paused" : ""}
-              </Text>
-              <Text style={styles.journeyStatusSub}>
-                {`We check in if you stray over ${Math.round(mon.thresholds.corridor_m)} m from your route for ${Math.round(mon.thresholds.off_route_hold_s)} s, stop ${Math.round(mon.thresholds.stationary_min)} min away from your destination, or run ${Math.round(mon.thresholds.eta_grace_min)} min late.`}
-              </Text>
-              {mon.queuedCalls > 0 ? (
-                <Text style={styles.journeyStatusSub}>{`${mon.queuedCalls} update(s) waiting for a connection`}</Text>
-              ) : null}
-            </View>
-          ) : null}
-
-          <SafetyModeVoiceCard isConsentPreview={false} />
-
-          {/* Live metrics: arrival time, battery and diagnostics */}
-          <View style={styles.miniMetricsRow}>
-            <View style={styles.miniMetric}>
-              <Navigation size={13} color={colors.primary} />
-              <Text style={styles.miniMetricValue}>
-                {mon ? new Date(mon.plannedEtaMs).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "—"}
-              </Text>
-              <Text style={styles.miniMetricLabel}>Arriving</Text>
-            </View>
-            <View style={styles.miniMetric}>
-              <BatteryMedium size={13} color={colors.success} />
-              <Text style={styles.miniMetricValue}>{batteryLevel !== null ? `${batteryLevel}%` : "—"}</Text>
-              <Text style={styles.miniMetricLabel}>Battery</Text>
-            </View>
-            <Pressable
-              onPress={() => setShowDebugModal(true)}
-              style={styles.miniMetric}
-              accessibilityLabel="Open Behavior Engine Diagnostics"
-            >
-              <Radio size={13} color={colors.accent} />
-              <Text style={styles.miniMetricValue}>View</Text>
-              <Text style={styles.miniMetricLabel}>Diagnostics</Text>
-            </Pressable>
-          </View>
-
-          {/* Primary Action: Share Live Location */}
-          <AppButton
-            variant={isSharingLive ? "secondary" : "primary"}
-            size="md"
-            leading={<Share2 size={16} color={isSharingLive ? colors.primary : colors.primaryForeground} />}
-            onPress={() => setShowShareModal(true)}
-            style={styles.shareBtn}
-          >
-            {isSharingLive ? "Live Location Shared (3 contacts) · Tap to Manage" : "Share Live Location"}
-          </AppButton>
+              {isSharingLive ? "Live Location Shared (3 contacts) · Tap to Manage" : "Share Live Location"}
+            </AppButton>
+          </ScrollView>
 
           {/* Action Row: SOS & Arrived */}
           <View style={styles.activeActionsRow}>
@@ -1395,6 +1408,10 @@ export function SafetyModeScreen({
       transport: selectedTransport,
       contacts: selectedContacts,
     };
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let phaseTimer1: ReturnType<typeof setTimeout> | null = null;
+    let phaseTimer2: ReturnType<typeof setTimeout> | null = null;
+
     try {
       isStartingRef.current = true;
       setIsStarting(true);
@@ -1402,27 +1419,32 @@ export function SafetyModeScreen({
       setStartupError(null);
 
       // Transition visual feedback across actual architectural stages
-      const phaseTimer1 = setTimeout(() => {
+      phaseTimer1 = setTimeout(() => {
         if (isStartingRef.current) setStartPhase("gps");
-      }, 700);
-      const phaseTimer2 = setTimeout(() => {
+      }, 800);
+      phaseTimer2 = setTimeout(() => {
         if (isStartingRef.current) setStartPhase("voice");
-      }, 1800);
+      }, 2200);
 
-      // Startup timeout guard (12 seconds) so the screen never stays stuck on 'Please wait'
+      // Startup timeout guard (expanded to 25s) so the screen never stays stuck on 'Please wait' while GPS/routes initialize
       const startPromise = startJourney(config);
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
           () => reject(new Error("Starting the monitored journey timed out. Please verify GPS and network access, then tap Retry.")),
-          12000
-        )
-      );
+          25000
+        );
+      });
 
       await Promise.race([startPromise, timeoutPromise]);
-      clearTimeout(phaseTimer1);
-      clearTimeout(phaseTimer2);
       setStep("active");
     } catch (err: any) {
+      if (isJourneyActive) {
+        try {
+          await endJourney();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
       const msg = err instanceof Error ? err.message : "Please check location and service access and try again.";
       setStartupError(msg);
       Alert.alert("Could not start journey", msg, [
@@ -1430,6 +1452,9 @@ export function SafetyModeScreen({
         { text: "Retry", onPress: () => void executeStart(destination) },
       ]);
     } finally {
+      if (phaseTimer1) clearTimeout(phaseTimer1);
+      if (phaseTimer2) clearTimeout(phaseTimer2);
+      if (timeoutId) clearTimeout(timeoutId);
       setIsStarting(false);
       isStartingRef.current = false;
       setStartPhase(null);

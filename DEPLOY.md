@@ -1,4 +1,4 @@
-# Backend deploy (Lambda)
+![alt text](image.png)# Backend deploy (Lambda)
 
 The FastAPI backend (`backend/`) runs as a container-image Lambda, fronted by both a
 Function URL and API Gateway. Deploys are **manual only** — there is no deploy-on-push,

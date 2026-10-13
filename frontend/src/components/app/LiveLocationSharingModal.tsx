@@ -88,6 +88,24 @@ export function LiveLocationSharingModal({
     );
   };
 
+  const buildLiveShareMessage = (trackingUrl: string): string => {
+    const gmapsCurrentUrl = `https://www.google.com/maps/search/?api=1&query=${userLocation.lat},${userLocation.lng}`;
+    const lines = [
+      `🛡️ Aegis Safety Live Tracking: Follow my journey live${destinationClause}.`,
+      ``,
+      `📍 Current location on Google Maps:`,
+      gmapsCurrentUrl,
+    ];
+
+    if (shareDestination && destination) {
+      const gmapsDestUrl = `https://www.google.com/maps/dir/?api=1&destination=${destination.lat},${destination.lng}`;
+      lines.push(``, `🎯 Destination route:`, gmapsDestUrl);
+    }
+
+    lines.push(``, `🔴 Live real-time map updates:`, trackingUrl);
+    return lines.join('\n');
+  };
+
   const handleStartSharing = async () => {
     try {
       const trackingUrl = await startLiveLocationSharing(sessionId);
@@ -95,9 +113,10 @@ export function LiveLocationSharingModal({
       setStartTime(new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
       onSharingStateChange?.(true);
 
+      const message = buildLiveShareMessage(trackingUrl);
       // Prompt native share immediately for convenience
       await Share.share({
-        message: `🛡️ Live Safety Tracking: Follow my journey live${destinationClause}: ${trackingUrl}`,
+        message,
         title: "Live Location Tracking",
       });
     } catch (e) {
@@ -137,9 +156,10 @@ export function LiveLocationSharingModal({
 
   const handleNativeShare = async () => {
     const trackingUrl = await getShareUrl(sessionId);
+    const message = buildLiveShareMessage(trackingUrl);
     try {
       await Share.share({
-        message: `🛡️ Live Safety Tracking: Follow my journey live${destinationClause}: ${trackingUrl}`,
+        message,
         title: "Live Location Tracking",
       });
     } catch (err) {
