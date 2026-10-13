@@ -1,5 +1,6 @@
 """S3 access for incident evidence, behind a small interface so tests can fake it."""
 import base64
+import os
 from typing import Any, Dict, Optional, Protocol
 
 from app.core.config import settings
@@ -92,6 +93,9 @@ class S3EvidenceStorage:
             if settings.AWS_ACCESS_KEY_ID and settings.AWS_SECRET_ACCESS_KEY:
                 kwargs["aws_access_key_id"] = settings.AWS_ACCESS_KEY_ID
                 kwargs["aws_secret_access_key"] = settings.AWS_SECRET_ACCESS_KEY
+                session_token = settings.AWS_SESSION_TOKEN or os.environ.get("AWS_SESSION_TOKEN")
+                if session_token:
+                    kwargs["aws_session_token"] = session_token
             # Otherwise: default boto3 credential chain / IAM role.
             client = boto3.client("s3", **kwargs)
         self._s3 = client
@@ -112,9 +116,9 @@ class S3EvidenceStorage:
             "x-amz-server-side-encryption": params["ServerSideEncryption"],
             "x-amz-checksum-sha256": checksum_b64,
         }
-        if size_bytes is not None and int(size_bytes) > 0:
-            # Signed Content-Length: S3 rejects any body of a different size (SignatureDoesNotMatch).
-            params["ContentLength"] = int(size_bytes)
+        # Note: Do NOT add ContentLength to params. Including ContentLength in presigned PUT
+        # causes boto3 to sign content-length in SignedHeaders, which triggers SignatureDoesNotMatch
+        # errors if mobile clients stream or chunk upload. File size is verified server-side on /complete via head_object.
         if self.kms_key_id:
             params["SSEKMSKeyId"] = self.kms_key_id
             headers["x-amz-server-side-encryption-aws-kms-key-id"] = self.kms_key_id

@@ -245,14 +245,18 @@ async function presign(job: EvidenceUploadJob): Promise<PresignResponse> {
     const ageSec = (_internals.now() - job.presignedAt) / 1000;
     if (ageSec < job.presign.expires_in - 30) return job.presign;
   }
-  const res = await apiClient.post<PresignResponse>(API_ENDPOINTS.EVIDENCE_PRESIGN, {
+  const payload: any = {
     incident_id: job.incidentId,
     kind: job.kind,
     content_type: job.contentType,
     file_name: job.fileName,
     size_bytes: job.sizeBytes,
     sha256: job.sha256,
-  });
+  };
+  if (job.evidenceId) {
+    payload.evidence_id = job.evidenceId;
+  }
+  const res = await apiClient.post<PresignResponse>(API_ENDPOINTS.EVIDENCE_PRESIGN, payload);
   return res.data;
 }
 
@@ -271,7 +275,8 @@ async function attemptUpload(job: EvidenceUploadJob): Promise<void> {
       headers: p.headers,
     });
     if (res.status < 200 || res.status >= 300) {
-      const e: any = new Error(`S3 upload failed with HTTP ${res.status}`);
+      const detail = res.body ? ` - ${res.body}` : "";
+      const e: any = new Error(`S3 upload failed with HTTP ${res.status}${detail}`);
       // Expired/forbidden presigned URL: re-presign on next attempt rather than treating as permanent.
       if (res.status === 403) job.presign = undefined;
       else if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) e.status = res.status;

@@ -72,6 +72,7 @@ class PresignRequest(BaseModel):
     file_name: str = Field(..., min_length=1, max_length=255)
     size_bytes: int = Field(..., gt=0)
     sha256: str = Field(..., description="Hex SHA-256 of the file")
+    evidence_id: Optional[str] = Field(None, description="Optional existing evidence ID to re-sign for retries")
 
     @field_validator("sha256")
     @classmethod
@@ -247,26 +248,42 @@ def presign_upload(
             logger.error(f"Could not register incident {payload.incident_id} for evidence: {err}")
             raise HTTPException(status_code=404, detail="Incident not found")
 
-    evidence_id = str(uuid.uuid4())
-    object_key = f"evidence/{uid}/{payload.incident_id}/{evidence_id}.{ext}"
+    repo = EvidenceRepository()
+    existing_row = None
+    if payload.evidence_id:
+        try:
+            existing_row = repo.get(uid, payload.evidence_id)
+        except Exception:
+            existing_row = None
+    if not existing_row:
+        existing_row = repo.find_pending(uid, payload.incident_id, payload.sha256)
+
+    if existing_row and existing_row.get("status") == "pending":
+        evidence_id = str(existing_row["id"])
+        object_key = existing_row["object_key"]
+    else:
+        evidence_id = str(uuid.uuid4())
+        object_key = f"evidence/{uid}/{payload.incident_id}/{evidence_id}.{ext}"
+
     try:
         presigned = storage.presign_put(object_key, payload.content_type, payload.sha256, payload.size_bytes)
-        EvidenceRepository().create(
-            {
-                "id": evidence_id,
-                "user_id": uid,
-                "incident_id": payload.incident_id,
-                "kind": payload.kind,
-                "s3_bucket": storage.bucket,
-                "object_key": object_key,
-                "content_type": payload.content_type,
-                "file_name": _safe_name(payload.file_name),
-                "size_bytes": payload.size_bytes,
-                "sha256": payload.sha256,
-                "status": "pending",
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
+        if not existing_row or existing_row.get("status") != "pending":
+            repo.create(
+                {
+                    "id": evidence_id,
+                    "user_id": uid,
+                    "incident_id": payload.incident_id,
+                    "kind": payload.kind,
+                    "s3_bucket": storage.bucket,
+                    "object_key": object_key,
+                    "content_type": payload.content_type,
+                    "file_name": _safe_name(payload.file_name),
+                    "size_bytes": payload.size_bytes,
+                    "sha256": payload.sha256,
+                    "status": "pending",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
     except Exception as err:
         raise to_http_error(err, "prepare evidence upload")
 

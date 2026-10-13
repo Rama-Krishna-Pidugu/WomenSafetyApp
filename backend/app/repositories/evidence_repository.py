@@ -44,6 +44,21 @@ class EvidenceRepository:
         )
         return result.data[0] if result.data else None
 
+    def find_pending(self, user_id: str, incident_id: str, sha256: str) -> Optional[Dict[str, Any]]:
+        result = (
+            get_client()
+            .table(TABLE)
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("incident_id", incident_id)
+            .eq("sha256", sha256)
+            .eq("status", "pending")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        return result.data[0] if result.data else None
+
     def list_for_incident(self, user_id: str, incident_id: str) -> List[Dict[str, Any]]:
         result = (
             get_client()

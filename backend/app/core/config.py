@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     AWS_REGION: Optional[str] = None
     AWS_ACCESS_KEY_ID: Optional[str] = None
     AWS_SECRET_ACCESS_KEY: Optional[str] = None
+    AWS_SESSION_TOKEN: Optional[str] = None
     S3_PRESIGN_EXPIRES_SECONDS: int = 900
     # Optional SSE-KMS: when set, uploads use ServerSideEncryption=aws:kms with this CMK (id/ARN/alias).
     S3_KMS_KEY_ID: Optional[str] = None
