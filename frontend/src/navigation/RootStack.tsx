@@ -152,15 +152,11 @@ function markPermissionsWalkthroughDone(): void {
  * first so an SOS can only be switched off by them. If the check itself fails
  * (offline) we let them through rather than lock them out of safety features.
  */
-async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment") => void }) {
-  try {
-    const { faces } = await faceRepository.getTrustedFaces();
-    navigation.replace(faces.length === 0 ? "FaceEnrollment" : "Home");
-  } catch (err) {
-    console.warn("Face enrolment check failed, continuing to Home:", err);
-    navigation.replace("Home");
-  }
+
+async function enterApp(navigation: { replace: (name: "Home") => void }) {
+  navigation.replace("Home");
 }
+
 
 function SplashRouteScreen({ navigation }: P<"Splash">) {
   // Restore a saved session (password session in AsyncStorage, or a Firebase phone-auth user) so the
@@ -534,7 +530,6 @@ function MyRecordingsRouteScreen({ navigation }: P<"MyRecordings">) {
 function PrivacyFaceGateRouteScreen({ navigation }: P<"PrivacyFaceGate">) {
   return (
     <FaceVerificationScreen
-      requireSelf
       onVerified={() => {
         navigation.goBack();
         void runVerifiedAction();
@@ -601,20 +596,17 @@ function FaceEnrollmentRouteScreen({ navigation }: P<"FaceEnrollment">) {
   return <FaceEnrollmentScreen onEnrolled={() => navigation.replace("Home")} />;
 }
 
+
 function FaceRegistrationRouteScreen({
   navigation,
 }: P<"FaceRegistration">) {
   return (
     <FaceRegistrationScreen
       onDone={() => navigation.goBack()}
-      onRequireVerify={(proceed) => {
-        // Seeing the registered list is free; adding a person needs the owner's own face first.
-        setVerifiedAction(async () => proceed());
-        navigation.navigate("PrivacyFaceGate");
-      }}
     />
   );
 }
+
 
 function ReportRouteScreen({ navigation }: P<"Report">) {
   return (
