@@ -10,6 +10,7 @@ from app.services.face.face_service import FaceQualityError, face_service
 from app.core.security import client_ip
 from app.services.system_log import MODULE_FACE, log_event
 
+
 SELF_RELATIONSHIP = "self"
 SELF_VERIFIED_EVENT = "FACE_SELF_VERIFIED"
 SELF_VERIFY_WINDOW = timedelta(minutes=5)
@@ -146,25 +147,23 @@ async def register_face(
             detail="Supabase is not configured.",
         )
 
+
     relationship = (relationship or "").strip()
-    try:
-        existing = supabase.table("trusted_faces").select("id,relationship").eq("user_id", firebase_uid).execute().data or []
-        has_self = any(_is_self(f.get("relationship")) for f in existing)
-        if _is_self(relationship):
-            # "Self" is the account owner's own face: one per account. An account that has trusted faces
-            # but no Self face (created before enrolment was compulsory) may enrol it once, with nothing
-            # to verify against.
-            if has_self:
-                _log("FACE_REGISTER_REFUSED", firebase_uid, request, "WARNING", reason="self_exists")
-                raise HTTPException(status_code=403, detail="Your own face is already registered.")
-        elif has_self and not _verified_self_recently(firebase_uid):
-            _log("FACE_REGISTER_REFUSED", firebase_uid, request, "WARNING", reason="self_verification_required")
-            raise HTTPException(
-                status_code=403,
-                detail="Verify your own face first, then add a trusted person.",
-            )
-    except HTTPException:
-        raise
+    name = (name or "").strip()
+
+    if not name or not relationship:
+        raise HTTPException(
+            status_code=400,
+            detail="Name and relationship are required.",
+        )
+
+    supabase = get_supabase()
+    if supabase is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase is not configured.",
+        )
+
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Failed to check existing faces.") from exc
 
@@ -255,31 +254,6 @@ async def delete_trusted_face(
             detail="Supabase is not configured.",
         )
 
-    try:
-        existing = supabase.table("trusted_faces").select("id,relationship").eq("user_id", firebase_uid).execute().data or []
-        if any(_is_self(f.get("relationship")) for f in existing) and not _verified_self_recently(firebase_uid):
-            _log("FACE_DELETE_REFUSED", firebase_uid, request, "WARNING", reason="self_verification_required")
-            raise HTTPException(status_code=403, detail="Verify your own face first, then remove a trusted face.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail="Failed to check existing faces.") from exc
-
-    try:
-        result = (
-            supabase
-            .table("trusted_faces")
-            .delete()
-            .eq("id", face_id)
-            .eq("user_id", firebase_uid)
-            .execute()
-        )
-    except Exception as exc:
-        _log("FACE_DELETE_FAILED", firebase_uid, request, "ERROR")
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to delete trusted face.",
-        ) from exc
 
     if not result.data:
         raise HTTPException(
@@ -499,42 +473,93 @@ async def verify_face(
     }
 
 
+
 def _verify_sos_stop(uid: str, request: Request, probe_embedding, faces: list) -> dict:
-    self_faces = [f for f in faces if _is_self(f.get("relationship")) and f.get("embedding")]
-    if not self_faces:
+    # Every enrolled face is eligible, regardless of relationship.
+    enrolled_faces = [
+        face for face in faces
+        if face.get("embedding")
+    ]
+
+    if not enrolled_faces:
         return _sos_stop_rejection(
-            uid, request, "no_self_face",
-            "Your own face is not registered, so a face check cannot stop this SOS. Register your face in settings.",
+            uid,
+            request,
+            "no_trusted_faces",
+            "No enrolled trusted faces are available to stop this SOS. "
+            "Register a trusted face in settings.",
         )
 
-    scored = [(s, f) for f in self_faces if (s := _similarity(probe_embedding, f["embedding"])) is not None]
-    if not scored:
-        return _sos_stop_rejection(uid, request, "no_valid_self_embedding", "Your registered face could not be read. Please re-enrol it.")
-    best_self, self_face = max(scored, key=lambda p: p[0])
-
-    # Non-Self faces are NEVER a way to pass; they only make an ambiguous match stricter.
-    other_sims = [
-        s for f in faces
-        if not _is_self(f.get("relationship")) and f.get("embedding")
-        and (s := _similarity(probe_embedding, f["embedding"])) is not None
+    scored = [
+        (similarity, face)
+        for face in enrolled_faces
+        if (
+            similarity := _similarity(probe_embedding, face["embedding"])
+        ) is not None
     ]
-    best_other = max(other_sims) if other_sims else None
 
-    if best_self < SOS_STOP_THRESHOLD:
-        return _sos_stop_rejection(uid, request, "below_threshold", "This is not the account owner's face. The SOS is still active.", best_self)
-    if best_other is not None and best_self - best_other < SOS_STOP_OTHER_MARGIN:
-        return _sos_stop_rejection(uid, request, "ambiguous_margin", "This face could not be told apart from another person. The SOS is still active.", best_self)
+    if not scored:
+        return _sos_stop_rejection(
+            uid,
+            request,
+            "no_valid_embeddings",
+            "The enrolled faces could not be compared. Please try again.",
+        )
 
-    _log("FACE_VERIFY_MATCH", uid, request, is_self=True, purpose=PURPOSE_SOS_STOP)
-    log_event(MODULE_FACE, SELF_VERIFIED_EVENT, user_id=uid, actor=uid, ip=client_ip(request))
-    log_event(MODULE_FACE, SOS_STOP_VERIFIED_EVENT, user_id=uid, actor=uid, ip=client_ip(request))
+    best_similarity, best_face = max(scored, key=lambda item: item[0])
+
+    # Keep the existing strict SOS threshold, but apply it to ALL
+    # enrolled faces rather than only the face labelled "Self".
+    if best_similarity < SOS_STOP_THRESHOLD:
+        return _sos_stop_rejection(
+            uid,
+            request,
+            "below_threshold",
+            "No enrolled face matched confidently enough. The SOS is still active.",
+            best_similarity,
+        )
+
+    is_self = _is_self(best_face.get("relationship"))
+
+    _log(
+        "FACE_VERIFY_MATCH",
+        uid,
+        request,
+        is_self=is_self,
+        purpose=PURPOSE_SOS_STOP,
+        face_id=str(best_face.get("id")),
+    )
+
+    # Only record owner verification if the actual match is Self.
+    if is_self:
+        log_event(
+            MODULE_FACE,
+            SELF_VERIFIED_EVENT,
+            user_id=uid,
+            actor=uid,
+            ip=client_ip(request),
+        )
+
+    log_event(
+        MODULE_FACE,
+        SOS_STOP_VERIFIED_EVENT,
+        user_id=uid,
+        actor=uid,
+        ip=client_ip(request),
+    )
+
     return {
         "success": True,
         "verified": True,
         "purpose": PURPOSE_SOS_STOP,
-        "similarity": best_self,
+        "similarity": best_similarity,
         "threshold": SOS_STOP_THRESHOLD,
-        "match": {"id": self_face["id"], "name": self_face["name"], "relationship": self_face["relationship"]},
+        "match": {
+            "id": best_face["id"],
+            "name": best_face["name"],
+            "relationship": best_face["relationship"],
+        },
         "mismatch_capture_requested": False,
         "consecutive_rejections": 0,
     }
+
