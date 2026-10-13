@@ -37,12 +37,11 @@ interface Props {
    * registered face, the screen hands the "continue" step to this callback, which runs the face
    * check and then calls `proceed`. Browsing the list never needs it.
    */
-  onRequireVerify?: (proceed: () => void) => void;
 }
 
 type RegistrationStep = "list" | "camera";
 
-export function FaceRegistrationScreen({ onDone, onRequireVerify }: Props) {
+export function FaceRegistrationScreen({ onDone }: Props) {
   const [faces, setFaces] = useState<TrustedFace[]>([]);
   const [loading, setLoading] = useState(true);
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -85,10 +84,6 @@ export function FaceRegistrationScreen({ onDone, onRequireVerify }: Props) {
   const ownerHasFace = faces.some((f) => (f.relationship ?? "").trim().toLowerCase() === "self");
 
   const handleAddFace = () => {
-    if (ownerHasFace && onRequireVerify) {
-      onRequireVerify(() => void startAddFace());
-      return;
-    }
     void startAddFace();
   };
 

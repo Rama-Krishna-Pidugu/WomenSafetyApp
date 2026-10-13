@@ -1,17 +1,15 @@
+
 from __future__ import annotations
 
-import io
 from pathlib import Path
 from typing import Any
 
-try:
-    import cv2
-    import numpy as np
-except ImportError:
-    cv2 = None
-    np = None
+import cv2
+import numpy as np
 
 
+class FaceQualityError(ValueError):
+    """The uploaded face image could not be used for matching."""
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
@@ -29,46 +27,6 @@ YUNET_MODEL_PATH = (
 )
 
 FACE_MATCH_THRESHOLD = 0.40
-
-# Image quality gates (applied on the image downscaled to at most 1024 px).
-MIN_FACE_PX = 80  # shortest side of the detected face box
-MIN_SHARPNESS = 30.0  # variance of the Laplacian of the 112x112 grey face crop
-MIN_BRIGHTNESS = 45.0  # mean grey level of the face crop (0-255)
-MAX_BRIGHTNESS = 215.0
-STRICT_SECOND_FACE_RATIO = 0.10  # SOS-stop: even a small second face in frame is refused
-SECOND_FACE_RATIO = 0.35  # a second face this big (area vs the largest) means "more than one person"
-
-
-class FaceQualityError(ValueError):
-    """The photo is unusable for matching; the message is shown to the user as is."""
-
-
-def assess_quality(
-    face_sizes: list[tuple[float, float]],
-    sharpness: float,
-    brightness: float,
-    second_face_ratio: float = SECOND_FACE_RATIO,
-) -> None:
-    """Raise FaceQualityError with user guidance unless the largest face is usable.
-
-    face_sizes: (width, height) of every detected face box, any order.
-    """
-    areas = sorted((w * h for w, h in face_sizes), reverse=True)
-    if not areas:
-        raise FaceQualityError(
-            "No face detected in the photo. Please ensure your face is well-lit, centered, and facing the camera directly."
-        )
-    if len(areas) > 1 and areas[1] >= second_face_ratio * areas[0]:
-        raise FaceQualityError("More than one face is visible. Please make sure only one person is in the photo.")
-    largest = max(face_sizes, key=lambda s: s[0] * s[1])
-    if min(largest) < MIN_FACE_PX:
-        raise FaceQualityError("Your face is too small or too far away. Move closer so your face fills the frame.")
-    if brightness < MIN_BRIGHTNESS:
-        raise FaceQualityError("The photo is too dark. Move to a brighter place and try again.")
-    if brightness > MAX_BRIGHTNESS:
-        raise FaceQualityError("The photo is too bright or washed out. Avoid strong light directly on your face.")
-    if sharpness < MIN_SHARPNESS:
-        raise FaceQualityError("The photo is blurry. Hold the phone steady and try again.")
 
 
 class FaceService:
@@ -91,38 +49,34 @@ class FaceService:
     """
 
     def __init__(self) -> None:
-        self.detector = None
-        self.recognizer = None
-
-        if cv2 is None:
-            print("[FaceService] OpenCV (cv2) not available - face recognition disabled in dev mode")
-            return
-
-        if not SFACE_MODEL_PATH.exists() or not YUNET_MODEL_PATH.exists():
-            print("[FaceService] Model files not found - face recognition disabled in dev mode")
-            return
-
-        try:
-            # YuNet face detector
-            self.detector = cv2.FaceDetectorYN.create(
-                str(YUNET_MODEL_PATH),
-                "",
-                (320, 320),
-                0.5,
-                0.3,
-                5000,
+        if not SFACE_MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"SFace model not found at: {SFACE_MODEL_PATH}"
             )
 
-            # OpenCV's native SFace recognizer
-            self.recognizer = cv2.FaceRecognizerSF.create(
-                str(SFACE_MODEL_PATH),
-                "",
+        if not YUNET_MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"YuNet model not found at: {YUNET_MODEL_PATH}"
             )
 
-            print("[FaceService] YuNet loaded")
-            print("[FaceService] SFace loaded")
-        except Exception as e:
-            print(f"[FaceService] Model init error: {e}")
+        # YuNet face detector
+        self.detector = cv2.FaceDetectorYN.create(
+            str(YUNET_MODEL_PATH),
+            "",
+            (320, 320),
+            0.5,
+            0.3,
+            5000,
+        )
+
+        # OpenCV's native SFace recognizer
+        self.recognizer = cv2.FaceRecognizerSF.create(
+            str(SFACE_MODEL_PATH),
+            "",
+        )
+
+        print("[FaceService] YuNet loaded")
+        print("[FaceService] SFace loaded")
 
     # -----------------------------------------------------------------------
     # Image decoding
@@ -133,12 +87,20 @@ class FaceService:
         if not image_bytes:
             raise ValueError("Uploaded image is empty.")
 
-        array = np.frombuffer(image_bytes, dtype=np.uint8)
+        array = np.frombuffer(
+            image_bytes,
+            dtype=np.uint8,
+        )
 
-        image = cv2.imdecode(array, cv2.IMREAD_COLOR)
+        image = cv2.imdecode(
+            array,
+            cv2.IMREAD_COLOR,
+        )
 
         if image is None:
-            raise ValueError("Unable to decode uploaded image.")
+            raise ValueError(
+                "Unable to decode uploaded image."
+            )
 
         return image
 
@@ -149,74 +111,32 @@ class FaceService:
     def _detect_face(
         self,
         image: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray, list]:
-        """
-        Detect the most prominent face in an image.
-        Supports multi-orientation rotation fallback for mobile camera photos.
-        Returns (image, best_face_data, all_faces_found_in_that_orientation).
-        """
-        if self.detector is None or self.recognizer is None:
-            raise ValueError("Face recognition engine is not initialized on the server.")
+    ) -> np.ndarray:
+        height, width = image.shape[:2]
 
-        # Scale down large mobile images to max 1024px for YuNet accuracy & performance
-        h, w = image.shape[:2]
-        max_dim = 1024
-        if max(h, w) > max_dim:
-            scale = max_dim / float(max(h, w))
-            image = cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        self.detector.setInputSize(
+            (width, height)
+        )
 
-        # Try natural orientation first, then 90-degree rotations for mobile camera EXIF orientation differences
-        orientations = [
-            (image, 0),
-            (cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE), 90),
-            (cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE), 270),
-            (cv2.rotate(image, cv2.ROTATE_180), 180),
-        ]
+        _, faces = self.detector.detect(image)
 
-        best_face = None
-        best_image = image
-        best_score = -1.0
-        best_all: list = []
-
-        for current_img, _ in orientations:
-            cur_h, cur_w = current_img.shape[:2]
-            self.detector.setInputSize((cur_w, cur_h))
-            _, faces = self.detector.detect(current_img)
-
-            if faces is not None and len(faces) > 0:
-                # Find face with largest area * confidence score
-                candidate = max(
-                    faces,
-                    key=lambda f: float(f[2] * f[3]) * float(f[-1] if len(f) > 4 else 1.0),
-                )
-                score = float(candidate[2] * candidate[3])
-                if score > best_score:
-                    best_score = score
-                    best_face = candidate
-                    best_image = current_img
-                    best_all = list(faces)
-                # If high-confidence face found, break early
-                break
-
-        if best_face is None:
-            raise FaceQualityError(
-                "No face detected in the photo. Please ensure your face is well-lit, centered, and facing the camera directly."
+        if faces is None or len(faces) == 0:
+            raise ValueError(
+                "No face detected in the uploaded image."
             )
 
-        return best_image, best_face, best_all
+        # Select the largest detected face.
+        #
+        # YuNet returns:
+        # [x, y, width, height, landmarks..., score]
+        best_face = max(
+            faces,
+            key=lambda face: float(
+                face[2] * face[3]
+            ),
+        )
 
-    @staticmethod
-    def _check_quality(image: np.ndarray, face: np.ndarray, all_faces: list, second_face_ratio: float = SECOND_FACE_RATIO) -> None:
-        x, y, w, h = [int(v) for v in face[:4]]
-        ih, iw = image.shape[:2]
-        x0, y0 = max(x, 0), max(y, 0)
-        crop = image[y0:min(y + h, ih), x0:min(x + w, iw)]
-        if crop.size == 0:
-            raise FaceQualityError("No face detected in the photo. Please face the camera directly.")
-        grey = cv2.cvtColor(cv2.resize(crop, (112, 112), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-        sharpness = float(cv2.Laplacian(grey, cv2.CV_64F).var())
-        brightness = float(grey.mean())
-        assess_quality([(float(f[2]), float(f[3])) for f in all_faces], sharpness, brightness, second_face_ratio)
+        return best_face
 
     # -----------------------------------------------------------------------
     # Embedding generation
@@ -230,16 +150,15 @@ class FaceService:
         """
         Generate an SFace embedding from an uploaded image.
 
-        Uses OpenCV's official YuNet + SFace alignment pipeline.
+        Uses OpenCV's YuNet detection and SFace alignment pipeline.
+        No special strict mode or additional image-quality gate is applied.
         """
 
         image = self._decode_image(image_bytes)
 
-        image, face, all_faces = self._detect_face(image)
+        face = self._detect_face(image)
 
-        self._check_quality(image, face, all_faces, STRICT_SECOND_FACE_RATIO if strict else SECOND_FACE_RATIO)
-
-        # OpenCV performs the required face alignment internally.
+        # Align the detected face using SFace.
         aligned_face = self.recognizer.alignCrop(
             image,
             face,
@@ -259,7 +178,7 @@ class FaceService:
                 "SFace returned an empty embedding."
             )
 
-        # Normalize the embedding so cosine similarity is stable.
+        # Normalize the embedding for stable cosine similarity.
         norm = np.linalg.norm(embedding)
 
         if norm == 0:
@@ -269,7 +188,9 @@ class FaceService:
 
         embedding = embedding / norm
 
-        return embedding.astype(np.float32).tolist()
+        return embedding.astype(
+            np.float32
+        ).tolist()
 
     # -----------------------------------------------------------------------
     # Similarity
@@ -324,7 +245,7 @@ class FaceService:
         threshold: float = FACE_MATCH_THRESHOLD,
     ) -> dict[str, Any]:
         """
-        Compare a probe embedding against a registered embedding.
+        Compare a captured face embedding against a registered embedding.
         """
 
         similarity = self.cosine_similarity(

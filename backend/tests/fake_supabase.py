@@ -14,6 +14,7 @@ UNIQUE = {
     "journey_events": [("user_id", "client_event_id")],
     "behavior_events": [("user_id", "client_event_id")],
     "tracking_links": [("code",)],
+    "simulated_risk_zones": [("id",)],
 }
 UUID_PK = {
     "incident_timeline_events", "incident_locations", "incident_evidence",

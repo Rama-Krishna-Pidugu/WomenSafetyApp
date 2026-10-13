@@ -158,4 +158,44 @@ describe('Module 11: riskApi Client', () => {
     });
     expect(res.cells).toHaveLength(1);
   });
+
+  it('calls GET /api/v1/risk/simulated-zones and parses synthetic benchmark response', async () => {
+    const mockSim = {
+      zones: [
+        {
+          id: 'sim-bengaluru-east',
+          region_name: 'Bengaluru East',
+          is_simulated: true,
+          source: 'Women Safety Project (Simulated Benchmark)',
+          boundary_type: 'APPROXIMATE_BOUNDING_BOX',
+          is_approximate_boundary: true,
+          disclaimer: 'SIMULATION DATA — NOT VERIFIED CRIME STATISTICS',
+          boundary_limitation_note: 'Approximate demonstration bounds',
+          center_lat: 12.9716,
+          center_lng: 77.6412,
+          bounds: { south: 12.93, west: 77.60, north: 13.01, east: 77.68 },
+          total_incidents: 476,
+          avg_severity: 3.47,
+          dominant_crime_type: 'Harassment',
+          risk_score: 48.6,
+          risk_level: 'MEDIUM',
+        },
+      ],
+      count: 1,
+      is_simulated: true,
+      disclaimer: 'SIMULATION DATA — NOT VERIFIED CRIME STATISTICS',
+      boundary_source_limitation: 'Official municipal polygon boundaries not in source dataset',
+    };
+    mockGet.mockResolvedValueOnce({ data: mockSim });
+
+    const res = await riskApi.simulatedZones(12.9716, 77.6412, 50.0);
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/risk/simulated-zones', {
+      params: { lat: 12.9716, lng: 77.6412, radius_km: 50.0 },
+    });
+    expect(res.is_simulated).toBe(true);
+    expect(res.disclaimer).toBe('SIMULATION DATA — NOT VERIFIED CRIME STATISTICS');
+    expect(res.zones).toHaveLength(1);
+    expect(res.zones[0].is_simulated).toBe(true);
+    expect(res.zones[0].is_approximate_boundary).toBe(true);
+  });
 });

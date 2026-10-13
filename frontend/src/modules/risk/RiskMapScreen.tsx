@@ -38,6 +38,7 @@ import {
   type RiskZones,
   type RiskPrediction,
   type NearbyIncident,
+  type SimulatedRiskZone,
 } from './riskApi';
 import {
   RiskBadge,
@@ -86,6 +87,9 @@ export function RiskMapScreen({
   const [zonesData, setZonesData] = useState<RiskZones | null>(null);
   const [prediction, setPrediction] = useState<RiskPrediction | null>(null);
   const [nearbyIncidents, setNearbyIncidents] = useState<NearbyIncident[]>([]);
+  const [simulatedZones, setSimulatedZones] = useState<SimulatedRiskZone[]>([]);
+  const [showSimulationOverlay, setShowSimulationOverlay] = useState<boolean>(true);
+  const [selectedSimulatedZone, setSelectedSimulatedZone] = useState<SimulatedRiskZone | null>(null);
   const [selectedCell, setSelectedCell] = useState<RiskCell | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -127,15 +131,17 @@ export function RiskMapScreen({
   const loadRiskData = async (coords: { lat: number; lng: number }, w: When) => {
     try {
       const evalDate = whenToDate(w);
-      const [zonesRes, predRes, incidentsRes] = await Promise.all([
+      const [zonesRes, predRes, incidentsRes, simRes] = await Promise.all([
         riskApi.zones(coords.lat, coords.lng, 3.0, evalDate).catch(() => null),
         riskApi.predict(coords.lat, coords.lng, 2.0, evalDate).catch(() => null),
         riskApi.getNearbyIncidents(coords.lat, coords.lng, 3.0, 15).catch(() => []),
+        riskApi.simulatedZones(coords.lat, coords.lng, 100.0).catch(() => ({ zones: [] })),
       ]);
 
       setZonesData(zonesRes);
       setPrediction(predRes);
       setNearbyIncidents(incidentsRes);
+      setSimulatedZones(simRes?.zones || []);
     } catch {
       setError('Could not load risk prediction. Check connection and try again.');
     } finally {
@@ -174,6 +180,7 @@ export function RiskMapScreen({
   const handleSelectLocation = async (coords: { lat: number; lng: number }) => {
     setSelectedCoords(coords);
     setSelectedCell(null);
+    setSelectedSimulatedZone(null);
     setAddress(`${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`);
     setLoading(true);
     await loadRiskData(coords, when);
@@ -182,6 +189,7 @@ export function RiskMapScreen({
   const handleSelectCell = (cellId: string) => {
     const cell = zonesData?.cells?.find((c) => c.id === cellId) || null;
     setSelectedCell(cell);
+    setSelectedSimulatedZone(null);
     if (cell) {
       setSelectedCoords({ lat: cell.lat, lng: cell.lng });
     }
@@ -243,16 +251,42 @@ export function RiskMapScreen({
             {WHEN_LABEL[w]}
           </Chip>
         ))}
+        <Chip
+          testID="toggle-simulation-overlay"
+          active={showSimulationOverlay}
+          onPress={() => setShowSimulationOverlay(!showSimulationOverlay)}
+        >
+          {showSimulationOverlay ? '🧪 Simulation Active' : '🧪 Simulation Off'}
+        </Chip>
       </View>
 
       {/* 3. INTERACTIVE LEAFLET HEATMAP */}
       <View style={styles.mapContainer}>
+        {showSimulationOverlay && (
+          <View style={styles.persistentSimulationBanner} testID="simulation-disclaimer-banner">
+            <AlertTriangle size={13} color="#ffffff" />
+            <Text style={styles.persistentSimulationText}>
+              SIMULATION DATA — NOT VERIFIED CRIME STATISTICS
+            </Text>
+          </View>
+        )}
+
         {center ? (
           <RiskHeatMap
             center={center}
             cells={cells}
             selectedPoint={selectedCoords}
+            simulatedZones={simulatedZones}
+            showSimulated={showSimulationOverlay}
             onSelect={handleSelectCell}
+            onSelectSimulatedZone={(id) => {
+              const z = simulatedZones.find((item) => item.id === id);
+              setSelectedSimulatedZone(z || null);
+              setSelectedCell(null);
+              if (z) {
+                setSelectedCoords({ lat: z.center_lat, lng: z.center_lng });
+              }
+            }}
             onSelectLocation={handleSelectLocation}
           />
         ) : null}
@@ -290,7 +324,51 @@ export function RiskMapScreen({
         contentContainerStyle={styles.bottomScrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* A. PREDICTION SUMMARY CARD */}
+        {/* A. SIMULATED BENCHMARK ZONE CARD (WHEN SELECTED) */}
+        {selectedSimulatedZone && (
+          <Card style={styles.simulatedCard} testID="simulated-zone-details">
+            <View style={styles.simulatedHeader}>
+              <View style={styles.simulatedBadgeWrap}>
+                <Text style={styles.simulatedTag}>SIMULATION BENCHMARK</Text>
+                <Text style={styles.approxTag}>APPROXIMATE BOUNDS</Text>
+              </View>
+              <TouchableOpacity onPress={() => setSelectedSimulatedZone(null)}>
+                <Text style={styles.closeSimText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.simulatedRegionTitle}>{selectedSimulatedZone.region_name}</Text>
+            <Text style={styles.simulatedDisclaimerText}>
+              SIMULATION DATA — NOT VERIFIED CRIME STATISTICS
+            </Text>
+            <Text style={styles.simulatedLimitationText}>
+              {selectedSimulatedZone.boundary_limitation_note}
+            </Text>
+
+            <View style={styles.simulatedStatsGrid}>
+              <View style={styles.simulatedStatItem}>
+                <Text style={styles.simulatedStatNum}>{selectedSimulatedZone.total_incidents}</Text>
+                <Text style={styles.simulatedStatLabel}>Simulated Records</Text>
+              </View>
+              <View style={styles.simulatedStatItem}>
+                <Text style={styles.simulatedStatNum}>{selectedSimulatedZone.avg_severity} / 5</Text>
+                <Text style={styles.simulatedStatLabel}>Avg Severity</Text>
+              </View>
+              <View style={styles.simulatedStatItem}>
+                <Text style={styles.simulatedStatNum}>{selectedSimulatedZone.dominant_crime_type || 'General'}</Text>
+                <Text style={styles.simulatedStatLabel}>Dominant Pattern</Text>
+              </View>
+            </View>
+
+            <View style={styles.simulatedFooter}>
+              <Text style={styles.simulatedSourceText}>
+                Source Attribution: {selectedSimulatedZone.source}
+              </Text>
+            </View>
+          </Card>
+        )}
+
+        {/* B. PREDICTION SUMMARY CARD */}
         <Card style={styles.summaryCard}>
           <View style={styles.summaryHeader}>
             <View>
@@ -820,5 +898,117 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.mutedForeground,
     lineHeight: 15,
+  },
+  persistentSimulationBanner: {
+    position: 'absolute',
+    top: 10,
+    left: 12,
+    right: 12,
+    backgroundColor: '#b91c1c',
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: radii.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    zIndex: 20,
+    elevation: 4,
+  },
+  persistentSimulationText: {
+    color: '#ffffff',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+  },
+  simulatedCard: {
+    marginHorizontal: 16,
+    marginBottom: 14,
+    padding: 14,
+    backgroundColor: colors.card,
+    borderWidth: 1.5,
+    borderColor: '#f59e0b',
+    borderStyle: 'dashed',
+    gap: 8,
+  },
+  simulatedHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  simulatedBadgeWrap: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  simulatedTag: {
+    backgroundColor: 'rgba(245, 158, 11, 0.2)',
+    color: '#f59e0b',
+    fontSize: 10,
+    fontWeight: '700',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  approxTag: {
+    backgroundColor: 'rgba(148, 163, 184, 0.2)',
+    color: colors.mutedForeground,
+    fontSize: 10,
+    fontWeight: '600',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  closeSimText: {
+    color: colors.mutedForeground,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  simulatedRegionTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: colors.foreground,
+  },
+  simulatedDisclaimerText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ef4444',
+  },
+  simulatedLimitationText: {
+    fontSize: 11,
+    color: colors.mutedForeground,
+    lineHeight: 15,
+  },
+  simulatedStatsGrid: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    borderRadius: 8,
+    padding: 10,
+    marginTop: 4,
+    justifyContent: 'space-around',
+  },
+  simulatedStatItem: {
+    alignItems: 'center',
+  },
+  simulatedStatNum: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.foreground,
+  },
+  simulatedStatLabel: {
+    fontSize: 10,
+    color: colors.mutedForeground,
+    marginTop: 2,
+  },
+  simulatedFooter: {
+    marginTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingTop: 6,
+  },
+  simulatedSourceText: {
+    fontSize: 10,
+    color: colors.mutedForeground,
+    fontStyle: 'italic',
   },
 });

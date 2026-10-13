@@ -48,3 +48,36 @@ class RiskPredictionResponse(BaseModel):
     signals: Dict[str, int]
     data_freshness: str
     categories_reference: Dict[str, Any]
+
+
+class SimulatedRiskZoneItem(BaseModel):
+    id: str
+    region_name: str
+    is_simulated: bool = True
+    source: str
+    boundary_type: str
+    is_approximate_boundary: bool = True
+    disclaimer: str
+    boundary_limitation_note: str
+    center_lat: float
+    center_lng: float
+    bounds: Dict[str, float]
+    total_incidents: int
+    avg_severity: float
+    dominant_crime_type: Optional[str] = None
+    crime_breakdown: Dict[str, int] = Field(default_factory=dict)
+    source_breakdown: Dict[str, int] = Field(default_factory=dict)
+    mean_population_density: Optional[float] = None
+    mean_socio_econ_index: Optional[float] = None
+    risk_score: float
+    risk_level: RiskLevelType
+    reasons: List[str] = Field(default_factory=list)
+
+
+class SimulatedRiskZonesResponse(BaseModel):
+    zones: List[SimulatedRiskZoneItem]
+    count: int
+    is_simulated: bool = True
+    disclaimer: str
+    boundary_source_limitation: str
+

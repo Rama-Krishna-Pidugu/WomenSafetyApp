@@ -23,6 +23,39 @@ export interface RiskCell {
   signals: { incidents: number; reports: number; behavior: number };
 }
 
+export interface SimulatedRiskZone {
+  id: string;
+  region_name: string;
+  is_simulated: boolean;
+  source: string;
+  boundary_type: string;
+  is_approximate_boundary: boolean;
+  disclaimer: string;
+  boundary_limitation_note: string;
+  center_lat: number;
+  center_lng: number;
+  bounds: { south: number; west: number; north: number; east: number };
+  total_incidents: number;
+  avg_severity: number;
+  dominant_crime_type?: string;
+  crime_breakdown?: Record<string, number>;
+  source_breakdown?: Record<string, number>;
+  mean_population_density?: number;
+  mean_socio_econ_index?: number;
+  risk_score: number;
+  risk_level: RiskLevel;
+  reasons?: string[];
+  distance_km?: number;
+}
+
+export interface SimulatedRiskZonesResponse {
+  zones: SimulatedRiskZone[];
+  count: number;
+  is_simulated: boolean;
+  disclaimer: string;
+  boundary_source_limitation: string;
+}
+
 export interface RiskZones {
   cells: RiskCell[];
   count: number;
@@ -33,6 +66,7 @@ export interface RiskZones {
   method: string;
   sources_used?: string[];
   sources_unavailable: string[];
+  simulated_zones?: SimulatedRiskZone[];
 }
 
 export interface RiskScore {
@@ -142,5 +176,12 @@ export const riskApi = {
       params: { lat, lng, radius_km: radiusKm, limit },
     });
     return res.data?.incidents || [];
+  },
+
+  async simulatedZones(lat: number, lng: number, radiusKm = 50.0): Promise<SimulatedRiskZonesResponse> {
+    const res = await apiClient.get('/api/v1/risk/simulated-zones', {
+      params: { lat, lng, radius_km: radiusKm },
+    });
+    return res.data;
   },
 };
