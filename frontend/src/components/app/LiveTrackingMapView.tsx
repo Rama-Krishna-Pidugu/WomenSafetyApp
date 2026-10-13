@@ -268,7 +268,6 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
   </style>
 </head>
 <body>
-  <div class="map-badge"><span class="blue-dot-icon"></span> ${isFamilyView ? "Family Member Location" : "My Current Location"}</div>
   <div id="map"></div>
   <script>
     var map = L.map('map', { zoomControl: false, attributionControl: false }).setView([${userLocation.lat}, ${userLocation.lng}], 15);
@@ -289,12 +288,12 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
       }).addTo(map);
     });
 
-    // Accuracy aura around the user's position
+    // Subtle accuracy aura around the user's position
     var userAccuracyCircle = L.circle([${userLocation.lat}, ${userLocation.lng}], {
-      color: '#2563EB',
+      color: '#3B82F6',
       fillColor: '#3B82F6',
-      fillOpacity: 0.15,
-      weight: 1.5,
+      fillOpacity: 0.06,
+      weight: 1,
       radius: 120
     }).addTo(map);
 
@@ -375,9 +374,9 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
         geofenceCircle = L.circle(userMarker.getLatLng(), {
           color: '#6366F1',
           fillColor: '#6366F1',
-          fillOpacity: 0.12,
-          weight: 2,
-          dashArray: '4, 6',
+          fillOpacity: 0.04,
+          weight: 1.2,
+          dashArray: '3, 5',
           radius: radius
         }).addTo(map);
       }

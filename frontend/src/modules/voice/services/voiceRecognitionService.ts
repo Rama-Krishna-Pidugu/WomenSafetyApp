@@ -84,7 +84,7 @@ export class VoiceRecognitionService {
           this.updateState('ERROR');
           this.notifyError(data.message || 'Speech recognition encountered an error.');
         } else if (st === 'STOPPED' || st === 'IDLE') {
-          if (!this.sosPaused && !this.isContinuousMonitoring) {
+          if (!this.sosPaused && !this.isContinuousMonitoring && !isVoiceJourneyActive()) {
             this.updateState('IDLE');
           }
         }
@@ -208,6 +208,15 @@ export class VoiceRecognitionService {
 
       const endSub = ExpoSpeechRecognitionModule.addListener('end', () => {
         logger.info('SpeechRecognition event: end');
+        // Do not reset state to IDLE when continuous monitoring is active during a journey
+        if (this.isContinuousMonitoring || isVoiceJourneyActive()) {
+          logger.info('[VoiceRecognitionService] SpeechRecognition end event ignored in continuous journey mode.');
+          if (Platform.OS !== 'android') {
+            this.scheduleAutoRestart(300);
+          }
+          return;
+        }
+
         if (this.recognizedText || this.partialText) {
           this.updateState('SUCCESS');
         } else {

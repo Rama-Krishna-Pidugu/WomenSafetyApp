@@ -24,7 +24,6 @@ import {
   Clock,
   MapPin,
   PhoneCall,
-  Map,
   Share2,
 } from "lucide-react-native";
 import * as Location from "expo-location";
@@ -47,7 +46,6 @@ export type HomeState = "default" | "monitoring" | "caution" | "loading";
 const QUICK_ACTIONS = [
   { label: "Safe Route", icon: RouteIcon },
   { label: "Risk Zones", icon: AlertTriangle },
-  { label: "Live Map", icon: Map },
   { label: "Share Live", icon: Share2 },
   { label: "Nearby Help", icon: ShieldCheck },
   { label: "AI Assistant", icon: Sparkles },
@@ -543,10 +541,15 @@ const styles = StyleSheet.create({
   safetyModeTitle: { fontSize: 16, fontWeight: "600", color: colors.foreground },
   safetyModeSub: { fontSize: 13, color: colors.mutedForeground },
   section: { marginBottom: 24 },
-  actionsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  actionsGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: 12,
+  },
   actionItem: {
-    width: "31%",
-    height: 92,
+    width: "31.2%",
+    height: 94,
     backgroundColor: colors.background,
     borderWidth: 1,
     borderColor: colors.border,
