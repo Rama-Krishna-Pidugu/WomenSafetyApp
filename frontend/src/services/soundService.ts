@@ -17,14 +17,15 @@ const RINGTONE_ASSETS: Record<string, any> = {
 // User-provided authentic audio recording (from women.jpeg, packaged as MP3 audio)
 const WOMEN_RECORDING_ASSET = require("../../assets/fakecall/women.mp3");
 
-// Voice conversation asset mapping (locally bundled)
+// Every fake caller plays the same recorded voice, whatever the caller name or preset, so the audio
+// is identical on every call.
 const VOICE_ASSETS: Record<string, any> = {
   mom: WOMEN_RECORDING_ASSET,
   friend: WOMEN_RECORDING_ASSET,
   women: WOMEN_RECORDING_ASSET,
-  dad: require("../../assets/fakecall/fc_voice_dad.wav"),
-  police: require("../../assets/fakecall/fc_voice_police.wav"),
-  boss: require("../../assets/fakecall/fc_voice_boss.wav"),
+  dad: WOMEN_RECORDING_ASSET,
+  police: WOMEN_RECORDING_ASSET,
+  boss: WOMEN_RECORDING_ASSET,
 };
 
 // Required human conversation recordings definition
