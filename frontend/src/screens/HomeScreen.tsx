@@ -45,17 +45,34 @@ import { getActiveIncidentId, type SOSTriggerSource } from "../services/sosOrche
 export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
 const QUICK_ACTIONS = [
-  { label: "Safe Route", icon: RouteIcon },
-  { label: "Risk Zones", icon: AlertTriangle },
-  { label: "Live Map", icon: Map },
-  { label: "Share Live", icon: Share2 },
-  { label: "Nearby Help", icon: ShieldCheck },
-  { label: "AI Assistant", icon: Sparkles },
-  { label: "Report Area", icon: Flag },
-  { label: "Contacts", icon: Users },
-  { label: "Fake Call", icon: PhoneCall },
-  { label: "Register Face", icon: UserRoundPlus },
+  { label: "Safe Route", icon: RouteIcon, tint: colors.brandBlue },
+  { label: "Share Live", icon: Share2, tint: colors.success },
+  { label: "Nearby Help", icon: ShieldCheck, tint: colors.brandIndigo },
+  { label: "Fake Call", icon: PhoneCall, tint: colors.warning },
+  { label: "Risk Zones", icon: AlertTriangle, tint: colors.emergency },
+  { label: "Live Map", icon: Map, tint: colors.brandBlue },
+  { label: "AI Assistant", icon: Sparkles, tint: colors.brandViolet },
+  { label: "Report Area", icon: Flag, tint: colors.brandPink },
+  { label: "Contacts", icon: Users, tint: colors.brandIndigo },
+  { label: "Register Face", icon: UserRoundPlus, tint: colors.success },
 ];
+
+function greetingFor(date = new Date()): string {
+  const h = date.getHours();
+  if (h < 5) return "Hello,";
+  if (h < 12) return "Good morning,";
+  if (h < 17) return "Good afternoon,";
+  return "Good evening,";
+}
+
+const SOURCE_LABELS: Record<string, string> = {
+  BUTTON: "SOS button",
+  MANUAL_BUTTON: "SOS button",
+  SHAKE: "Shake gesture",
+  VOICE: "Voice trigger",
+  WEARABLE: "Wearable",
+  AUTOMATIC_THREAT_DETECTION: "Auto-detected",
+};
 
 type ActivityItem = { id: string; kind: "sos" | "other"; title: string; detail: string; time: string };
 
@@ -170,13 +187,23 @@ export function HomeScreen({
       .then(({ incidents }) => {
         if (!alive) return;
         setActivity(
-          incidents.slice(0, 3).map((inc) => ({
-            id: inc.id,
-            kind: "sos" as const,
-            title: `SOS ${String(inc.status || "").toLowerCase() || "incident"}`,
-            detail: `Triggered via ${String(inc.triggerSource || "button").toLowerCase().replace(/_/g, " ")}`,
-            time: timeAgo(inc.startedAt || inc.createdAt),
-          }))
+          incidents
+            // Live-location shares are stored as incident rows too; they are not safety alerts.
+            .filter((inc) => String(inc.triggerSource ?? "").toUpperCase() !== "LIVE_LOCATION")
+            .slice(0, 3)
+            .map((inc) => {
+              const status = String(inc.status || "").toUpperCase();
+              const ended = status === "CLOSED" || status === "RESOLVED";
+              return {
+                id: inc.id,
+                kind: "sos" as const,
+                title: "SOS alert",
+                detail: `${SOURCE_LABELS[String(inc.triggerSource ?? "").toUpperCase()] ?? "SOS button"} · ${
+                  status === "CANCELLED" ? "Cancelled" : ended ? "Resolved" : "Active"
+                }`,
+                time: timeAgo(inc.startedAt || inc.createdAt),
+              };
+            })
         );
       })
       .catch(() => undefined);
@@ -275,7 +302,7 @@ export function HomeScreen({
           <Text style={styles.avatarText}>{userInitials}</Text>
         </LinearGradient>
         <View style={styles.headerText}>
-          <Text style={styles.greeting}>Good evening,</Text>
+          <Text style={styles.greeting}>{greetingFor()}</Text>
           <Text style={styles.userName}>{userName}</Text>
         </View>
         <Pressable
@@ -360,14 +387,18 @@ export function HomeScreen({
         <View style={styles.section}>
           <SectionHeader title="Quick actions" />
           <View style={styles.actionsGrid}>
-            {QUICK_ACTIONS.map(({ label, icon: Icon }) => (
+            {QUICK_ACTIONS.map(({ label, icon: Icon, tint }) => (
               <Pressable
                 key={label}
                 onPress={() => onQuickAction?.(label)}
-                style={styles.actionItem}
+                style={({ pressed }) => [styles.actionItem, pressed && styles.actionItemPressed]}
+                accessibilityRole="button"
+                accessibilityLabel={label}
               >
-                <Icon size={22} color={colors.primary} strokeWidth={1.8} />
-                <Text style={styles.actionLabel}>{label}</Text>
+                <View style={[styles.actionIconWrap, { backgroundColor: `${tint}1A` }]}>
+                  <Icon size={20} color={tint} strokeWidth={2} />
+                </View>
+                <Text style={styles.actionLabel} numberOfLines={1}>{label}</Text>
               </Pressable>
             ))}
           </View>
@@ -375,7 +406,7 @@ export function HomeScreen({
 
         {/* Recent Activity */}
         <View style={styles.section}>
-          <SectionHeader title="Recent activity" action="See all" />
+          <SectionHeader title="Recent activity" action="See all" onAction={() => onTab?.("history")} />
           {loading ? (
             <Text style={styles.loadingText}>Loading activity...</Text>
           ) : (
@@ -388,7 +419,7 @@ export function HomeScreen({
                 return (
                   <Card key={item.id} style={styles.activityCard}>
                     <View style={styles.activityIconWrap}>
-                      <Icon size={18} color={colors.mutedForeground} strokeWidth={1.8} />
+                      <Icon size={18} color={colors.emergency} strokeWidth={1.8} />
                     </View>
                     <View style={styles.activityTextWrap}>
                       <Text style={styles.activityTitle}>{item.title}</Text>
@@ -516,26 +547,29 @@ const styles = StyleSheet.create({
   section: { marginBottom: 24 },
   actionsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   actionItem: {
-    width: "31%",
-    height: 92,
+    width: "48%",
+    flexGrow: 1,
+    minHeight: 60,
+    flexDirection: "row",
     backgroundColor: colors.background,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radii.xl,
     alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingHorizontal: 4,
+    gap: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
-  actionLabel: { fontSize: 12, fontWeight: "600", color: colors.foreground, textAlign: "center" },
+  actionItemPressed: { backgroundColor: colors.surface },
+  actionIconWrap: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+  actionLabel: { flex: 1, fontSize: 14, fontWeight: "600", color: colors.foreground },
   activityList: { gap: 10 },
   activityCard: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, paddingHorizontal: 16 },
   activityIconWrap: {
     width: 40,
     height: 40,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
+    borderRadius: 20,
+    backgroundColor: `${colors.emergency}14`,
     alignItems: "center",
     justifyContent: "center",
   },

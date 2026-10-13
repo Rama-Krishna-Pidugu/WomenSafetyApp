@@ -144,9 +144,19 @@ export function LoginScreen({
           Log in with Password
         </AppButton>
 
-        <Pressable onPress={onUsePhoneOtp} style={styles.otpLink}>
-          <Phone size={16} color={colors.mutedForeground} />
-          <Text style={styles.otpLinkText}>Sign in with Phone OTP instead</Text>
+        <View style={styles.orRow}>
+          <View style={styles.orLine} />
+          <Text style={styles.orText}>or</Text>
+          <View style={styles.orLine} />
+        </View>
+
+        <Pressable
+          onPress={onUsePhoneOtp}
+          style={({ pressed }) => [styles.otpButton, pressed && styles.otpButtonPressed]}
+          accessibilityRole="button"
+        >
+          <Phone size={18} color={colors.foreground} />
+          <Text style={styles.otpButtonText}>Continue with phone number</Text>
         </Pressable>
       </View>
     </SafeAreaView>
@@ -183,7 +193,21 @@ const styles = StyleSheet.create({
   },
   infoText: { flex: 1, fontSize: 13, lineHeight: 19, color: colors.mutedForeground },
   footer: { paddingHorizontal: 32, paddingBottom: 24, gap: 16 },
-  otpLink: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 8 },
-  otpLinkText: { fontSize: 14, fontWeight: "500", color: colors.mutedForeground, textDecorationLine: "underline" },
+  orRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  orLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
+  orText: { fontSize: 13, color: colors.mutedForeground },
+  otpButton: {
+    height: 52,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 10,
+    borderRadius: 26,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  otpButtonPressed: { backgroundColor: colors.surface },
+  otpButtonText: { fontSize: 16, fontWeight: "600", color: colors.foreground },
 });
 

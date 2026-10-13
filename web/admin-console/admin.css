@@ -213,3 +213,38 @@ dialog.reason textarea { min-height: 84px; resize: vertical; }
   .tile .n { font-size: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* ======================================================================
+   Redesign layer: desktop sidebar navigation, calmer surfaces, richer tiles.
+   Pure CSS: every id/class the scripts bind to is untouched.
+   ====================================================================== */
+:root { --radius: 16px; }
+main { max-width: 1440px; }
+.card { box-shadow: none; }
+.bar { box-shadow: 0 1px 0 var(--line); }
+
+.tile { position: relative; overflow: hidden; padding: 18px 18px 16px; transition: transform .15s ease, border-color .15s ease; }
+.tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--brand); opacity: .85; }
+.tile:nth-child(4n+2)::before { background: var(--ok); }
+.tile:nth-child(4n+3)::before { background: var(--warn); }
+.tile:nth-child(4n)::before { background: var(--danger); }
+.tile:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--brand) 40%, var(--line)); }
+.tile .n { font-size: 32px; letter-spacing: -.02em; }
+.tile .l { font-weight: 600; }
+
+.tablewrap { box-shadow: var(--shadow); }
+th { padding-top: 12px; padding-bottom: 12px; }
+td { padding-top: 13px; padding-bottom: 13px; }
+.btn { transition: background-color .15s ease, transform .1s ease; }
+.btn:active:not(:disabled) { transform: scale(.98); }
+
+@media (min-width: 1000px) {
+  #app { display: grid; grid-template-columns: 224px minmax(0, 1fr); column-gap: 28px; align-items: start; }
+  #app > * { grid-column: 2; min-width: 0; }
+  #app > .tabswrap { grid-column: 1; grid-row: 1 / span 40; position: sticky; top: 76px; margin: 0; padding: 0; overflow: visible; }
+  .tabs { flex-direction: column; min-width: 0; gap: 2px; border-bottom: 0; padding: 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .tab { text-align: left; border: 0; border-radius: 10px; margin: 0; padding: 10px 14px; min-height: 42px; display: flex; align-items: center; gap: 10px; }
+  .tab:hover { background: var(--surface-2); }
+  .tab.active { background: var(--brand-soft); color: var(--brand); border-bottom: 0; }
+  .tab.active::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--brand); margin-left: -6px; }
+}

@@ -155,7 +155,9 @@
   })();
 
   // ---------- Follow / recenter ----------
-  function sheetPx() { return parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sheet-h'), 10) || 220; }
+  // On wide screens the sheet is a side panel (see track.css), so it never covers the bottom of the map.
+  function isSidePanel() { return window.matchMedia && window.matchMedia('(min-width: 900px)').matches; }
+  function sheetPx() { if (isSidePanel()) return 0; return parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sheet-h'), 10) || 220; }
   function centerOn(latlng, animate) {
     var z = map.getZoom();
     var p = map.project(latlng, z);

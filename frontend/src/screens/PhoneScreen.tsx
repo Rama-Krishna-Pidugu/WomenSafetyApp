@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
 import { View, Text, Pressable, TextInput, StyleSheet, Alert, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { ChevronDown, Search } from "lucide-react-native";
+import { ChevronDown, Search, Lock } from "lucide-react-native";
 import { signInWithPhoneNumber, signOut } from "@react-native-firebase/auth";
 import { auth, clearPasswordSessionToken } from "../services/firebaseConfig";
 import { AppButton } from "../components/ds/AppButton";
-import { AppInput } from "../components/ds/Field";
 import { BottomSheet } from "../components/ds/BottomSheet";
 import { ListItem } from "../components/ds/ListItem";
 import { NavBar } from "../components/ds/NavBar";
@@ -30,6 +29,7 @@ export function PhoneScreen({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   const digits = value.replace(/\D/g, "");
   const complete = digits.length === country.digits;
@@ -70,25 +70,42 @@ export function PhoneScreen({
         <NavBar onBack={onBack} />
 
         <View style={styles.content}>
-          <Text style={styles.headline}>What's your number?</Text>
+          <Text style={styles.headline}>What's your phone number?</Text>
           <Text style={styles.body}>We'll text you a 6-digit code to verify it's really you.</Text>
 
-          <View style={styles.row}>
-            <Pressable onPress={() => setSheetOpen(true)} style={styles.countryButton}>
+          <View style={[styles.field, focused && styles.fieldFocused, invalid && styles.fieldInvalid]}>
+            <Pressable
+              onPress={() => setSheetOpen(true)}
+              style={styles.countryButton}
+              accessibilityRole="button"
+              accessibilityLabel={`Country code ${country.dial}, change country`}
+            >
               <Text style={styles.flag}>{country.flag}</Text>
               <Text style={styles.dial}>{country.dial}</Text>
               <ChevronDown size={16} color={colors.mutedForeground} />
             </Pressable>
-            <View style={styles.inputWrap}>
-              <AppInput
-                value={value}
-                onChangeText={setValue}
-                keyboardType="phone-pad"
-                placeholder="00000 00000"
-                invalid={invalid}
-                hint={invalid ? "That number doesn't look complete." : `${digits.length}/${country.digits} digits`}
-              />
-            </View>
+            <View style={styles.fieldDivider} />
+            <TextInput
+              value={value}
+              onChangeText={setValue}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              keyboardType="phone-pad"
+              placeholder="Phone number"
+              placeholderTextColor={`${colors.mutedForeground}b3`}
+              style={styles.numberInput}
+              autoFocus
+              textContentType="telephoneNumber"
+              autoComplete="tel"
+            />
+          </View>
+          <Text style={[styles.hint, invalid && styles.hintInvalid]}>
+            {invalid ? "That number doesn't look complete." : `${digits.length} of ${country.digits} digits`}
+          </Text>
+
+          <View style={styles.privacyRow}>
+            <Lock size={14} color={colors.mutedForeground} />
+            <Text style={styles.privacyText}>Your number is only used to sign you in and is never shared.</Text>
           </View>
         </View>
 
@@ -140,22 +157,34 @@ const styles = StyleSheet.create({
   content: { flex: 1, paddingHorizontal: 32, paddingTop: 16 },
   headline: { fontSize: 30, lineHeight: 35, fontWeight: "600", letterSpacing: -0.9, color: colors.foreground },
   body: { marginTop: 12, fontSize: 16, lineHeight: 26, color: colors.mutedForeground },
-  row: { marginTop: 32, flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  countryButton: {
+  field: {
+    marginTop: 32,
     height: 64,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingLeft: 16,
+    paddingRight: 12,
+  },
+  fieldFocused: { borderColor: colors.primary, backgroundColor: colors.background },
+  fieldInvalid: { borderColor: colors.destructive },
+  fieldDivider: { width: 1, height: 28, backgroundColor: colors.border, marginHorizontal: 14 },
+  numberInput: { flex: 1, minWidth: 0, height: "100%", fontSize: 20, fontWeight: "500", letterSpacing: 0.3, color: colors.foreground },
+  hint: { marginTop: 10, marginLeft: 6, fontSize: 13, color: colors.mutedForeground },
+  hintInvalid: { color: colors.destructive },
+  privacyRow: { marginTop: 24, flexDirection: "row", alignItems: "center", gap: 8, marginLeft: 6 },
+  privacyText: { flex: 1, fontSize: 13, lineHeight: 18, color: colors.mutedForeground },
+  countryButton: {
     flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    paddingHorizontal: 16,
   },
   flag: { fontSize: 22, lineHeight: 22 },
   dial: { fontSize: 19, fontWeight: "500", letterSpacing: -0.19, color: colors.foreground },
-  inputWrap: { flex: 1, minWidth: 0 },
   footer: { paddingHorizontal: 32, paddingBottom: 16 },
   legal: { marginTop: 16, textAlign: "center", fontSize: 13, color: colors.mutedForeground },
   searchRow: {

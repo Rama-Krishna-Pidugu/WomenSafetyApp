@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, TextInput, RefreshControl } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, TextInput, RefreshControl, Linking } from "react-native";
 import {
   Siren,
   AlertTriangle,
@@ -10,6 +10,8 @@ import {
   Video,
   Route as RouteIcon,
   FileText,
+  ChevronRight,
+  MapPin,
 } from "lucide-react-native";
 import { colors, radii } from "../theme/tokens";
 import { AppButton } from "../components/ds/AppButton";
@@ -106,6 +108,22 @@ function formatDate(ts: number): string {
 function formatTime(ts: number): string {
   const d = new Date(ts);
   return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** "Today" / "Yesterday" / "12 Oct" section label for a day-grouped list. */
+function dayLabel(ts: number): string {
+  const startOfDay = (t: number) => new Date(new Date(t).setHours(0, 0, 0, 0)).getTime();
+  const diffDays = Math.round((startOfDay(Date.now()) - startOfDay(ts)) / 86_400_000);
+  if (diffDays <= 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return new Date(ts).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: diffDays > 300 ? "numeric" : undefined });
+}
+
+function formatDuration(ms: number): string {
+  const mins = Math.max(1, Math.round(ms / 60_000));
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  return `${h} h ${mins % 60} min`;
 }
 
 export type HistoryState = "default" | "empty" | "loading";
@@ -314,6 +332,17 @@ export function HistoryScreen({
     );
   }, [entries, filter, query]);
 
+  const groups = useMemo(() => {
+    const out: { label: string; items: HistoryEntry[] }[] = [];
+    for (const e of visible) {
+      const label = dayLabel(e.ts);
+      const last = out[out.length - 1];
+      if (last && last.label === label) last.items.push(e);
+      else out.push({ label, items: [e] });
+    }
+    return out;
+  }, [visible]);
+
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
@@ -379,34 +408,48 @@ export function HistoryScreen({
           />
         ) : (
           <View style={styles.listSection}>
-            {visible.map((e) => {
-              const { Icon, color } = KIND_ICON[e.kind];
-              const card = (
-                <>
-                  <View style={[styles.incidentIconWrap, e.kind === "sos" && styles.iconWrapSos]}>
-                    <Icon size={20} color={color} />
-                  </View>
-                  <View style={styles.incidentTextWrap}>
-                    <View style={styles.incidentTopRow}>
-                      <Text style={styles.incidentTitle}>{e.title}</Text>
-                      <Text style={styles.incidentDate}>{formatDate(e.ts)}</Text>
-                    </View>
-                    <Text style={styles.incidentPlace}>{e.place}</Text>
-                    <Text style={styles.incidentTime}>{formatTime(e.ts)}</Text>
-                  </View>
-                  <Badge tone={e.tone as any}>{e.statusLabel}</Badge>
-                </>
-              );
-              return e.incidentId ? (
-                <Pressable key={e.key} onPress={() => onOpen?.(e.incidentId!)} style={styles.incidentCard}>
-                  {card}
-                </Pressable>
-              ) : (
-                <View key={e.key} style={styles.incidentCard}>
-                  {card}
+            {groups.map((g) => (
+              <View key={g.label}>
+                <Text style={styles.monthHeader}>{g.label}</Text>
+                <View style={styles.groupCard}>
+                  {g.items.map((e, i) => {
+                    const { Icon, color } = KIND_ICON[e.kind];
+                    const row = (
+                      <>
+                        <View style={[styles.incidentIconWrap, { backgroundColor: `${color}1A` }]}>
+                          <Icon size={19} color={color} />
+                        </View>
+                        <View style={styles.incidentTextWrap}>
+                          <Text style={styles.incidentTitle} numberOfLines={1}>{e.title}</Text>
+                          <Text style={styles.incidentPlace} numberOfLines={1}>{e.place}</Text>
+                        </View>
+                        <View style={styles.rowRight}>
+                          <Text style={styles.incidentTime}>{formatTime(e.ts)}</Text>
+                          <Badge tone={e.tone as any}>{e.statusLabel}</Badge>
+                        </View>
+                        {e.incidentId ? <ChevronRight size={18} color={colors.mutedForeground} /> : null}
+                      </>
+                    );
+                    const rowStyle = [styles.incidentRow, i > 0 && styles.rowDivider];
+                    return e.incidentId ? (
+                      <Pressable
+                        key={e.key}
+                        onPress={() => onOpen?.(e.incidentId!)}
+                        style={({ pressed }) => [...rowStyle, pressed && styles.rowPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${e.title}, ${e.statusLabel}, ${e.place}`}
+                      >
+                        {row}
+                      </Pressable>
+                    ) : (
+                      <View key={e.key} style={rowStyle}>
+                        {row}
+                      </View>
+                    );
+                  })}
                 </View>
-              );
-            })}
+              </View>
+            ))}
           </View>
         )}
       </ScrollView>
@@ -568,33 +611,64 @@ export function IncidentDetailScreen({
       ? incident.timeline
       : timelineEvents;
 
+  const heroEntry = entryFromIncident(incident);
+  const { Icon: HeroIcon, color: heroColor } = KIND_ICON[heroEntry.kind];
+  const mapsUrl = incident.location
+    ? `https://www.google.com/maps/search/?api=1&query=${incident.location.lat},${incident.location.lon}`
+    : null;
+  const facts: { label: string; value: string }[] = [
+    { label: "Started", value: `${formatDate(incident.startTime)}, ${formatTime(incident.startTime)}` },
+    ...(incident.endTime
+      ? [
+          { label: "Ended", value: `${formatDate(incident.endTime)}, ${formatTime(incident.endTime)}` },
+          { label: "Duration", value: formatDuration(incident.endTime - incident.startTime) },
+        ]
+      : []),
+    { label: "Triggered by", value: triggerLabelFor(incident.source).replace(" trigger", "") },
+    { label: "Location", value: locText },
+    { label: "Events", value: String(displayTimeline.length) },
+  ];
+
   return (
     <View style={styles.screen}>
-      <NavBar
-        title="Incident details"
-        onBack={onBack}
-        action={
-          <View style={styles.downloadIconBtn}>
-            <Download size={17} color={colors.foreground} />
-          </View>
-        }
-      />
+      <NavBar title="Incident details" onBack={onBack} />
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        <View style={styles.detailHeaderRow}>
-          <View style={styles.sosHeaderIcon}>
-            <Siren size={24} color={colors.emergency} />
+        <View style={styles.heroCard}>
+          <View style={[styles.heroIcon, { backgroundColor: `${heroColor}1A` }]}>
+            <HeroIcon size={26} color={heroColor} />
           </View>
-          <View style={styles.detailHeaderTextWrap}>
-            <Text style={styles.detailHeaderTitle}>{detailTitle}</Text>
-            <Text style={styles.detailHeaderSub}>
-              {formatDate(incident.startTime)} · {formatTime(incident.startTime)} · {locText}
-            </Text>
-            <View style={styles.badgeWrap}>
-              <Badge tone={st.tone as any}>{st.label}</Badge>
-            </View>
+          <Text style={styles.detailHeaderTitle}>{detailTitle}</Text>
+          <Text style={styles.detailHeaderSub}>
+            {formatDate(incident.startTime)} · {formatTime(incident.startTime)}
+          </Text>
+          <View style={styles.badgeWrap}>
+            <Badge tone={st.tone as any}>{st.label}</Badge>
           </View>
         </View>
+
+        <Card style={styles.sectionCard}>
+          {facts.map((f, i) => (
+            <View key={f.label} style={[styles.factRow, i > 0 && styles.rowDivider]}>
+              <Text style={styles.factLabel}>{f.label}</Text>
+              <Text style={styles.factValue}>{f.value}</Text>
+            </View>
+          ))}
+          {mapsUrl ? (
+            <Pressable
+              onPress={() => void Linking.openURL(mapsUrl).catch(() => undefined)}
+              style={[styles.factRow, styles.rowDivider]}
+              accessibilityRole="link"
+              accessibilityLabel="Open this location in Maps"
+            >
+              <View style={styles.mapLinkLeft}>
+                <MapPin size={16} color={colors.primary} />
+                <Text style={styles.mapLinkText}>Open in Maps</Text>
+              </View>
+              <ChevronRight size={18} color={colors.mutedForeground} />
+            </Pressable>
+          ) : null}
+        </Card>
 
         {onOpenTimeline && (
           <AppButton variant="secondary" onPress={onOpenTimeline} style={{ marginBottom: 12 }}>
@@ -602,8 +676,11 @@ export function IncidentDetailScreen({
           </AppButton>
         )}
 
-        <Text style={styles.sectionHeading}>TIMELINE</Text>
+        <Text style={styles.sectionHeading}>WHAT HAPPENED</Text>
         <Card style={styles.sectionCard}>
+          {displayTimeline.length === 0 ? (
+            <Text style={styles.aiBullet}>No timeline events were recorded for this incident.</Text>
+          ) : null}
           {displayTimeline.map((entry, i) => {
             const step = describeTimelineStep(entry);
             const keyStr = "step" in entry ? `${entry.step}-${entry.timestamp}-${i}` : `${entry.id}-${entry.created_at}-${i}`;
@@ -676,41 +753,45 @@ const styles = StyleSheet.create({
   filtersRow: { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingVertical: 8 },
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 20, paddingBottom: 24 },
-  listSection: { gap: 12, marginTop: 8 },
-  monthHeader: { fontSize: 13, fontWeight: "700", color: colors.mutedForeground, letterSpacing: 0.5 },
-  incidentCard: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    backgroundColor: colors.surface,
+  listSection: { gap: 18, marginTop: 8 },
+  monthHeader: { fontSize: 13, fontWeight: "700", color: colors.mutedForeground, letterSpacing: 0.4, marginBottom: 8, marginLeft: 4 },
+  groupCard: {
+    backgroundColor: colors.card,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radii.xl2,
-    padding: 16,
-    gap: 12,
+    overflow: "hidden",
   },
-  incidentIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: `${colors.primary}15`,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  iconWrapSos: { backgroundColor: `${colors.emergency}15` },
-  incidentTextWrap: { flex: 1 },
-  incidentTopRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  incidentTitle: { fontSize: 16, fontWeight: "600", color: colors.foreground },
-  incidentDate: { fontSize: 12, color: colors.mutedForeground },
+  incidentRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, paddingVertical: 14, gap: 12 },
+  rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  rowPressed: { backgroundColor: colors.surface },
+  incidentIconWrap: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center" },
+  incidentTextWrap: { flex: 1, minWidth: 0 },
+  rowRight: { alignItems: "flex-end", gap: 4 },
+  incidentTitle: { fontSize: 15, fontWeight: "600", color: colors.foreground, letterSpacing: -0.15 },
   incidentPlace: { fontSize: 13, color: colors.mutedForeground, marginTop: 2 },
-  incidentTime: { fontSize: 11, color: colors.mutedForeground, marginTop: 1 },
-  badgeWrap: { marginTop: 8, alignSelf: "flex-start" },
-  downloadIconBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
-  detailHeaderRow: { flexDirection: "row", gap: 14, marginVertical: 12 },
-  sosHeaderIcon: { width: 48, height: 48, borderRadius: 16, backgroundColor: `${colors.emergency}15`, alignItems: "center", justifyContent: "center" },
-  detailHeaderTextWrap: { flex: 1 },
-  detailHeaderTitle: { fontSize: 22, fontWeight: "700", color: colors.foreground },
-  detailHeaderSub: { fontSize: 13, color: colors.mutedForeground, marginTop: 2 },
-  sectionCard: { padding: 16, marginBottom: 14 },
+  incidentTime: { fontSize: 12, color: colors.mutedForeground },
+  badgeWrap: { marginTop: 10, alignSelf: "center" },
+  heroCard: {
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radii.xl3,
+    paddingVertical: 22,
+    paddingHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 14,
+  },
+  heroIcon: { width: 60, height: 60, borderRadius: 30, alignItems: "center", justifyContent: "center", marginBottom: 12 },
+  detailHeaderTitle: { fontSize: 22, fontWeight: "700", color: colors.foreground, textAlign: "center" },
+  detailHeaderSub: { fontSize: 14, color: colors.mutedForeground, marginTop: 4, textAlign: "center" },
+  sectionCard: { padding: 4, paddingHorizontal: 16, marginBottom: 14 },
+  factRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 13, gap: 16 },
+  factLabel: { fontSize: 14, color: colors.mutedForeground },
+  factValue: { fontSize: 14, fontWeight: "600", color: colors.foreground, flexShrink: 1, textAlign: "right" },
+  mapLinkLeft: { flexDirection: "row", alignItems: "center", gap: 8 },
+  mapLinkText: { fontSize: 14, fontWeight: "600", color: colors.primary },
   aiBullet: { fontSize: 13, color: colors.mutedForeground, marginTop: 4, lineHeight: 18 },
   sectionHeading: { fontSize: 13, fontWeight: "700", color: colors.mutedForeground, letterSpacing: 0.5, marginTop: 12, marginBottom: 8 },
 });

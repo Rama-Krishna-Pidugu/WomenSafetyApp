@@ -34,13 +34,19 @@
             <a class="btn primary" href="#how">See how it works</a>
             <a class="btn danger" href="tel:112">In danger? Call 112</a>
           </div>
-          <p class="fine">Your location is shared only while a trip or SOS is active, and only with the people you pick.</p>
+          <ul class="chips" aria-label="Key facts">
+            <li>Contacts need no app</li>
+            <li>Links stop when a trip ends</li>
+            <li>Only shared with people you pick</li>
+          </ul>
+          <p class="fine">Your location is shared only while a trip or SOS is active.</p>
         </div>
         <div class="phone" aria-hidden="true">
           <div class="screen">
             <div class="map">
               <span class="route"></span><span class="you"></span><span class="dest"></span>
             </div>
+            <span class="sos-chip">SOS</span>
             <div class="sheet">
               <div class="row1"><span class="av">A</span><div><b>Shared trip</b><span class="live"><i></i>Live &middot; example view</span></div></div>
               <div class="stats"><div><small>ETA</small><b>12 min</b></div><div><small>Battery</small><b>64%</b></div><div><small>Updated</small><b>4 s ago</b></div></div>
@@ -54,12 +60,12 @@
       <div class="wrap">
         <h2>Safety that works when you can&rsquo;t reach your phone</h2>
         <div class="cards">
-          <article class="feature"><h3>One-tap SOS</h3><p>Alert your emergency contacts with your live location in seconds. Contacts get a link, no app required.</p></article>
-          <article class="feature"><h3>Live trip sharing</h3><p>Share a trip and your contacts follow along on a map with ETA, battery and a clear live, lost-signal or ended status.</p></article>
-          <article class="feature"><h3>Safer routes</h3><p>Compare routes using community reports and lighting, then walk the one that feels right.</p></article>
-          <article class="feature"><h3>Journey check-ins</h3><p>Set an expected arrival time. If you don&rsquo;t check in, Aegis escalates to your contacts.</p></article>
-          <article class="feature"><h3>Evidence, kept private</h3><p>Photos and audio are captured and sealed. They open to the safety team only during an emergency window, and you see every view.</p></article>
-          <article class="feature"><h3>Community awareness</h3><p>Anonymous reports build area-level hotspots, shown only when several people are involved so nobody is identifiable.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v4M12 17.5v.01"/></svg></span><h3>One-tap SOS</h3><p>Alert your emergency contacts with your live location in seconds. Contacts get a link, no app required.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></span><h3>Live trip sharing</h3><p>Share a trip and your contacts follow along on a map with ETA, battery and a clear live, lost-signal or ended status.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg></span><h3>Safer routes</h3><p>Compare routes using community reports and lighting, then walk the one that feels right.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/></svg></span><h3>Journey check-ins</h3><p>Set an expected arrival time. If you don&rsquo;t check in, Aegis escalates to your contacts.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span><h3>Evidence, kept private</h3><p>Photos and audio are captured and sealed. They open to the safety team only during an emergency window, and you see every view.</p></article>
+          <article class="feature"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 11a3 3 0 1 0 0-6M17.5 14.5A6 6 0 0 1 21 20"/></svg></span><h3>Community awareness</h3><p>Anonymous reports build area-level hotspots, shown only when several people are involved so nobody is identifiable.</p></article>
         </div>
       </div>
     </section>
@@ -96,6 +102,13 @@
           <a class="btn danger" href="tel:112">Call 112 (India emergency)</a>
           <a class="btn ghost" href="tel:1091">Women helpline 1091</a>
         </div>
+      </div>
+    </section>
+    <section class="band" aria-label="Get started">
+      <div class="wrap narrow band-in">
+        <h2>Share the journey, not the worry.</h2>
+        <p>Pick your people once. Every trip after that is a tap away.</p>
+        <a class="btn light" href="#how">See how it works</a>
       </div>
     </section>
   </main>
