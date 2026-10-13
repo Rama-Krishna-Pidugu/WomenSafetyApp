@@ -1,9 +1,10 @@
+
 import React, { useEffect, useRef, useState } from "react";
 
 import { FaceCamera, type FaceScanStatus } from "./FaceCamera";
 import { faceRepository } from "./faceRepository";
 import { saveAndQueueIntruderFace } from "./intruderCapture";
-import { logger } from '../../utils/logger';
+import { logger } from "../../utils/logger";
 
 /** Short pause on the green tick before moving on, so the result is actually seen. */
 const SUCCESS_HOLD_MS = 900;
@@ -16,14 +17,19 @@ export function FaceVerificationScreen({
   incidentId,
   title = "Verify it's you",
 }: {
-  onVerified?: (match?: { id: string; name: string; relationship: string } | null) => void;
+  onVerified?: (
+    match?: { id: string; name: string; relationship: string } | null,
+  ) => void;
   /** Called when the user closes the screen without verifying. */
   onFailed?: () => void;
-  /** Only the account owner's own ("Self") face passes; trusted people are rejected. */
+  /**
+   * Retained for compatibility with existing callers.
+   * SOS stopping does not require the matched relationship to be "Self".
+   */
   requireSelf?: boolean;
   /**
-   * "sos_stop": the server matches ONLY the owner's own face (never trusted people) at a stricter threshold.
-   * Any failure keeps the SOS running (fail closed); a rejected face is saved and queued as 'intruder_face' evidence.
+   * "sos_stop": asks the server to verify an enrolled trusted face.
+   * A failed verification keeps the SOS running.
    */
   purpose?: "sos_stop" | "general";
   /** Incident to attach intruder evidence to; defaults to the active SOS incident. */
@@ -51,6 +57,7 @@ export function FaceVerificationScreen({
 
   const verify = async (imageUri: string) => {
     if (busy) return;
+
     setBusy(true);
     setStatus("idle");
     setMessage(undefined);
@@ -59,38 +66,58 @@ export function FaceVerificationScreen({
     try {
       const result = await faceRepository.verifyFace(imageUri, purpose);
 
-      const mustBeSelf = requireSelf || purpose === "sos_stop";
-
-      if (result.verified && mustBeSelf && (result.match?.relationship ?? "").trim().toLowerCase() !== "self") {
-        fail("Only you can do this", "This action needs your own face. A trusted person's face isn't accepted here.");
-        return;
-      }
-
+      // Do not impose a client-side "Self" relationship restriction.
+      // Accept any enrolled face that the backend verifies successfully.
       if (result.verified) {
         setStatus("success");
-        setMessage(result.match?.name ? `Verified · ${result.match.name}` : "Verified");
-        timer.current = setTimeout(() => onVerified?.(result.match ?? null), SUCCESS_HOLD_MS);
+        setMessage(
+          result.match?.name
+            ? `Verified · ${result.match.name}`
+            : "Verified",
+        );
+
+        timer.current = setTimeout(() => {
+          onVerified?.(result.match ?? null);
+        }, SUCCESS_HOLD_MS);
+
         return;
       }
 
       if (purpose === "sos_stop") {
-        // Rejected: the SOS keeps running. Keep the photo as evidence of whoever tried to stop it.
-        if (result.mismatch_capture_requested) void saveAndQueueIntruderFace(imageUri, incidentId);
+        // A rejected face does not stop the SOS.
+        // Preserve the existing optional evidence-capture behavior.
+        if (result.mismatch_capture_requested) {
+          void saveAndQueueIntruderFace(imageUri, incidentId);
+        }
+
         fail(
-          "Not the account owner",
-          result.message ?? "Only the account owner's face can stop this SOS. The SOS is still active.",
+          "Face not recognised",
+          result.message ??
+            "This face does not match an enrolled trusted person. The SOS is still active.",
         );
         return;
       }
 
-      fail("Face not recognised", result.message ?? "This face doesn't match a registered person. Try again.");
+      fail(
+        "Face not recognised",
+        result.message ??
+          "This face doesn't match a registered person. Try again.",
+      );
     } catch (error: any) {
       logger.error("[FaceVerification]", error);
+
       const text = error?.message;
+
       if (text === "No face detected in the uploaded image.") {
-        fail("No face found", "Position your face clearly in front of the camera and try again.");
+        fail(
+          "No face found",
+          "Position your face clearly in front of the camera and try again.",
+        );
       } else {
-        fail("Couldn't verify", text || "Unable to verify the face. Please try again.");
+        fail(
+          "Couldn't verify",
+          text || "Unable to verify the face. Please try again.",
+        );
       }
     } finally {
       setBusy(false);

@@ -160,13 +160,7 @@ function markPermissionsWalkthroughDone(): void {
 async function enterApp(navigation: { replace: (name: "Home" | "FaceEnrollment") => void }) {
   // Auth is ready here: drain anything queued while signed out / offline.
   startIncidentSyncService();
-  try {
-    const { faces } = await faceRepository.getTrustedFaces();
-    navigation.replace(faces.length === 0 ? "FaceEnrollment" : "Home");
-  } catch (err) {
-    console.warn("Face enrolment check failed, continuing to Home:", err);
-    navigation.replace("Home");
-  }
+  navigation.replace("Home");
 }
 
 /**
@@ -568,7 +562,6 @@ function MyRecordingsRouteScreen({ navigation }: P<"MyRecordings">) {
 function PrivacyFaceGateRouteScreen({ navigation }: P<"PrivacyFaceGate">) {
   return (
     <FaceVerificationScreen
-      requireSelf
       onVerified={() => {
         navigation.goBack();
         void runVerifiedAction();
@@ -629,7 +622,6 @@ function FaceVerificationRouteScreen({
   return (
     <FaceVerificationScreen
       purpose="sos_stop"
-      requireSelf
       onVerified={() => {
         clearVerificationHoldTimer();
         verified.current = true; // cancelSOS (via the cancelled Sos state) stops the recorders
@@ -645,20 +637,17 @@ function FaceEnrollmentRouteScreen({ navigation }: P<"FaceEnrollment">) {
   return <FaceEnrollmentScreen onEnrolled={() => navigation.replace("Home")} />;
 }
 
+
 function FaceRegistrationRouteScreen({
   navigation,
 }: P<"FaceRegistration">) {
   return (
     <FaceRegistrationScreen
       onDone={() => navigation.goBack()}
-      onRequireVerify={(proceed) => {
-        // Seeing the registered list is free; adding a person needs the owner's own face first.
-        setVerifiedAction(async () => proceed());
-        navigation.navigate("PrivacyFaceGate");
-      }}
     />
   );
 }
+
 
 function ReportRouteScreen({ navigation }: P<"Report">) {
   return (

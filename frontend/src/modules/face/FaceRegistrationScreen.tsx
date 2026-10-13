@@ -85,10 +85,6 @@ export function FaceRegistrationScreen({ onDone, onRequireVerify }: Props) {
   const ownerHasFace = faces.some((f) => (f.relationship ?? "").trim().toLowerCase() === "self");
 
   const handleAddFace = () => {
-    if (ownerHasFace && onRequireVerify) {
-      onRequireVerify(() => void startAddFace());
-      return;
-    }
     void startAddFace();
   };
 
