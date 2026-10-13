@@ -6,13 +6,19 @@ export function Chip({
   children,
   active,
   onPress,
+  testID,
 }: {
   children: ReactNode;
   active?: boolean;
   onPress?: () => void;
+  testID?: string;
 }) {
   return (
-    <Pressable onPress={onPress} style={[styles.base, active ? styles.active : styles.inactive]}>
+    <Pressable
+      testID={testID}
+      onPress={onPress}
+      style={[styles.base, active ? styles.active : styles.inactive]}
+    >
       <Text style={active ? styles.textActive : styles.textInactive}>{children}</Text>
     </Pressable>
   );

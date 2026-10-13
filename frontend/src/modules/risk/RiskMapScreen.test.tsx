@@ -33,6 +33,7 @@ jest.mock('./riskApi', () => ({
     zones: jest.fn(),
     getNearbyIncidents: jest.fn(),
     score: jest.fn(),
+    simulatedZones: jest.fn(),
   },
 }));
 
@@ -95,12 +96,46 @@ const SAMPLE_INCIDENTS = [
   },
 ];
 
+const SAMPLE_SIMULATED_ZONES = {
+  zones: [
+    {
+      id: 'sim-bengaluru-east',
+      region_name: 'Bengaluru East',
+      is_simulated: true,
+      source: 'Women Safety Project (Simulated Benchmark)',
+      boundary_type: 'APPROXIMATE_BOUNDING_BOX',
+      is_approximate_boundary: true,
+      disclaimer: 'SIMULATION DATA — NOT VERIFIED CRIME STATISTICS',
+      boundary_limitation_note:
+        'Approximate regional representation for demonstration only; not official municipal boundaries.',
+      center_lat: 12.9716,
+      center_lng: 77.6412,
+      bounds: { south: 12.9316, west: 77.6012, north: 13.0116, east: 77.6812 },
+      total_incidents: 476,
+      avg_severity: 3.47,
+      dominant_crime_type: 'Harassment',
+      risk_score: 48.6,
+      risk_level: 'MEDIUM' as const,
+      reasons: [
+        'SIMULATION DATA — NOT VERIFIED CRIME STATISTICS',
+        '476 synthetic benchmark records (Women Safety Project)',
+      ],
+    },
+  ],
+  count: 1,
+  is_simulated: true,
+  disclaimer: 'SIMULATION DATA — NOT VERIFIED CRIME STATISTICS',
+  boundary_source_limitation:
+    'Official municipal polygon boundaries are not provided in the source synthetic dataset; geographic bounding box is an approximate representation for simulation/benchmarking demonstration only.',
+};
+
 describe('Module 11: RiskMapScreen Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockRiskApi.predict.mockResolvedValue(SAMPLE_PREDICTION as any);
     mockRiskApi.zones.mockResolvedValue(SAMPLE_ZONES as any);
     mockRiskApi.getNearbyIncidents.mockResolvedValue(SAMPLE_INCIDENTS as any);
+    mockRiskApi.simulatedZones.mockResolvedValue(SAMPLE_SIMULATED_ZONES as any);
   });
 
   it('renders the screen title, location bar, and time filters', async () => {
@@ -203,5 +238,44 @@ describe('Module 11: RiskMapScreen Component', () => {
     await waitFor(() => {
       expect(mockRiskApi.predict).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('renders persistent disclaimer banner for simulation benchmark layer', async () => {
+    await render(<RiskMapScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('simulation-disclaimer-banner')).toBeTruthy();
+      expect(screen.getByText('SIMULATION DATA — NOT VERIFIED CRIME STATISTICS')).toBeTruthy();
+    });
+  });
+
+  it('toggles simulation overlay on and off via toggle chip', async () => {
+    await render(<RiskMapScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('toggle-simulation-overlay')).toBeTruthy();
+    });
+
+    const toggleChip = screen.getByTestId('toggle-simulation-overlay');
+    expect(screen.getByText('🧪 Simulation Active')).toBeTruthy();
+
+    fireEvent.press(toggleChip);
+
+    await waitFor(() => {
+      expect(screen.getByText('🧪 Simulation Off')).toBeTruthy();
+      expect(screen.queryByTestId('simulation-disclaimer-banner')).toBeNull();
+    });
+  });
+
+  it('maintains data isolation without mixing simulated records into real prediction score', async () => {
+    await render(<RiskMapScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByText('39')).toBeTruthy();
+      expect(screen.getByText('Nearby Verified Incidents (1)')).toBeTruthy();
+    });
+
+    // Real score remains 38.5 (rounded 39), NOT overwritten by simulated zone's score 48.6
+    expect(mockRiskApi.predict).toHaveBeenCalledWith(12.9716, 77.5946, 2, expect.any(Date));
   });
 });

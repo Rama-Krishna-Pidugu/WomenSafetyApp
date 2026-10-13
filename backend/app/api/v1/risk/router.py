@@ -19,12 +19,28 @@ async def get_zones(
     lng: float = Query(..., ge=-180, le=180),
     radius_km: float = Query(2.0, gt=0, le=risk.MAX_RADIUS_KM),
     at: Optional[str] = Query(None, max_length=40, description="ISO-8601 time to evaluate (default now)"),
+    include_simulated: bool = Query(False, description="Optionally include separate simulated benchmark zones"),
     _uid: str = Depends(get_current_firebase_uid),
 ):
     try:
-        return risk.zones(lat, lng, radius_km, at)
+        return risk.zones(lat, lng, radius_km, at, include_simulated=include_simulated)
     except risk.RiskInputError as err:
         raise _bad(err)
+
+
+@router.get("/simulated-zones")
+async def get_simulated_zones(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    radius_km: float = Query(50.0, gt=0, le=500.0, description="Search radius in km for regional benchmark zones"),
+    _uid: str = Depends(get_current_firebase_uid),
+):
+    """Retrieve simulated benchmark regional risk zones (completely separated from verified reports)."""
+    try:
+        return risk.simulated_zones(lat, lng, radius_km)
+    except risk.RiskInputError as err:
+        raise _bad(err)
+
 
 
 @router.get("/score")

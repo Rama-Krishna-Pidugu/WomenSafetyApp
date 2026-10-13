@@ -338,7 +338,14 @@ def _bbox_around(lat: float, lng: float, radius_km: float):
 
 
 # ---------- public API ----------
-def zones(lat: float, lng: float, radius_km: float, at: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+def zones(
+    lat: float,
+    lng: float,
+    radius_km: float,
+    at: Optional[str] = None,
+    now: Optional[datetime] = None,
+    include_simulated: bool = False,
+) -> Dict[str, Any]:
     check_point(lat, lng)
     if not (0 < radius_km <= MAX_RADIUS_KM):
         raise RiskInputError(f"radius_km must be > 0 and <= {MAX_RADIUS_KM:g}")
@@ -356,11 +363,15 @@ def zones(lat: float, lng: float, radius_km: float, at: Optional[str] = None, no
     out.sort(key=lambda v: v["score"], reverse=True)
     truncated = len(out) > MAX_CELLS
     out = out[:MAX_CELLS]
-    return {
+    result: Dict[str, Any] = {
         **_meta(agg, when), "cells": out, "count": len(out), "truncated": truncated,
         "insufficient_data": not out,
         "message": "Not enough community data in this area yet" if not out else None,
     }
+    if include_simulated:
+        sim = simulated_zones(lat, lng, radius_km)
+        result["simulated_zones"] = sim["zones"]
+    return result
 
 
 def _score_in(agg: Dict[str, Any], lat: float, lng: float, tod: float, dow: float, notes: List[str]) -> Dict[str, Any]:
@@ -617,4 +628,86 @@ def predict(
             "Crime Hotspot": {"range": "75-100", "color": "#dc2626", "level": "CRITICAL"},
         },
     }
+
+
+def simulated_zones(
+    lat: float,
+    lng: float,
+    radius_km: float = 50.0,
+) -> Dict[str, Any]:
+    """Retrieve simulated benchmark risk zones from public.simulated_risk_zones.
+
+    Completely isolated from real community reports, SOS incidents, and behavior flags.
+    Geographic representations are explicitly flagged as approximate demonstrations.
+    """
+    check_point(lat, lng)
+    if radius_km <= 0:
+        raise RiskInputError("radius_km must be > 0")
+
+    zones_list: List[Dict[str, Any]] = []
+
+    # 1. Query from dedicated public.simulated_risk_zones table
+    try:
+        from app.repositories.incident_repository import get_client
+        rows = get_client().table("simulated_risk_zones").select("*").execute().data or []
+        for r in rows:
+            clat = _num(r.get("center_lat"))
+            clng = _num(r.get("center_lng"))
+            if clat is None or clng is None:
+                continue
+            dist = haversine_km(lat, lng, clat, clng)
+            if dist <= radius_km:
+                z = dict(r)
+                z["distance_km"] = round(dist, 2)
+                if "reasons" not in z or not z["reasons"]:
+                    z["reasons"] = [
+                        "SIMULATION DATA — NOT VERIFIED CRIME STATISTICS",
+                        f"{z.get('total_incidents', 0)} synthetic benchmark records ({z.get('source', 'Women Safety Project')})",
+                        f"Dominant simulated pattern: {z.get('dominant_crime_type', 'General')}",
+                        f"Average severity: {z.get('avg_severity', 3.5)}/5.0",
+                        "Approximate regional representation for demonstration only",
+                    ]
+                zones_list.append(z)
+    except Exception as err:
+        logger.warning(f"risk: simulated_risk_zones table query failed: {err}")
+
+    # 2. Fallback to pre-aggregated benchmark dataset if DB table has no rows or is offline in test
+    if not zones_list:
+        try:
+            from scripts.import_synthetic_risk_dataset import aggregate_synthetic_records
+            from pathlib import Path
+            csv_path = Path(__file__).resolve().parent.parent.parent / "data" / "women_safety_india.csv"
+            if csv_path.exists():
+                fallback_records = aggregate_synthetic_records(str(csv_path))
+                for z in fallback_records:
+                    clat = z["center_lat"]
+                    clng = z["center_lng"]
+                    dist = haversine_km(lat, lng, clat, clng)
+                    if dist <= radius_km:
+                        item = dict(z)
+                        item["distance_km"] = round(dist, 2)
+                        item["reasons"] = [
+                            "SIMULATION DATA — NOT VERIFIED CRIME STATISTICS",
+                            f"{item.get('total_incidents', 0)} synthetic benchmark records ({item.get('source', 'Women Safety Project')})",
+                            f"Dominant simulated pattern: {item.get('dominant_crime_type', 'General')}",
+                            f"Average severity: {item.get('avg_severity', 3.5)}/5.0",
+                            "Approximate regional representation for demonstration only",
+                        ]
+                        zones_list.append(item)
+        except Exception as err:
+            logger.warning(f"risk: fallback simulated zones failed: {err}")
+
+    zones_list.sort(key=lambda x: x.get("distance_km", 0))
+
+    return {
+        "zones": zones_list,
+        "count": len(zones_list),
+        "is_simulated": True,
+        "disclaimer": "SIMULATION DATA — NOT VERIFIED CRIME STATISTICS",
+        "boundary_source_limitation": (
+            "Official municipal polygon boundaries are not provided in the source synthetic dataset; "
+            "geographic bounding box is an approximate representation for simulation/benchmarking demonstration only."
+        ),
+    }
+
 

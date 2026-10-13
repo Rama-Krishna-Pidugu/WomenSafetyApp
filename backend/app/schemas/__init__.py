@@ -25,6 +25,8 @@ from app.schemas.risk import (
     RiskPredictionResponse,
     NearbyIncidentItem,
     NearbyIncidentsResponse,
+    SimulatedRiskZoneItem,
+    SimulatedRiskZonesResponse,
 )
 
 __all__ = [
@@ -49,6 +51,8 @@ __all__ = [
     "RiskPredictionResponse",
     "NearbyIncidentItem",
     "NearbyIncidentsResponse",
+    "SimulatedRiskZoneItem",
+    "SimulatedRiskZonesResponse",
 ]
 
 
