@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.v1.incidents.errors import to_http_error
 from app.core.security import get_current_firebase_uid
-from app.repositories.incident_repository import IncidentRepository
+from app.repositories.incident_repository import FaceVerificationRequired, IncidentRepository
 from app.services.timeline_categories import build_summary
 from app.schemas.incident import (
     IncidentCreate,
@@ -67,6 +67,8 @@ def update_incident_status(
         record = IncidentRepository().update_incident_status(
             incident_id=incident_id, user_id=user_id, data=payload
         )
+    except FaceVerificationRequired as err:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(err), headers={"X-Error-Code": "face_verification_required"})
     except PermissionError:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to update this incident")
     except ValueError as err:

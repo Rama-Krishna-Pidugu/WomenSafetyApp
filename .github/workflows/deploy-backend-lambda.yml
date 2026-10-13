@@ -94,7 +94,21 @@ jobs:
       # so fail the run if the new version doesn't answer the root route with 200.
       - name: Smoke test
         run: |
-          echo '{"requestContext":{"http":{"method":"GET","path":"/"}},"rawPath":"/","headers":{}}' > payload.json
+          # Must be a full Function URL (payload v2.0) event, or Mangum can't infer the handler.
+          cat > payload.json <<'JSON'
+          {
+            "version": "2.0",
+            "routeKey": "$default",
+            "rawPath": "/",
+            "rawQueryString": "",
+            "headers": {"host": "localhost"},
+            "requestContext": {
+              "http": {"method": "GET", "path": "/", "protocol": "HTTP/1.1", "sourceIp": "127.0.0.1", "userAgent": "ci-smoke-test"},
+              "stage": "$default"
+            },
+            "isBase64Encoded": false
+          }
+          JSON
           aws lambda invoke --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" \
             --cli-binary-format raw-in-base64-out --payload file://payload.json out.json > /dev/null
           cat out.json

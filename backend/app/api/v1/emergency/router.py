@@ -23,7 +23,7 @@ from app.core.security import get_current_firebase_uid
 from app.db.session import get_db
 from app.core.logging import logger
 from app.api.v1.incidents.errors import to_http_error
-from app.repositories.incident_repository import IncidentRepository, get_client
+from app.repositories.incident_repository import FaceVerificationRequired, IncidentRepository, get_client
 from app.schemas.incident import IncidentCreate, IncidentStatusUpdate, TimelineEventCreate
 from app.services import sos_scoring
 from app.services.system_log import MODULE_SOS, client_ip, log_event
@@ -318,6 +318,8 @@ def sync_incident_event(
             )
         elif payload.location and (incident.get("latitude") is None or incident.get("longitude") is None):
             repo.set_first_location(payload.clientIncidentId, current_uid, payload.location.lat, payload.location.lon)
+        # Ending a live SOS needs a passed face check; refuse BEFORE logging an "ended" event.
+        repo.require_face_verified_stop(current_uid, incident.get("startedAt"), incident.get("status"), new_status)
         repo.add_timeline_event(
             payload.clientIncidentId,
             current_uid,
@@ -384,6 +386,8 @@ def sync_incident_event(
                 "🚨 SOS Activated", "{name} needs help. Open the live location - it updates every few seconds.",
                 loc.lat if loc else None, loc.lon if loc else None,
             )
+    except FaceVerificationRequired as err:
+        raise HTTPException(status_code=403, detail=str(err), headers={"X-Error-Code": "face_verification_required"})
     except PermissionError:
         raise HTTPException(status_code=403, detail="Access denied to this incident")
     except Exception as err:

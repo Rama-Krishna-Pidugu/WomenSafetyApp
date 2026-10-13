@@ -637,6 +637,51 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   // The user may have cancelled while location / link were resolving: do not alert contacts then.
   if (await aborted()) return incidentId;
 
+  // Step 4.5: Module 6 & 7 Automatic Audio, Photo & Video Evidence.
+  // Runs BEFORE the SMS and the call: once the dialer / SMS composer is in front, Android blocks
+  // background camera and microphone access, so recorders started afterwards capture nothing.
+  // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
+  // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
+  // None of these may block or abort the SOS pipeline.
+  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
+  // (two recorders at once conflict on Android). Photos are then taken on an interval.
+  videoRecordingStarted = false;
+  try {
+    const videoStarted = await startSosVideoRecording(incidentId);
+    if (activeIncidentId !== incidentId) {
+      // Cancelled while the recorder was awaiting permissions: cancelSOS found nothing to stop,
+      // so a recorder that started late would be orphaned. Stop it here.
+      if (videoStarted && activeIncidentId === null) {
+        try {
+          await stopSosVideoRecording();
+        } catch (lateErr) {
+          console.warn("[sosOrchestrator] Late video recorder stop error:", lateErr);
+        }
+      }
+      await aborted();
+      return incidentId;
+    }
+    if (videoStarted) {
+      videoRecordingStarted = true;
+      const startedAt = Date.now();
+      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
+      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
+    } else {
+      await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
+    }
+  } catch (videoErr) {
+    console.warn("[sosOrchestrator] Video recording start error:", videoErr);
+  }
+
+  try {
+    if (activeIncidentId === incidentId) {
+      startSosPhotoInterval(incidentId);
+      await appendLog(incidentId, "PHOTO_INTERVAL_STARTED", { intervalSeconds: PHOTO_INTERVAL_SECONDS });
+    }
+  } catch (photoErr) {
+    console.warn("[sosOrchestrator] Photo interval start error:", photoErr);
+  }
+
   // Step 5: Send silent SMS to all contacts
   if (phones.length > 0) {
     const smsSent = smsPermissionGranted ? await sendSilentSms(phones, message) : false;
@@ -685,49 +730,6 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   if (await aborted()) return incidentId;
   await setupNotificationChannel();
   await showSOSActiveNotification(incidentId);
-
-  // Step 7.5: Module 6 & 7 Automatic Audio, Photo & Video Evidence
-  // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
-  // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
-  // None of these may block or abort the SOS pipeline.
-  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
-  // (two recorders at once conflict on Android). Photos are then taken on an interval.
-  videoRecordingStarted = false;
-  try {
-    const videoStarted = await startSosVideoRecording(incidentId);
-    if (activeIncidentId !== incidentId) {
-      // Cancelled while the recorder was awaiting permissions: cancelSOS found nothing to stop,
-      // so a recorder that started late would be orphaned. Stop it here.
-      if (videoStarted && activeIncidentId === null) {
-        try {
-          await stopSosVideoRecording();
-        } catch (lateErr) {
-          console.warn("[sosOrchestrator] Late video recorder stop error:", lateErr);
-        }
-      }
-      await aborted();
-      return incidentId;
-    }
-    if (videoStarted) {
-      videoRecordingStarted = true;
-      const startedAt = Date.now();
-      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
-      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
-    } else {
-      await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
-    }
-  } catch (videoErr) {
-    console.warn("[sosOrchestrator] Video recording start error:", videoErr);
-  }
-
-  try {
-    if (activeIncidentId === incidentId) {
-      startSosPhotoInterval(incidentId);
-      await appendLog(incidentId, "PHOTO_INTERVAL_STARTED", { intervalSeconds: PHOTO_INTERVAL_SECONDS });
-    }
-  } catch (photoErr) {
-    console.warn("[sosOrchestrator] Photo interval start error:", photoErr);
-  }
 
   // Step 8: live location stream + GPS trail + watcher
   if (await aborted()) return incidentId;

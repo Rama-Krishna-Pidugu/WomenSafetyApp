@@ -380,6 +380,11 @@ export function SafeRouteScreen({
     }
   }, [userLocation.lat, userLocation.lng, loadPlaces]);
 
+  // The name can change after a map pick (reverse geocode). Keep it out of the effect deps below:
+  // a rename must not cancel the in-flight route fetch (the effect would then skip refetching).
+  const targetNameRef = useRef(targetName);
+  targetNameRef.current = targetName;
+
   // Fetch ranked real road routes to the current target
   useEffect(() => {
     if (targetLat == null || targetLng == null) {
@@ -404,7 +409,7 @@ export function SafeRouteScreen({
         const result = await safeRouteService.fetchSafeRoutes({
           origin: { latitude: userLocation.lat, longitude: userLocation.lng },
           destination: { latitude: targetLat, longitude: targetLng },
-          destinationName: targetName,
+          destinationName: targetNameRef.current,
         });
         routes = result?.routes ?? [];
       } catch {
@@ -418,7 +423,7 @@ export function SafeRouteScreen({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [userLocation.lat, userLocation.lng, targetLat, targetLng, targetName]);
+  }, [userLocation.lat, userLocation.lng, targetLat, targetLng]);
 
   // Subscribe to live GPS tracking updates (4-5s interval)
   useEffect(() => {

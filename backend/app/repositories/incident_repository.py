@@ -66,6 +66,26 @@ def _is_unique_violation(err: Exception) -> bool:
     return "23505" in text or "duplicate key" in text or "already exists" in text
 
 
+# Ending a live SOS needs a passed owner face check (module 5 logs FACE_SOS_STOP_VERIFIED when it passes).
+# A CANCELLED within this long of the start is the accidental-trigger countdown cancel, not an SOS stop.
+SOS_STOP_FACE_EVENT = "FACE_SOS_STOP_VERIFIED"
+ACCIDENTAL_CANCEL_GRACE = timedelta(seconds=30)
+
+
+class FaceVerificationRequired(Exception):
+    """The user tried to end an SOS without a passed face check since it started."""
+
+
+def _parse_dt(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -172,6 +192,29 @@ class IncidentRepository:
             raise PermissionError("Access denied to this incident")
         return self._to_incident_dict(row)
 
+    def require_face_verified_stop(self, user_id: str, started_at: Any, current_status: Any, new_status: str) -> None:
+        """Raise FaceVerificationRequired unless this status change is allowed without a face check.
+
+        Only closing a still-live incident counts. The check passes if the owner's face was verified at any
+        time since the incident started (so a close queued offline still goes through once the phone syncs).
+        """
+        new_status = (new_status or "").upper()
+        if new_status not in TERMINAL_STATUSES or str(current_status or "").upper() in TERMINAL_STATUSES:
+            return
+        started = _parse_dt(started_at)
+        if new_status == "CANCELLED" and started and datetime.now(timezone.utc) - started <= ACCIDENTAL_CANCEL_GRACE:
+            return
+        query = (
+            self._client().table("system_logs").select("id")
+            .eq("user_id", user_id).eq("event", SOS_STOP_FACE_EVENT)
+        )
+        if started:
+            query = query.gte("created_at", started.isoformat())
+        if not (query.limit(1).execute().data or []):
+            raise FaceVerificationRequired(
+                "Face verification is required to end an SOS. Verify your face, then try again."
+            )
+
     def update_incident_status(
         self, incident_id: str, user_id: str, data: IncidentStatusUpdate
     ) -> Optional[Dict[str, Any]]:
@@ -185,6 +228,7 @@ class IncidentRepository:
             raise PermissionError("Access denied to update this incident")
         if new_status in TERMINAL_STATUSES and row.get("status") == new_status:
             return self._to_incident_dict(row)  # idempotent: already closed with this status
+        self.require_face_verified_stop(user_id, row.get("started_at"), row.get("status"), new_status)
 
         now = _now_iso()
         update: Dict[str, Any] = {"status": new_status, "updated_at": now}

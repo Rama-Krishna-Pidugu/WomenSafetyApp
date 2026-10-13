@@ -45,16 +45,16 @@ import { getActiveIncidentId, type SOSTriggerSource } from "../services/sosOrche
 export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
 const QUICK_ACTIONS = [
-  { label: "Safe Route", icon: RouteIcon, tint: colors.brandBlue },
-  { label: "Share Live", icon: Share2, tint: colors.success },
-  { label: "Nearby Help", icon: ShieldCheck, tint: colors.brandIndigo },
-  { label: "Fake Call", icon: PhoneCall, tint: colors.warning },
-  { label: "Risk Zones", icon: AlertTriangle, tint: colors.emergency },
-  { label: "Live Map", icon: Map, tint: colors.brandBlue },
-  { label: "AI Assistant", icon: Sparkles, tint: colors.brandViolet },
-  { label: "Report Area", icon: Flag, tint: colors.brandPink },
-  { label: "Contacts", icon: Users, tint: colors.brandIndigo },
-  { label: "Register Face", icon: UserRoundPlus, tint: colors.success },
+  { label: "Safe Route", icon: RouteIcon },
+  { label: "Risk Zones", icon: AlertTriangle },
+  { label: "Live Map", icon: Map },
+  { label: "Share Live", icon: Share2 },
+  { label: "Nearby Help", icon: ShieldCheck },
+  { label: "AI Assistant", icon: Sparkles },
+  { label: "Report Area", icon: Flag },
+  { label: "Contacts", icon: Users },
+  { label: "Fake Call", icon: PhoneCall },
+  { label: "Register Face", icon: UserRoundPlus },
 ];
 
 function greetingFor(date = new Date()): string {
@@ -387,17 +387,15 @@ export function HomeScreen({
         <View style={styles.section}>
           <SectionHeader title="Quick actions" />
           <View style={styles.actionsGrid}>
-            {QUICK_ACTIONS.map(({ label, icon: Icon, tint }) => (
+            {QUICK_ACTIONS.map(({ label, icon: Icon }) => (
               <Pressable
                 key={label}
                 onPress={() => onQuickAction?.(label)}
-                style={({ pressed }) => [styles.actionItem, pressed && styles.actionItemPressed]}
+                style={styles.actionItem}
                 accessibilityRole="button"
                 accessibilityLabel={label}
               >
-                <View style={[styles.actionIconWrap, { backgroundColor: `${tint}1A` }]}>
-                  <Icon size={20} color={tint} strokeWidth={2} />
-                </View>
+                <Icon size={22} color={colors.primary} strokeWidth={1.8} />
                 <Text style={styles.actionLabel} numberOfLines={1}>{label}</Text>
               </Pressable>
             ))}
@@ -547,22 +545,18 @@ const styles = StyleSheet.create({
   section: { marginBottom: 24 },
   actionsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   actionItem: {
-    width: "48%",
-    flexGrow: 1,
-    minHeight: 60,
-    flexDirection: "row",
+    width: "31%",
+    height: 92,
     backgroundColor: colors.background,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radii.xl,
     alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    justifyContent: "center",
+    gap: 8,
+    paddingHorizontal: 4,
   },
-  actionItemPressed: { backgroundColor: colors.surface },
-  actionIconWrap: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
-  actionLabel: { flex: 1, fontSize: 14, fontWeight: "600", color: colors.foreground },
+  actionLabel: { fontSize: 12, fontWeight: "600", color: colors.foreground, textAlign: "center" },
   activityList: { gap: 10 },
   activityCard: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 14, paddingHorizontal: 16 },
   activityIconWrap: {
