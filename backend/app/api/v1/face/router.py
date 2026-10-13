@@ -235,13 +235,14 @@ async def get_trusted_faces(
     }
 
 
+
 @router.delete("/trusted/{face_id}")
 async def delete_trusted_face(
     face_id: str,
     request: Request,
     firebase_uid: str = Depends(get_current_firebase_uid),
 ):
-    """Delete a trusted face belonging to the authenticated user (the row, and so the embedding, is removed)."""
+    """Delete a trusted face belonging to the authenticated user."""
 
     supabase = get_supabase()
 
@@ -251,6 +252,27 @@ async def delete_trusted_face(
             detail="Supabase is not configured.",
         )
 
+    try:
+        result = (
+            supabase
+            .table("trusted_faces")
+            .delete()
+            .eq("id", face_id)
+            .eq("user_id", firebase_uid)
+            .execute()
+        )
+    except Exception as exc:
+        _log(
+            "FACE_DELETE_FAILED",
+            firebase_uid,
+            request,
+            "ERROR",
+            reason="database_delete",
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete trusted face.",
+        ) from exc
 
     if not result.data:
         raise HTTPException(
@@ -258,7 +280,14 @@ async def delete_trusted_face(
             detail="Trusted face not found.",
         )
 
-    _log("FACE_DELETED", firebase_uid, request, face_id=face_id, was_self=_is_self(result.data[0].get("relationship")))
+    _log(
+        "FACE_DELETED",
+        firebase_uid,
+        request,
+        face_id=face_id,
+        was_self=_is_self(result.data[0].get("relationship")),
+    )
+
     return {
         "success": True,
         "message": "Trusted face deleted successfully.",
