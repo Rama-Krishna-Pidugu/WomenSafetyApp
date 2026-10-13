@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 
 
+class FaceQualityError(ValueError):
+    """The uploaded face image could not be used for matching."""
 # ---------------------------------------------------------------------------
 # Paths
 # ---------------------------------------------------------------------------
