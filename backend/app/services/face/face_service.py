@@ -143,6 +143,7 @@ class FaceService:
     def get_embedding(
         self,
         image_bytes: bytes,
+        strict: bool = False,
     ) -> list[float]:
         """
         Generate an SFace embedding from an uploaded image.
