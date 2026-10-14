@@ -383,10 +383,10 @@
   function closeIncident(id, label) {
     return askReason({ title: "Close incident " + String(id).slice(0, 8), text: "Close this incident" + (label ? " for " + label : "") +
       "? Only do this once you have confirmed the person is safe or the alert was abandoned. The action is logged.",
-      ok: "Close incident", required: false, danger: true })
+      ok: "Close incident", required: true, danger: true })
       .then(function (reason) {
         if (reason === null) { return false; }
-        return api("/admin/incidents/" + encodeURIComponent(id) + "/close", { method: "POST", body: reason ? { reason: reason } : {} })
+        return api("/admin/incidents/" + encodeURIComponent(id) + "/close", { method: "POST", body: { reason: reason } })
           .then(function () { toast("Incident closed."); return true; })
           .catch(function (err) {
             if (err.status === 401) { expireSession(); return false; }
