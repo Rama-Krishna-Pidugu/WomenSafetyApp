@@ -10,7 +10,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { apiClient } from "../api/apiClient";
-import { getPublicTrackingUrl } from "../utils/trackingUrl";
+import { getPublicTrackingUrl, withPreferredTrackingOrigin } from "../utils/trackingUrl";
 
 export const TRACKING_BASE_URL_CACHE_KEY = "tracking_base_url_v1";
 export const DEFAULT_LINK_TIMEOUT_MS = 10000;
@@ -79,9 +79,12 @@ export async function getShareUrl(sessionId: string, opts: ShareUrlOptions = {})
     );
     const url = res?.data?.url;
     if (typeof url === "string" && url) {
-      const origin = originOf(url);
+      // The backend builds the link from its own PUBLIC_BASE_URL / request origin (the API host);
+      // swap in the preferred public origin (Vercel) so recipients never see the API URL.
+      const finalUrl = withPreferredTrackingOrigin(url);
+      const origin = originOf(finalUrl);
       if (origin) void cacheBaseUrl(origin);
-      return url;
+      return finalUrl;
     }
   } catch (err: any) {
     console.warn("[trackingLinkService] link request failed, using offline fallback:", err?.message || err);

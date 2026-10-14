@@ -19,6 +19,8 @@ env:
   ECR_REPOSITORY: aegis-backend
   LAMBDA_FUNCTION_NAME: aegis-backend
   WATCHDOG_FUNCTION_NAME: aegis-journey-watchdog
+  # Public origin for tracking links (Vercel proxies /t/* and /api/* to the API).
+  PUBLIC_BASE_URL: https://womensafetyapp-web.vercel.app
 
 jobs:
   test:
@@ -87,6 +89,22 @@ jobs:
               --function-name "$fn" --image-uri "$IMAGE" --region "$AWS_REGION" > /dev/null
           done
           for fn in "$LAMBDA_FUNCTION_NAME" "$WATCHDOG_FUNCTION_NAME"; do
+            aws lambda wait function-updated --function-name "$fn" --region "$AWS_REGION"
+          done
+
+      # SMS/push links are built from PUBLIC_BASE_URL; without it they fall back to the API Gateway host.
+      # Merge into the existing env (never replace it) and only touch the function when the value differs.
+      - name: Set PUBLIC_BASE_URL on Lambda functions
+        run: |
+          for fn in "$LAMBDA_FUNCTION_NAME" "$WATCHDOG_FUNCTION_NAME"; do
+            current=$(aws lambda get-function-configuration --function-name "$fn" --region "$AWS_REGION" \
+              --query 'Environment.Variables' --output json)
+            if [ "$(echo "$current" | jq -r '.PUBLIC_BASE_URL // ""')" = "$PUBLIC_BASE_URL" ]; then
+              echo "$fn: PUBLIC_BASE_URL already set"; continue
+            fi
+            merged=$(echo "$current" | jq -c --arg v "$PUBLIC_BASE_URL" '{Variables: ((. // {}) + {PUBLIC_BASE_URL: $v})}')
+            aws lambda update-function-configuration \
+              --function-name "$fn" --region "$AWS_REGION" --environment "$merged" > /dev/null
             aws lambda wait function-updated --function-name "$fn" --region "$AWS_REGION"
           done
 

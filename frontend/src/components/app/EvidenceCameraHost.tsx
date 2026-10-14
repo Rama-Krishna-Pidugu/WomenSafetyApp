@@ -94,7 +94,7 @@ export function EvidenceCameraHost() {
         return serial(async () => {
           try {
             if (stopEarly.current) return null;
-            // Video is recorded WITH audio (mute=false): the video file doubles as the audio evidence.
+            // mute comes from the session: true while the microphone recorder owns the mic, false if it failed.
             if (!(await configure(facing, "video", opts?.mute ?? false))) return null;
             if (stopEarly.current) return null;
             recording.current = true;
@@ -145,8 +145,11 @@ export function EvidenceCameraHost() {
         style={styles.camera}
         facing={cfg.facing}
         mode={cfg.mode}
-        // Video evidence carries the audio track (single recorder, no mic conflict); stills are muted.
+        // Muted whenever the dedicated microphone recorder runs (single mic consumer); stills are always muted.
         mute={cfg.mute}
+        // Evidence, not cinema: ~1 Mbps (about 7 MB/min) instead of ~48 MB/min keeps uploads viable on mobile data.
+        videoQuality="480p"
+        videoBitrate={1_000_000}
         onCameraReady={() => {
           const waiters = readyWaiters.current;
           readyWaiters.current = [];

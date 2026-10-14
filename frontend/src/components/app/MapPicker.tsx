@@ -5,6 +5,7 @@ import * as Location from "expo-location";
 import { X } from "lucide-react-native";
 import { colors } from "../../theme/tokens";
 import { AppButton } from "../ds/AppButton";
+import { OSM_REFERER_BASE_URL } from "../../constants/map.constants";
 
 // Leaflet + OpenStreetMap map. Tap (or drag the pin) to choose a point; coords post back to RN.
 // `start` is null when no fix is available: the map opens on India with NO pin, so nothing can be
@@ -95,7 +96,7 @@ export function MapPicker({
         <WebView
           key={start ? `${start.lat},${start.lng}` : "none"}
           originWhitelist={["*"]}
-          source={{ html: mapHtml(start) }}
+          source={{ html: mapHtml(start), baseUrl: OSM_REFERER_BASE_URL }}
           onMessage={(e: any) => {
             try {
               const c = JSON.parse(e.nativeEvent.data);

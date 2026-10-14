@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useImperativeHandle, forwardRef, useMemo } fr
 import { View, StyleSheet, ActivityIndicator } from "react-native";
 import { WebView } from "react-native-webview";
 import { colors } from "../../theme/tokens";
+import { OSM_REFERER_BASE_URL } from "../../constants/map.constants";
 
 export interface LatLng {
   lat: number;
@@ -280,8 +281,11 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
 
     osmTiles.addTo(map);
 
+    var osmFallbackAdded = false;
     osmTiles.on('tileerror', function() {
-      // Fallback to Humanitarian OpenStreetMap
+      if (osmFallbackAdded) return;
+      osmFallbackAdded = true;
+      // Fallback to Humanitarian OpenStreetMap (added once)
       L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', {
         maxZoom: 19,
         subdomains: 'abc'
@@ -526,7 +530,7 @@ export const LiveTrackingMapView = forwardRef<LiveTrackingMapViewRef, LiveTracki
         <WebView
           ref={webViewRef}
           originWhitelist={["*"]}
-          source={{ html: mapHtml }}
+          source={{ html: mapHtml, baseUrl: OSM_REFERER_BASE_URL }}
           style={styles.webView}
           scrollEnabled={false}
           onLoadEnd={onMapReady}

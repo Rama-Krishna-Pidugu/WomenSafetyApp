@@ -176,14 +176,6 @@ function startSosFromButton(navigation: { navigate: (...args: any[]) => void }) 
   requestSosCountdown({ source: "BUTTON", durationSecs: 4, reason: "SOS button" });
 }
 
-// Face verification pauses evidence capture; never leave it paused if the screen is slow or stuck.
-const VERIFICATION_HOLD_MAX_MS = 10_000;
-let verificationHoldTimer: ReturnType<typeof setTimeout> | null = null;
-function clearVerificationHoldTimer() {
-  if (verificationHoldTimer) clearTimeout(verificationHoldTimer);
-  verificationHoldTimer = null;
-}
-
 function SplashRouteScreen({ navigation }: P<"Splash">) {
   // Restore a saved session (password session in AsyncStorage, or a Firebase phone-auth user) so the
   // user is not sent through Onboarding/Login again on every app start.
@@ -592,14 +584,8 @@ function SosRouteScreen({ navigation, route }: P<"Sos">) {
       onKeepRunning={() => navigation.setParams({ state: "active" })}
       onCancelConfirm={() => {
         // One hardware camera: free it from evidence capture before the face check opens it.
-        void pauseEvidenceCameraForVerification().finally(() => {
-          clearVerificationHoldTimer();
-          verificationHoldTimer = setTimeout(() => {
-            verificationHoldTimer = null;
-            resumeEvidenceCameraAfterVerification(); // auto-resume: evidence must not stay paused
-          }, VERIFICATION_HOLD_MAX_MS);
-          navigation.navigate("FaceVerification");
-        });
+        // The service keeps its own long safety-net timer; the face route resumes evidence on exit.
+        void pauseEvidenceCameraForVerification().finally(() => navigation.navigate("FaceVerification"));
       }}
       onDone={() => navigation.replace("Home")}
     />
@@ -614,7 +600,6 @@ function FaceVerificationRouteScreen({
   // give the camera back to evidence capture. On success the SOS is ending and cancelSOS stops it.
   useEffect(
     () => () => {
-      clearVerificationHoldTimer();
       if (!verified.current) resumeEvidenceCameraAfterVerification();
     },
     [],
@@ -623,7 +608,6 @@ function FaceVerificationRouteScreen({
     <FaceVerificationScreen
       purpose="sos_stop"
       onVerified={() => {
-        clearVerificationHoldTimer();
         verified.current = true; // cancelSOS (via the cancelled Sos state) stops the recorders
         // Back to the SOS screen in its "cancelled" state, which ends the incident (cancelSOS).
         navigation.popTo("Sos", { state: "cancelled" });

@@ -290,7 +290,8 @@ const SERVICE_EMITTED_STEPS = new Set([
   "VIDEO_STOP_NO_FILE",
 ]);
 
-// The video recorder is also the audio recorder (one recorder, mic never contended).
+// Audio comes from the dedicated microphone recorder; the video is recorded silent whenever it runs,
+// so only one recorder ever holds the microphone.
 let videoRecordingStarted = false;
 
 async function syncStepToBackend(inc: SOSIncident, rawStep: string, data?: Record<string, unknown>): Promise<void> {
@@ -643,8 +644,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
   // The evidence services emit their own backend timeline events (AUDIO_RECORDING_*,
   // VIDEO_RECORDING_*, PHOTO_CAPTURED, EVIDENCE_UPLOAD_FAILED); here we only keep the local log.
   // None of these may block or abort the SOS pipeline.
-  // ONE recorder: the video file carries the audio track, so no separate microphone recorder runs
-  // (two recorders at once conflict on Android). Photos are then taken on an interval.
+  // Dedicated microphone recorder + silent rear video (one mic consumer, so no Android conflict);
+  // photos are taken on an interval.
   videoRecordingStarted = false;
   try {
     const videoStarted = await startSosVideoRecording(incidentId);
@@ -664,8 +665,8 @@ export async function triggerSOS(source: SOSTriggerSource): Promise<string> {
     if (videoStarted) {
       videoRecordingStarted = true;
       const startedAt = Date.now();
-      await appendLog(incidentId, "VIDEO_STARTED", { startedAt, withAudio: true });
-      await appendLog(incidentId, "AUDIO_STARTED", { startedAt, viaVideo: true });
+      await appendLog(incidentId, "VIDEO_STARTED", { startedAt });
+      await appendLog(incidentId, "AUDIO_STARTED", { startedAt });
     } else {
       await appendLog(incidentId, "VIDEO_START_FAILED", { reason: "recorder did not start (see EVIDENCE_UPLOAD_FAILED)" });
     }
@@ -835,7 +836,7 @@ export async function cancelSOS(
         sha256: videoResult.sha256,
         uploadStatus: "PENDING_UPLOAD",
       });
-      await appendLog(incidentId, "AUDIO_STOPPED", { durationSeconds, viaVideo: true });
+      await appendLog(incidentId, "AUDIO_STOPPED", { durationSeconds });
     } else if (videoRecordingStarted) {
       // Never silent: recorder was started but nothing came back.
       await appendLog(incidentId, "VIDEO_STOP_NO_FILE", {

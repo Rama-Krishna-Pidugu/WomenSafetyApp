@@ -24,3 +24,35 @@ function resolveBaseUrl(): string {
 export function getPublicTrackingUrl(sessionId: string): string {
   return `${resolveBaseUrl()}/track.html?sessionId=${sessionId}`;
 }
+
+const stripSlash = (u: string) => u.replace(/\/+$/, "");
+
+/** Preferred public origin (Vercel). Empty when not configured. */
+export function getPreferredTrackingOrigin(): string {
+  return stripSlash(process.env.EXPO_PUBLIC_TRACKING_BASE_URL || "");
+}
+
+/**
+ * Same link on the backend host (EXPO_PUBLIC_TRACKING_FALLBACK_URL, else the API origin). The backend
+ * serves /track.html and /t/<code> itself, so this keeps working if the Vercel site is down.
+ */
+export function getFallbackTrackingOrigin(): string {
+  return stripSlash(
+    process.env.EXPO_PUBLIC_TRACKING_FALLBACK_URL ||
+      process.env.EXPO_PUBLIC_API_URL ||
+      API_BASE_URL.replace(/\/api\/v1\/?$/, "")
+  );
+}
+
+/** Rewrite a backend-issued link onto the preferred origin; unchanged when none is configured. */
+export function withPreferredTrackingOrigin(url: string): string {
+  const preferred = getPreferredTrackingOrigin();
+  if (!preferred) return url;
+  return url.replace(/^https?:\/\/[^/?#]+/i, preferred);
+}
+
+/** Backup link for the same share URL, on the backend host. */
+export function toFallbackTrackingUrl(url: string): string {
+  const fallback = getFallbackTrackingOrigin();
+  return fallback ? url.replace(/^https?:\/\/[^/?#]+/i, fallback) : url;
+}

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { WebView } from 'react-native-webview';
 import type { RiskCell, SimulatedRiskZone } from './riskApi';
 import { RISK_COLORS } from './RiskBadge';
+import { OSM_REFERER_BASE_URL } from '../../constants/map.constants';
 
 export function riskMapHtml(
   center: { lat: number; lng: number },
@@ -217,7 +218,7 @@ export function RiskHeatMap({
     <WebView
       testID="risk-map"
       originWhitelist={['*']}
-      source={{ html }}
+      source={{ html, baseUrl: OSM_REFERER_BASE_URL }}
       style={{ flex: 1 }}
       onMessage={(e: any) => {
         try {

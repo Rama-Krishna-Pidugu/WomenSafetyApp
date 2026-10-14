@@ -194,8 +194,11 @@ export async function startSosPhotoCapture(incidentId: string): Promise<PhotoCap
 
 const MAX_REPORTED_VIDEO_FAILURES = 3;
 const VIDEO_RETRY_MAX_DELAY_MS = 30000;
-/** Face verification may hold the camera at most this long; video then resumes by itself. */
-export const VERIFICATION_HOLD_MAX_MS = 10000;
+/**
+ * Safety net only: the verification route resumes evidence when it closes. It must outlast a real face
+ * check (positioning + network); resuming earlier puts a second CameraView on the single camera.
+ */
+export const VERIFICATION_HOLD_MAX_MS = 120000;
 const VIDEO_RETRY_DELAY_MS = 2000;
 
 interface VideoSession {
