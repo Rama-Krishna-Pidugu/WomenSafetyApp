@@ -58,12 +58,12 @@ interface SuggestionChip {
 }
 
 const SUGGESTION_CHIPS: SuggestionChip[] = [
-  { id: "safe-route",   label: "Safe Route",         prompt: "What's the safest route home from my current location?",        icon: Navigation },
+  { id: "safe-route",   label: "Route Planner",       prompt: "What's the safest route home from my current location?",        icon: Navigation },
   { id: "police",       label: "Nearby Police",      prompt: "Show me the nearest police station and contact number.",         icon: Shield },
   { id: "hospital",     label: "Hospital",           prompt: "Find the nearest hospital or emergency medical center.",          icon: Heart },
   { id: "report",       label: "Report Area",        prompt: "How do I report an unsafe area or suspicious activity?",          icon: AlertTriangle },
   { id: "emergency",    label: "Emergency Help",     prompt: "I need emergency help right now. What should I do?",              icon: Phone },
-  { id: "safety-mode",  label: "Safety Mode",        prompt: "How does Safety Mode work and how do I start it?",               icon: Sparkles },
+  { id: "safety-mode",  label: "Guarded Journey",      prompt: "How does Safety Mode work and how do I start it?",               icon: Sparkles },
   { id: "legal",        label: "Legal Rights",       prompt: "What are my legal rights if I feel unsafe or harassed?",          icon: Scale },
   { id: "first-aid",    label: "First Aid",          prompt: "Give me basic first aid steps for common injuries and wounds.",           icon: Info },
 ];

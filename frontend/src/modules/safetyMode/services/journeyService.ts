@@ -401,7 +401,7 @@ export class JourneyService {
       setVoiceJourneyActive(true);
       try {
         await safetyForegroundBridge.startSafetyService(
-          'WomenSafty Safety Mode Active',
+          'Aegis Guarded Journey Active',
           `Journey to ${p.destination.name} · Voice SOS & GPS active`,
           activeLang
         );

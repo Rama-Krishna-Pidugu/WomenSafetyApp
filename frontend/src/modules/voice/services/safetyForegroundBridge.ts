@@ -110,7 +110,7 @@ class SafetyForegroundBridge {
    * Start the Android Foreground Service for background audio & location monitoring
    */
   public async startSafetyService(
-    title: string = 'WomenSafty Safety Mode Active',
+    title: string = 'Aegis Guarded Journey Active',
     message: string = 'Monitoring live location & emergency voice keywords',
     language: SupportedLanguage = 'en-US'
   ): Promise<boolean> {

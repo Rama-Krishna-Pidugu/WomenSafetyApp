@@ -44,7 +44,7 @@ import { getActiveIncidentId, type SOSTriggerSource } from "../services/sosOrche
 export type HomeState = "default" | "monitoring" | "caution" | "loading";
 
 const QUICK_ACTIONS = [
-  { label: "Safe Route", icon: RouteIcon },
+  { label: "Route Planner", icon: RouteIcon },
   { label: "Risk Zones", icon: AlertTriangle },
   { label: "Share Live", icon: Share2 },
   { label: "Nearby Help", icon: ShieldCheck },
@@ -280,7 +280,7 @@ export function HomeScreen({
 
   const status =
     state === "monitoring"
-      ? { tone: "brand", title: "Safety Mode is on", sub: userAreaName || "Tracking your journey" }
+      ? { tone: "brand", title: "Guarded Journey is on", sub: userAreaName || "Tracking your journey" }
       : state === "caution"
       ? { tone: "warning", title: "Extra care tonight", sub: userAreaName ? `Recent reports near ${userAreaName}` : "Recent reports nearby" }
       : { tone: "success", title: "Safety status", sub: userAreaName ? `Near ${userAreaName}` : "Locating you..." };
@@ -370,7 +370,7 @@ export function HomeScreen({
           </LinearGradient>
           <View style={styles.safetyModeText}>
             <Text style={styles.safetyModeTitle}>
-              {state === "monitoring" ? "Journey in progress" : "Start Safety Mode"}
+              {state === "monitoring" ? "Journey in progress" : "Start Guarded Journey"}
             </Text>
             <Text style={styles.safetyModeSub}>
               {state === "monitoring"

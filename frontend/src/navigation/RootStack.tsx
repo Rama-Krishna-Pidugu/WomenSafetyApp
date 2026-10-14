@@ -26,7 +26,7 @@ import {
   SetupMedicalScreen,
   SetupCompleteScreen,
 } from "../screens/SetupScreens";
-import { PermissionScreen, PERMISSIONS } from "../screens/PermissionScreens";
+import { runFirstRunSetup } from "./firstRunSetup";
 import { HomeScreen } from "../screens/HomeScreen";
 import { SafetyScreen } from "../screens/SafetyScreen";
 import { SafetyModeScreen } from "../screens/SafetyModeScreens";
@@ -88,7 +88,6 @@ export type RootStackParamList = {
   Otp: { phone: string } | undefined;
   Login: undefined;
   Setup: undefined;
-  Permissions: undefined;
   Home: undefined;
   FakeCall: undefined;
   IncomingCall: { callerName?: string; phoneNumber?: string; ringtone?: string; sessionId?: string } | undefined;
@@ -138,20 +137,6 @@ export type RootStackParamList = {
 const Stack = createNativeStackNavigator<RootStackParamList>();
 type P<T extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, T>;
 
-// Set once the permission walkthrough has been completed or skipped, so it is shown at first run
-// (and once to existing users after an update that adds new core permissions) - not on every start.
-const PERMISSIONS_DONE_KEY = "aegis_permissions_walkthrough_v2";
-async function permissionsWalkthroughDone(): Promise<boolean> {
-  try {
-    return (await AsyncStorage.getItem(PERMISSIONS_DONE_KEY)) === "1";
-  } catch {
-    return true; // storage unavailable: never trap the user in the walkthrough
-  }
-}
-function markPermissionsWalkthroughDone(): void {
-  void AsyncStorage.setItem(PERMISSIONS_DONE_KEY, "1").catch(() => undefined);
-}
-
 /**
  * Entry into the app proper. A user with no registered face must enrol one
  * first so an SOS can only be switched off by them. If the check itself fails
@@ -192,7 +177,6 @@ function SplashRouteScreen({ navigation }: P<"Splash">) {
       await minSplash;
       if (cancelled) return;
       if (!signedIn) navigation.replace("Onboarding");
-      else if (!(await permissionsWalkthroughDone())) navigation.replace("Permissions");
       else void enterApp(navigation);
     })();
     return () => {
@@ -324,7 +308,7 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
       }
 
       setSaving(false);
-      navigation.replace("Permissions");
+      navigation.replace("Home");
     } catch (err: any) {
       setSaving(false);
       console.warn("Could not save profile to backend/database:", err);
@@ -332,7 +316,7 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
         "Couldn't save your profile",
         "We weren't able to reach the server to save your safety profile. Check your connection and try again.",
         [
-          { text: "Continue anyway", style: "destructive", onPress: () => navigation.replace("Permissions") },
+          { text: "Continue anyway", style: "destructive", onPress: () => navigation.replace("Home") },
           { text: "Retry", onPress: handleSaveAndComplete },
         ]
       );
@@ -386,24 +370,17 @@ function SetupRouteScreen({ navigation }: P<"Setup">) {
   return <SetupCompleteScreen onDone={handleSaveAndComplete} />;
 }
 
-function PermissionsRouteScreen({ navigation }: P<"Permissions">) {
-  const [index, setIndex] = useState(0);
-  const skipToHome = () => {
-    markPermissionsWalkthroughDone();
-    void enterApp(navigation);
-  };
-  const next = () => {
-    if (index >= PERMISSIONS.length - 1) {
-      markPermissionsWalkthroughDone();
-      void enterApp(navigation);
-      return;
-    }
-    setIndex((i) => i + 1);
-  };
-  return <PermissionScreen key={index} index={index} onAllow={next} onSkip={skipToHome} />;
-}
-
 function HomeRouteScreen({ navigation }: P<"Home">) {
+  // First run after sign-in: system permission dialogs straight from Home, then offer face registration.
+  useEffect(() => {
+    let cancelled = false;
+    void runFirstRunSetup().then(({ promptFaceRegistration }) => {
+      if (!cancelled && promptFaceRegistration) navigation.navigate("FaceRegistration");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [navigation]);
   return (
     <HomeScreen
       onSos={() => navigation.navigate("Sos", { state: "active" })}
@@ -411,7 +388,7 @@ function HomeRouteScreen({ navigation }: P<"Home">) {
       onSafetyMode={() => navigation.navigate("SafetyMode")}
       onAssistant={() => navigation.navigate("Assistant")}
       onQuickAction={(action: string) => {
-        if (action === "Safe Route") navigation.navigate("SafeRoute");
+        if (action === "Route Planner") navigation.navigate("SafeRoute");
         else if (action === "Risk Zones") navigation.navigate("RiskZone");
         else if (action === "Live Map") navigation.navigate("SafeRoute");
         else if (action === "Share Live") {
@@ -746,7 +723,7 @@ function WebAdminApp() {
   );
 }
 
-const AUTH_ROUTES_NO_SHAKE = new Set(["Splash", "Onboarding", "Welcome", "Login", "Phone", "Otp", "Setup", "Permissions", "IncomingCall"]);
+const AUTH_ROUTES_NO_SHAKE = new Set(["Splash", "Onboarding", "Welcome", "Login", "Phone", "Otp", "Setup", "IncomingCall"]);
 
 function MobileApp() {
   const navigationRef = useNavigationContainerRef<RootStackParamList>();
@@ -871,8 +848,7 @@ function MobileApp() {
         <Stack.Screen name="Phone" component={PhoneRouteScreen} />
         <Stack.Screen name="Otp" component={OtpRouteScreen} />
         <Stack.Screen name="Setup" component={SetupRouteScreen} />
-        <Stack.Screen name="Permissions" component={PermissionsRouteScreen} />
-        <Stack.Screen name="Home" component={HomeRouteScreen} options={{ animation: "none" }} />
+                <Stack.Screen name="Home" component={HomeRouteScreen} options={{ animation: "none" }} />
         <Stack.Screen name="Safety" component={SafetyRouteScreen} options={{ animation: "none" }} />
         <Stack.Screen name="SafetyMode" component={SafetyModeRouteScreen} />
         <Stack.Screen name="History" component={HistoryRouteScreen} options={{ animation: "none" }} />

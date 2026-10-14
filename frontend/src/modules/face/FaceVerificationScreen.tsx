@@ -9,6 +9,17 @@ import { logger } from "../../utils/logger";
 /** Short pause on the green tick before moving on, so the result is actually seen. */
 const SUCCESS_HOLD_MS = 900;
 
+/** Plain-language coaching from the match score, so a rejection says what to change. */
+function coachingFor(similarity?: number, threshold?: number): string | undefined {
+  if (typeof similarity !== "number") return undefined;
+  const pct = Math.round(Math.max(0, similarity) * 100);
+  const need = typeof threshold === "number" ? ` (match ${pct}%, needs ${Math.round(threshold * 100)}%)` : ` (match ${pct}%)`;
+  if (similarity < 0.3) {
+    return `Poor capture${need}. Face the camera straight on, in even light with nothing behind you glaring, and fill the oval.`;
+  }
+  return `Close${need}. Hold still, look straight at the camera and try again.`;
+}
+
 export function FaceVerificationScreen({
   onVerified,
   onFailed,
@@ -92,16 +103,24 @@ export function FaceVerificationScreen({
 
         fail(
           "Face not recognised",
-          result.message ??
-            "This face does not match an enrolled trusted person. The SOS is still active.",
+          [
+            result.message ?? "This face does not match an enrolled trusted person. The SOS is still active.",
+            coachingFor(result.similarity, result.threshold),
+          ]
+            .filter(Boolean)
+            .join(" "),
         );
         return;
       }
 
       fail(
         "Face not recognised",
-        result.message ??
-          "This face doesn't match a registered person. Try again.",
+        [
+          result.message ?? "This face doesn't match a registered person. Try again.",
+          coachingFor(result.similarity, result.threshold),
+        ]
+          .filter(Boolean)
+          .join(" "),
       );
     } catch (error: any) {
       logger.error("[FaceVerification]", error);

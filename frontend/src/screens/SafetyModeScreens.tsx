@@ -231,7 +231,7 @@ export function JourneyDestinationScreen({
           onPress={() => setShowMapPicker(true)}
         >
           <MapPin size={16} color={colors.primary} />
-          <Text style={styles.osmPickBtnText}>Pick destination on OpenStreetMap</Text>
+          <Text style={styles.osmPickBtnText}>Choose on map</Text>
         </Pressable>
       </View>
 
@@ -911,7 +911,7 @@ export function JourneyActiveScreen({
         </Pressable>
 
         <View style={styles.floatingTopTitleWrap}>
-          <Text style={styles.floatingTopTitle}>Safety Mode</Text>
+          <Text style={styles.floatingTopTitle}>Guarded Journey</Text>
           <View style={styles.transportTag}>
             <Car size={12} color={colors.primary} />
             <Text style={styles.transportTagText}>

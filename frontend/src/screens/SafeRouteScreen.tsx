@@ -604,7 +604,7 @@ export function SafeRouteScreen({
     return (
       <View style={styles.screen}>
         <NavBar
-          title="Safe route search"
+          title="Plan your route"
           onBack={() => {
             if (initialState === "search") {
               onBack?.();
@@ -649,7 +649,7 @@ export function SafeRouteScreen({
             onPress={() => setShowMapPicker(true)}
           >
             <MapPin size={16} color={colors.primary} />
-            <Text style={styles.osmPickBtnText}>Pick destination on OpenStreetMap</Text>
+            <Text style={styles.osmPickBtnText}>Choose on map</Text>
           </Pressable>
 
           {searchError && (
@@ -754,7 +754,7 @@ export function SafeRouteScreen({
   return (
     <View style={styles.screen}>
       <NavBar
-        title={screenState === "navigating" ? "Live GPS Navigation" : "Safe route suggestions"}
+        title={screenState === "navigating" ? "Live GPS Navigation" : "Route options"}
         onBack={onBack}
       />
 

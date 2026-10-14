@@ -228,7 +228,7 @@ export function SafetyScreen({
             <ShieldCheck size={24} color={colors.primaryForeground} strokeWidth={2} />
           </LinearGradient>
           <View style={styles.safetyModeText}>
-            <Text style={styles.safetyModeTitle}>Safety Mode</Text>
+            <Text style={styles.safetyModeTitle}>Guarded Journey</Text>
             <Text style={styles.safetyModeSub}>We watch your route and step in if you drift.</Text>
           </View>
           <ChevronRight size={20} color={colors.mutedForeground} />
@@ -288,7 +288,7 @@ export function SafetyScreen({
         <View style={[styles.section, styles.linksRow]}>
           <Pressable onPress={onSafeRoute} style={styles.linkCard}>
             <RouteIcon size={22} color={colors.primary} strokeWidth={2} />
-            <Text style={styles.linkTitle}>Safe route</Text>
+            <Text style={styles.linkTitle}>Route Planner</Text>
             <Text style={styles.linkSub}>Plan the lit way home</Text>
           </Pressable>
           <Pressable onPress={onNearby} style={styles.linkCard}>

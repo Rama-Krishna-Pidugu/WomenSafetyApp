@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   TextInput,
   TouchableOpacity,
+  Modal,
 } from 'react-native';
 import {
   ShieldCheck,
@@ -25,6 +26,8 @@ import {
   Navigation,
   FileText,
   CloudOff,
+  Maximize2,
+  X,
 } from 'lucide-react-native';
 import { colors, radii } from '../../theme/tokens';
 import { NavBar } from '../../components/ds/NavBar';
@@ -71,6 +74,7 @@ export function RiskMapScreen({
   initialLat?: number;
   initialLng?: number;
 }) {
+  const [mapExpanded, setMapExpanded] = useState(false);
   const [center, setCenter] = useState<{ lat: number; lng: number } | null>(
     initialLat != null && initialLng != null ? { lat: initialLat, lng: initialLng } : null
   );
@@ -210,6 +214,26 @@ export function RiskMapScreen({
   const activeReasons = selectedCell ? selectedCell.reasons : prediction?.reasons || [];
   const confidenceVal = prediction?.confidence ?? (zonesData?.insufficient_data ? 0 : 75);
 
+  const renderMap = () => (
+    <RiskHeatMap
+      center={center!}
+      cells={cells}
+      selectedPoint={selectedCoords}
+      simulatedZones={simulatedZones}
+      showSimulated={showSimulationOverlay}
+      onSelect={handleSelectCell}
+      onSelectSimulatedZone={(id) => {
+        const z = simulatedZones.find((item) => item.id === id);
+        setSelectedSimulatedZone(z || null);
+        setSelectedCell(null);
+        if (z) {
+          setSelectedCoords({ lat: z.center_lat, lng: z.center_lng });
+        }
+      }}
+      onSelectLocation={handleSelectLocation}
+    />
+  );
+
   return (
     <View style={styles.root}>
       <NavBar title="Risk Zone Prediction" onBack={onBack} />
@@ -271,24 +295,17 @@ export function RiskMapScreen({
           </View>
         )}
 
+        {center ? renderMap() : null}
+
         {center ? (
-          <RiskHeatMap
-            center={center}
-            cells={cells}
-            selectedPoint={selectedCoords}
-            simulatedZones={simulatedZones}
-            showSimulated={showSimulationOverlay}
-            onSelect={handleSelectCell}
-            onSelectSimulatedZone={(id) => {
-              const z = simulatedZones.find((item) => item.id === id);
-              setSelectedSimulatedZone(z || null);
-              setSelectedCell(null);
-              if (z) {
-                setSelectedCoords({ lat: z.center_lat, lng: z.center_lng });
-              }
-            }}
-            onSelectLocation={handleSelectLocation}
-          />
+          <TouchableOpacity
+            style={styles.expandBtn}
+            onPress={() => setMapExpanded(true)}
+            accessibilityLabel="Expand map to full screen"
+            testID="btn-expand-risk-map"
+          >
+            <Maximize2 size={18} color={colors.foreground} />
+          </TouchableOpacity>
         ) : null}
 
         {loading && (
@@ -568,6 +585,26 @@ export function RiskMapScreen({
           </Text>
         </View>
       </ScrollView>
+
+      <Modal visible={mapExpanded} animationType="fade" onRequestClose={() => setMapExpanded(false)}>
+        <View style={styles.fullMapWrap}>
+          {center ? renderMap() : null}
+          {showSimulationOverlay && (
+            <View style={[styles.persistentSimulationBanner, { top: 46, left: 70, right: 14 }]}>
+              <AlertTriangle size={13} color="#ffffff" />
+              <Text style={styles.persistentSimulationText}>SIMULATION DATA — NOT VERIFIED CRIME STATISTICS</Text>
+            </View>
+          )}
+          <TouchableOpacity
+            style={styles.fullMapClose}
+            onPress={() => setMapExpanded(false)}
+            accessibilityLabel="Close full screen map"
+            testID="btn-close-risk-map"
+          >
+            <X size={20} color={colors.foreground} />
+          </TouchableOpacity>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -623,9 +660,34 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   mapContainer: {
-    height: 280,
+    height: 360,
     backgroundColor: '#0f172a',
     position: 'relative',
+  },
+  expandBtn: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 4,
+  },
+  fullMapWrap: { flex: 1, backgroundColor: '#0f172a' },
+  fullMapClose: {
+    position: 'absolute',
+    top: 40,
+    left: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 5,
   },
   mapLoadingOverlay: {
     position: 'absolute',

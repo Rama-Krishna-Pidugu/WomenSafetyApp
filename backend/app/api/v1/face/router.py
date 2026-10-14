@@ -29,14 +29,14 @@ VERIFY_WINDOW = timedelta(minutes=5)
 
 MATCH_THRESHOLD = 0.40
 
-# purpose=sos_stop: only the account owner's "Self" face may stop an SOS. Trusted-person faces are never
-# consulted. OpenCV's published SFace cosine decision threshold is 0.363 for the fp32 model; this
-# deployment runs the weaker int8 model, so a clearly stricter 0.50 is used, plus a margin: if a
-# non-Self enrolled face resembles the probe nearly as much as Self does, the match is ambiguous.
+# purpose=sos_stop: any enrolled face may stop an SOS (see _verify_sos_stop). OpenCV's published SFace
+# cosine decision threshold is 0.363 for the fp32 model; this deployment runs the weaker int8 model, so a
+# clearly stricter 0.50 is used. (It was 0.65, which rejected the real owner: live logs showed genuine
+# attempts scoring 0.56-0.59 on a single registration photo.)
 PURPOSE_GENERAL = "general"
 PURPOSE_SOS_STOP = "sos_stop"
 VALID_PURPOSES = {PURPOSE_GENERAL, PURPOSE_SOS_STOP}
-SOS_STOP_THRESHOLD = 0.65
+SOS_STOP_THRESHOLD = 0.50
 SOS_STOP_OTHER_MARGIN = 0.05
 CONSECUTIVE_REJECTION_WINDOW = timedelta(hours=1)
 
